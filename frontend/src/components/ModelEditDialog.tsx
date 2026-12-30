@@ -274,13 +274,13 @@ export const ModelEditDialog: React.FC<{
       subtitle={<span style={{ fontFamily: FONT_MONO }}>{providerId}</span>}
       headerActions={
         <button
-          className="btn btn-xs"
+          className="btn"
           title={t('op.pmAutofillTip')}
           disabled={filling}
           onClick={handleAutofill}
         >
           {filling ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Wand2 size={ICON_SIZE['sm']} />}
-          <span style={{ fontSize: 'var(--text-xs)' }}>{t('op.pmAutofill')}</span>
+          <span>{t('op.pmAutofill')}</span>
         </button>
       }
       footerRight={footer}

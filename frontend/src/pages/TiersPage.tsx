@@ -2942,7 +2942,7 @@ export const TiersPage: React.FC = () => {
                 {t('tierPolicy.saveCheckBack')}
               </button>
               <button
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary"
                 onClick={() => {
                   const tier = pendingSaveTier;
                   setSaveWarnings(null);

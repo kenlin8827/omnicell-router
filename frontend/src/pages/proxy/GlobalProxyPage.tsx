@@ -1246,7 +1246,7 @@ export const GlobalProxyPage: React.FC = () => {
             <input className="input" aria-label={t('proxy.pacLabel')} readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn"
               aria-expanded={pacPreviewOpen}
               aria-controls={pacPreviewId}
               onClick={() => setPacPreviewOpen(open => !open)}

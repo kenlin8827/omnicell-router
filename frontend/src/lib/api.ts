@@ -134,6 +134,11 @@ export interface ClientModelOption {
 export interface ClientStatus {
   name: string;
   displayName: string;
+  /** Metadata-only roster row: shown from the global runtime metadata table
+   *  with no setup/teardown hook (backend `ClientHookStatus.metadataOnly`). */
+  metadataOnly?: boolean;
+  /** Hook summary or read-only reason (backend `ClientHookStatus.details`). */
+  details?: string;
   /** Where the hook lands (backend `ClientAdapter.hookKind`). */
   hookKind: ClientHookKind;
   /** Package that PROVIDES this hook — absent for a hook the build ships.
@@ -1994,7 +1999,10 @@ export interface SessionContextBreakdown {
 }
 
 /** Clients a stored session can be migrated into (ADR-0039). */
-export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode';
+export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode' | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
+
+/** Targets downloadable as a session JSONL (opencode falls back to pi). */
+export type SessionHandoffExportTarget = 'pi' | 'omp' | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
 
 /**
  * Migration modes (ADR-0039 §8): `fork` = full verbatim branch; `compact` =
@@ -3506,12 +3514,20 @@ export interface HarnessMarketDetail {
 export interface HarnessHostView {
   id: string;
   label: string;
+  /** True for the 23 client runtimes in the global metadata table. The Skills rail lists every
+   *  client runtime, including read-only metadata-only rows without a skills adapter. */
+  clientRuntime?: boolean;
+  /** Read-only host row synthesized from runtime metadata (no harness adapter yet). */
+  metadataOnly?: boolean;
   /** Popularity order shared with the Clients page (1 = most popular). The rail sorts by it;
    *  `universal` is unranked here and pinned first by id. */
   rank: number;
-  /** Present on this machine (executable on PATH, config dir, or an existing skills root). The
-   *  console rail sorts detected hosts ahead of undetected ones. */
+  /** Present on this machine through any installed program form (cli, desktop, or ide; program
+   *  existence only — a config dir or skills tree never counts). The console rail sorts detected
+   *  hosts ahead of undetected ones. */
   detected: boolean;
+  /** Which program forms were found on this machine. */
+  installed: { cli: boolean; desktop: boolean; ide: boolean };
   hasSkills: boolean;
   /** Plugin-capable host: a verified package-manager landing exists for it. */
   hasExt: boolean;
@@ -7043,10 +7059,10 @@ export const api = {
     return json as SessionHandoffResult;
   },
 
-  /** Download URL of a session transcript as a pi/omp session JSONL (ADR-0039). */
+  /** Download URL of a session transcript as a client session JSONL (ADR-0039). */
   sessionJsonlExportUrl(
     sessionId: string,
-    target: 'pi' | 'omp',
+    target: SessionHandoffExportTarget,
     workingDir: string,
     mode: SessionHandoffMode = 'fork',
     model?: string
@@ -10760,6 +10776,18 @@ export interface FailureEvent {
   provider: string;
   /** Display-safe credential prefix, ADR-0006 key-hash identity. */
   keyHashPrefix?: string;
+  /** Operator-set label of `keyHashPrefix`, joined from the provider's LIVE
+   *  credential chain by the GET route at read time (backend
+   *  `FailureEvent.credentialLabel`). Absent = unnamed, or the credential is no
+   *  longer in that provider's chain — render the localized unnamed placeholder. */
+  credentialLabel?: string;
+  /** Display-safe masked key of that credential (`maskSecret()` output) —
+   *  hover-tooltip detail only, never the cell text — backend
+   *  `FailureEvent.credentialMaskedKey`. Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** True when that credential is this machine's own CLI login (fixed name, no
+   *  operator label) — backend `FailureEvent.credentialMachineLogin`. */
+  credentialMachineLogin?: boolean;
   errorClass: FailureErrorClass;
   status?: number;
   message: string;

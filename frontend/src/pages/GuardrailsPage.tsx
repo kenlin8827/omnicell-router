@@ -22,6 +22,11 @@ import { ICON_SIZE } from '../lib/icon-size';
 const BREAKER_PAGE_SIZE = 20;
 const BREAKER_PAGE_SIZES = [10, 20, 50, 100, 200];
 
+/** Credential drill-down option value — provider-scoped like the backend
+ *  credential identity (`providerId::keyHashPrefix`): the same fingerprint can
+ *  exist under two providers and must stay two filter options, not one. */
+const credentialFilterValue = (provider: string, prefix: string) => `${provider}::${prefix}`;
+
 type StateFilter = 'ALL' | 'OPEN' | 'HALF_OPEN' | 'CLOSED' | 'TAKEDOWN';
 
 // Tripped first, half-open probes next, healthy last; longer remaining cooldown first within a state
@@ -214,32 +219,35 @@ export const GuardrailsPage: React.FC = () => {
   }, [allItems, providerFilter, modelNameById, t]);
 
   // Drill-down selector: every store credential that has at least one card,
-  // cascaded by the provider pick. The credential NAME leads, with a key glyph
-  // and the hash prefix riding the hover tip (the option value keeps the prefix,
-  // so prefix search still works). Owners and the masked key ride in `meta` —
-  // Combobox filtering matches meta too, so a 'sk-…abcd' fragment search still
-  // works here. The raw key never reaches the browser, so it cannot be a search
-  // term by design.
+  // cascaded by the provider pick. The option value is the provider-scoped
+  // identity (provider::prefix), so the same fingerprint under two providers
+  // stays two options; the credential NAME leads, with a key glyph and the
+  // hash prefix riding the hover tip. The provider and masked key ride in
+  // `meta` — Combobox filtering matches meta too, so a 'sk-…abcd' fragment
+  // search still works here. The raw key never reaches the browser, so it
+  // cannot be a search term by design.
   const credentialFilterOptions = useMemo(() => {
-    const seen = new Map<string, { label: string; providers: Set<string>; maskedKey?: string }>();
+    const seen = new Map<string, { label: string; provider: string; prefix: string; maskedKey?: string }>();
     for (const c of allItems) {
       if (c.synthetic || !c.prefix) continue;
-      let e = seen.get(c.prefix);
-      if (!e) {
-        e = { label: c.label, providers: new Set(), maskedKey: c.maskedKey };
-        seen.set(c.prefix, e);
-      }
-      e.providers.add(c.provider);
+      if (providerFilter !== '' && c.provider !== providerFilter) continue;
+      const value = credentialFilterValue(c.provider, c.prefix);
+      if (seen.has(value)) continue;
+      seen.set(value, { label: c.label, provider: c.provider, prefix: c.prefix, maskedKey: c.maskedKey });
     }
     return [...seen]
-      .filter(([, v]) => providerFilter === '' || v.providers.has(providerFilter))
-      .sort(([a, av], [b, bv]) => av.label.localeCompare(bv.label) || a.localeCompare(b))
+      .sort(
+        ([, a], [, b]) =>
+          a.label.localeCompare(b.label) ||
+          a.provider.localeCompare(b.provider) ||
+          a.prefix.localeCompare(b.prefix)
+      )
       .map(([value, v]) => ({
         value,
         label: v.label,
         icon: <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />,
-        tip: t('guardrails.keyHashBadge', { prefix: value }),
-        meta: [[...v.providers].sort().join('/'), v.maskedKey].filter(Boolean).join(' · '),
+        tip: t('guardrails.keyHashBadge', { prefix: v.prefix }),
+        meta: [v.provider, v.maskedKey].filter(Boolean).join(' · '),
       }));
   }, [allItems, providerFilter, t]);
 
@@ -265,7 +273,12 @@ export const GuardrailsPage: React.FC = () => {
       .filter((c) => {
         if (providerFilter !== '' && c.provider !== providerFilter) return false;
         if (modelIdFilter !== '' && c.modelId !== modelIdFilter) return false;
-        if (credentialFilter !== '' && c.prefix !== credentialFilter) return false;
+        if (
+          credentialFilter !== '' &&
+          (c.synthetic || credentialFilterValue(c.provider, c.prefix) !== credentialFilter)
+        ) {
+          return false;
+        }
         // A takedown card lives ONLY in the dedicated takedown tab (+ all) — never double
         // listed under the breaker-open / healthy tabs, which are pure breaker states.
         if (stateFilter === 'TAKEDOWN') {

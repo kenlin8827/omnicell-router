@@ -98,14 +98,14 @@ Three independent, fail-open engines applied on the canonical request before for
 
 ### 7. Client Hub & CLI Hooks
 
-- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
+- **Core client hooks** — Claude Code, Codex, OpenCode, Pi, OMP, DeepSeek Harness, Hermes Agent, Grok Build, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten, Kilo Code, Mimocode, Crush, Goose, Free Code, Zed Editor, Factory AI Droid, Qwen Code, Gemini CLI, MiniMax Code.
 - **Plugin client hooks** — `cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`, `antigravity-proxy`, and OpenCode proxy mode (`opencode-gateway`) ship inside their gateway packages; install the plugin from the Plugin Market and the row appears.
 - **Client Hub page** (`/clients`) — one-click setup / teardown, per-slot `agentModels` assignment with **Smart Assign**, follow-catalog sync, live hook status, version facts and on-demand update checks (ADR-0047), environment advisories, and manual client configuration snippets.
 - **Launchers** — hook packages publish `ocr <verb>` launch commands (e.g. `ocr cursor`, `ocr cursor-agent`, `ocr qoder`, `ocr qoder-cli`, `ocr antigravity`); the CLI help is generated from installed hooks.
 
 ### 8. Harness Management
 
-Manage the capability artifacts your AI runtimes actually load (`/harness/*`), across 18 hosts (OpenCode, Claude Code, Codex, Pi, DeepSeek Harness, Oh My Pi, Cursor, Gemini CLI, Antigravity, Factory, Kimi, Cline, Amp, Windsurf, Zed, Grok CLI, OpenClaw, plus Universal):
+Manage the capability artifacts your AI runtimes actually load (`/harness/*`), across 16 hosts (OpenCode, Claude Code, Codex, Pi, DeepSeek Harness, OMP, Cursor, Gemini CLI, Antigravity, Factory AI Droid, Kimi Code, Cline, Zed Editor, Grok Build, Openclaw, plus Universal):
 
 - **Skills** (ADR-0015) — inventory across runtimes, install from git/operator sources and marketplaces (ClawHub, skills.sh), a shared `.agents/skills` tree, per-environment manifests and machine-wide claims, ownership/foreign detection, drift and removal.
 - **MCP Management** — inventory of MCP servers per runtime, marketplace search, install/remove with plan → confirm → apply gates, JSONC-safe config editing, runtime/CLI probes.
@@ -126,7 +126,7 @@ Manage the capability artifacts your AI runtimes actually load (`/harness/*`), a
 ### 10. Observability, Sessions & Conversation Tools
 
 - **Traces & Sessions** — every request gets a gateway-owned `requestId`, session, and turn index; the Sessions page shows live and post-restart conversation rows with clients, API keys, tiers, ratchet state, token/cache usage, prefix-bytes advisory, subagent trees, and request timelines (`/api/admin/sessions`, `/api/admin/traces`, ADR-0021 / ADR-0024).
-- **Conversation Snapshots & Handoff** (ADR-0038 / ADR-0039 / ADR-0040) — one snapshot record per completed model request; a derived message tree with branch/revert markers and interrupted-turn outcomes; portable `ocr-session` bundle export/import; one-way handoff that migrates a transcript into a new Pi, Oh My Pi, or OpenCode session.
+- **Conversation Snapshots & Handoff** (ADR-0038 / ADR-0039 / ADR-0040) — one snapshot record per completed model request; a derived message tree with branch/revert markers and interrupted-turn outcomes; portable `ocr-session` bundle export/import; one-way handoff that migrates a transcript into a new Pi, OMP, OpenCode, Claude Code, Codex, Gemini CLI, or Qwen Code session.
 - **Request Capture** (ADR-0008) — opt-in full request/response audit archive under the environment, browsable per day/session with event timelines, request bodies, media, replay, and deletion. Credential values are always redacted.
 - **Playground** — a real client-side playground that sends requests over the actual protocol wires: one chat view across Chat Completions / Anthropic / Responses, plus a decision tab for `/v1/systemone`. Multi-conversation local persistence, prompt presets, streaming/tool/vision controls, observation chips, and saved-session replay.
 - **Usage, Failures, Quota, Rate Limits, Logs** — dedicated pages plus `/api/admin/usage`, `/api/admin/metrics`, `/api/admin/failure-events`, `/api/admin/quota`, `/api/admin/ratelimit`, `/api/admin/logs`.
@@ -411,7 +411,7 @@ The management plane lives under `/api/admin/*` (console-gated by `webAuth` when
 | `/api/admin/sessions` | GET | Session rows (filters: query, API key, client family, tier, subagents, internal/one-shot). |
 | `/api/admin/sessions/:id/traces` | GET | Traces for one session. |
 | `/api/admin/sessions/:id/snapshot`, `/snapshot/tree`, `/resume` | GET | Conversation snapshot, derived message tree, resume view. |
-| `/api/admin/sessions/:id/handoff`, `/handoff/preview`, `/handoff/export` | POST/GET | Migrate a completed transcript to Pi / Oh My Pi / OpenCode. |
+| `/api/admin/sessions/:id/handoff`, `/handoff/preview`, `/handoff/export` | POST/GET | Migrate a completed transcript to Pi / OMP / OpenCode / Claude Code / Codex / Gemini CLI / Qwen Code. |
 | `/api/admin/sessions/:id/snapshot/export`, `/api/admin/sessions/import` | GET/POST | Portable `ocr-session` bundle export/import. |
 | `/api/admin/traces`, `/api/admin/traces/:id` | GET | Paginated request traces and single trace detail. |
 | `/api/admin/route-entries` | GET | Persistent Route Experience table. |

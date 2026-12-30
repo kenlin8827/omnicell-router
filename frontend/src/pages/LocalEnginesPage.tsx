@@ -104,7 +104,7 @@ const ToolchainGuideDialog: React.FC<{ guide: ToolchainGuide; onClose: () => voi
       closeLabel={t('localModels.toolchainGuideClose')}
       width={560}
       footerRight={
-        <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+        <button type="button" className="btn btn-primary" onClick={onClose}>
           {t('localModels.toolchainGuideClose')}
         </button>
       }
@@ -151,7 +151,7 @@ const ToolchainGuideDialog: React.FC<{ guide: ToolchainGuide; onClose: () => voi
             {guide.command}
           </pre>
           <div style={{ marginTop: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={() => void copy()}>
+            <button type="button" className="btn" onClick={() => void copy()}>
               {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
               <span>{copied ? t('localModels.runCopied') : t('localModels.runCopy')}</span>
             </button>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { InfoTip } from './InfoTip';
 import { useI18n } from '../i18n/I18nContext';
-import type { RateLimitRule } from '../lib/api';
+import { COOLDOWN_ONLY_RULE, type RateLimitRule } from '../lib/api';
 
 /**
  * Shared rate-limit rules editor — one row per sliding-window rule entry.
@@ -46,17 +46,58 @@ export const draftFromRule = (r: RateLimitRule): LimitDraft => ({
   costUsd: r.costUsd != null ? String(r.costUsd) : '',
 });
 
-/** Technical rule label — machine-readable, locale-neutral (same window/dims
- *  echo the backend verdicts use). e.g. "1m: 30 req / 60000 tok". */
-export const ruleLabel = (r: RateLimitRule): string => {
+/** `t` contract the rule-label helpers take — same shape as `useI18n().t`. */
+export type RuleTranslator = (key: string, params?: Record<string, string | number>) => string;
+
+type Countable = 'requests' | 'tokens' | 'costUsd';
+
+/** Dimension word for one countable — the locale table owns it, the machine id
+ *  ("requests" / "tokens" / "costUsd") is never the rule's visible label. */
+const countableLabel = (countable: Countable, t: RuleTranslator): string => {
+  if (countable === 'requests') return t('rateLimitPage.countableRequests');
+  if (countable === 'tokens') return t('rateLimitPage.countableTokens');
+  return t('rateLimitPage.countableCost');
+};
+
+/** Window duration of a rule from its YAML spelling ("30s" / "1m" / "1h" /
+ *  "1d" / "500ms") → the locale's duration template ("1 分钟" / "1m"). An
+ *  unparseable spelling comes back verbatim. */
+const windowLabel = (windowText: string, t: RuleTranslator): string => {
+  const m = WINDOW_PATTERN.exec(windowText.trim());
+  if (!m) return windowText;
+  const n = Number(m[1]);
+  if (m[2] === 'ms') return `${n}${t('duration.ms')}`;
+  const key = m[2] === 's' ? 'seconds' : m[2] === 'm' ? 'minutes' : m[2] === 'h' ? 'hours' : 'days';
+  return t(`duration.${key}`, { n });
+};
+
+/** Localized label for the backend's machine rule string
+ *  ("<window>/<countable>", e.g. "1m/requests") — both halves come from the
+ *  locale table ("1 分钟 / 请求数"), joined by `ruleShape` (the separator is a
+ *  per-locale typography fact). A cooldown rule ("cooldown" /
+ *  "upstream-throttle") reads as the localized throttle badge. */
+export const ruleText = (rule: string, t: RuleTranslator): string => {
+  if (rule === COOLDOWN_ONLY_RULE || rule === 'upstream-throttle') return t('rateLimitPage.throttleBadge');
+  const cut = rule.lastIndexOf('/');
+  const dim = cut < 0 ? '' : rule.slice(cut + 1);
+  if (dim !== 'requests' && dim !== 'tokens' && dim !== 'costUsd') return rule;
+  return t('rateLimitPage.ruleShape', {
+    window: windowLabel(rule.slice(0, cut), t),
+    countable: countableLabel(dim, t),
+  });
+};
+
+/** Tooltip label for one configured rule ("1m: 30 requests / 60000 tokens") —
+ *  the window and the dimension words are both localized. */
+export const ruleLabel = (r: RateLimitRule, t: RuleTranslator): string => {
   const dims = [
-    r.requests != null ? `${r.requests} req` : null,
-    r.tokens != null ? `${r.tokens} tok` : null,
-    r.costUsd != null ? `$${r.costUsd}` : null,
+    r.requests != null ? `${r.requests} ${countableLabel('requests', t)}` : null,
+    r.tokens != null ? `${r.tokens} ${countableLabel('tokens', t)}` : null,
+    r.costUsd != null ? `$${r.costUsd} ${countableLabel('costUsd', t)}` : null,
   ]
     .filter(Boolean)
     .join(' / ');
-  return `${r.window}: ${dims}`;
+  return `${windowLabel(r.window, t)}: ${dims}`;
 };
 
 /** Compile drafts → wire rules. Empty drafts are dropped; any invalid draft
@@ -149,7 +190,7 @@ export const LimitsEditor: React.FC<{
       </div>
       <button
         type="button"
-        className="btn btn-xs"
+        className="btn"
         style={{ marginTop: '8px' }}
         onClick={() => onChange([...value, { ...EMPTY_LIMIT_DRAFT }])}
       >

@@ -1306,7 +1306,7 @@ export const EnvironmentsPage: React.FC = () => {
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn"
                   style={actionStyle}
                   onClick={() => {
                     setIName(iConflict);
@@ -1314,18 +1314,18 @@ export const EnvironmentsPage: React.FC = () => {
                     setIConflict('');
                   }}
                 >
-                  <Check size={ICON_SIZE['xs']} />
+                  <Check size={ICON_SIZE['sm']} />
                   <span>{t('env.import.useSuggestion', { name: iConflict })}</span>
                 </button>
                 {iConflict && iName.trim() && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-danger"
+                    className="btn btn-danger"
                     style={actionStyle}
                     disabled={importing}
                     onClick={() => void overwriteImport()}
                   >
-                    <Upload size={ICON_SIZE['xs']} />
+                    <Upload size={ICON_SIZE['sm']} />
                     <span>{t('env.import.overwrite', { name: iName.trim() })}</span>
                   </button>
                 )}

@@ -2610,7 +2610,7 @@ export const McpDebugPage: React.FC = () => {
             <>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => {
                   setImportOpen(false);
                   setImportDraft('');
@@ -2620,7 +2620,7 @@ export const McpDebugPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary"
                 disabled={!importDraft.trim()}
                 onClick={() => {
                   const res = parseMcpSnippet(importDraft);
@@ -2681,13 +2681,13 @@ export const McpDebugPage: React.FC = () => {
           width={540}
           footerRight={
             <>
-              <button type="button" className="btn btn-sm" onClick={() => setInstallOpen(false)}>
+              <button type="button" className="btn" onClick={() => setInstallOpen(false)}>
                 {t('mcpBrowser.cancel')}
               </button>
               {!installPlan ? (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary"
                   disabled={installBusy || !installName.trim() || installHosts.length === 0}
                   onClick={() => void submitInstall(false)}
                 >
@@ -2696,7 +2696,7 @@ export const McpDebugPage: React.FC = () => {
               ) : (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary"
                   disabled={installBusy}
                   onClick={() => void submitInstall(true)}
                 >
@@ -2757,7 +2757,7 @@ export const McpDebugPage: React.FC = () => {
                 {hosts.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-xs"
+                    className="btn"
                     onClick={() => {
                       setInstallPlan(null);
                       setInstallHosts((prev) =>

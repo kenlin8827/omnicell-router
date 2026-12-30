@@ -2028,8 +2028,10 @@ export const enUS: TranslationDict = {
     msgInterruptedCount: '{n} interrupted turn(s)',
     msgRevertedCount: '{n} reverted turn(s)',
     handoffTitle: 'Migrate to another client',
+    handoffStatMessages: 'Messages',
+    handoffStatMedia: 'Media',
     handoffDirPlaceholder: 'Project (working directory of the new session)',
-    handoffHint: 'Creates a NEW session in the target client from this transcript — the gateway and this session are left untouched. Pi/OMP file sessions under the chosen working directory; OpenCode imports via its own session import.',
+    handoffHint: 'Creates a NEW session in the target client from this transcript — the gateway and this session are left untouched. Pi/OMP/Claude Code/Codex/Gemini CLI/Qwen Code file sessions under the chosen working directory; OpenCode imports via its own session import.',
     handoffRunFork: 'Migrate verbatim',
     handoffRunCompact: 'Migrate compacted',
     handoffRunTrim: 'Migrate trimmed',
@@ -2042,7 +2044,7 @@ export const enUS: TranslationDict = {
     handoffBlockedIncomplete: 'This transcript is incomplete (a turn exceeded the size cap), so it cannot be handed off.',
     handoffPickProjectFirst: 'Pick a project first (its path becomes the new session\'s working directory)',
     handoffExport: 'Export JSONL',
-    handoffExportHint: 'Download this transcript as a pi/omp session JSONL (cwd = the chosen working directory) — nothing is written into any client directory.',
+    handoffExportHint: 'Download this transcript as the selected client\'s session JSONL (Pi/OMP/Claude Code/Codex/Gemini CLI/Qwen Code; OpenCode falls back to Pi; cwd = the chosen working directory) — nothing is written into any client directory.',
     handoffExported: 'JSONL exported',
     handoffModeForkHint: 'Fork: migrate the whole conversation verbatim — thinking, images and full tool results are kept as stored.',
     handoffModeCompactHint: 'Compact: the picked model condenses the whole conversation into a handoff summary and the target continues from it — the same shape as an agent client’s session compaction.',
@@ -2109,7 +2111,7 @@ export const enUS: TranslationDict = {
     colCached: 'Cached',
     colCost: 'Cost',
     colMs: 'E2E',
-    thSessionId: 'Session ID',
+    thSession: 'Session',
     thApps: 'Apps',
     /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: 'Client: {id}',
@@ -2127,8 +2129,8 @@ export const enUS: TranslationDict = {
     daysTodayTip: 'Sessions active within the last 24 hours.',
     days7Tip: 'Sessions active in the last 7 days.',
     days30Tip: 'Sessions active in the last 30 days.',
-    /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
-    thCurrent: 'Current Model',
+    /** Session model field label: the last model that actually served the session (execution view — no pin semantics). */
+    thCurrent: 'Model',
     thTier: 'Current Tier',
     tierNameLite: 'Lite',
     tierNamePlus: 'Plus',
@@ -2313,7 +2315,7 @@ export const enUS: TranslationDict = {
     colUsed: 'Used / Limit',
     colFill: 'Fill',
     fmtKey: 'key {name}',
-    /** {n} slots receive a fmtLatency duration label ("12s"), not raw ms. */
+    /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: 'grace wait {n} exhausted',
     noteGraceWait: 'grace wait {n}',
     noteKeepBound: 'keep-bound session',
@@ -2327,6 +2329,13 @@ export const enUS: TranslationDict = {
     resetFailed: 'Failed to reset window:',
     upstreamThrottleCooldown: 'Upstream throttle — shaping cooldown active, {time} remaining',
     throttleBadge: 'throttled',
+    /** Rule dimension words — the countable ids ("requests" / "tokens" /
+     *  "costUsd") the backend echoes in rule labels ("1m/requests"). */
+    countableRequests: 'requests',
+    countableTokens: 'tokens',
+    countableCost: 'cost',
+    /** Rule label shape: the localized window duration and dimension word. */
+    ruleShape: '{window}/{countable}',
   },
   /** Model-call failure observability page: per model × credential aggregation
    *  strip + the failure_events ledger (serving + decision emitters). */
@@ -2862,7 +2871,6 @@ export const enUS: TranslationDict = {
     starsHint: 'GitHub stars. A star button on a row resolves that repository on demand; results are cached.',
     detailOpen: 'View details',
     detailLoading: 'Reading the package details…',
-    detailChannel: 'Channel',
     detailCatalog: 'Catalog',
     detailNoReadme: 'This source publishes no README — open it in the browser for the full page.',
     detailOpenExternal: 'Open in browser',
@@ -3086,6 +3094,10 @@ export const enUS: TranslationDict = {
     railCount: '{n} installed',
     railAria: '{name}, {count} installed',
     railUndetected: 'Not detected on this machine',
+    /** Rail section header: harnesses whose CLI is present on this machine. */
+    railInstalled: 'Installed',
+    /** Rail section header: harnesses whose CLI is absent here (kept for deep links, not targets). */
+    railNotInstalled: 'Not installed',
     sourceCountAria: '{name} — {count} items',
     railFilter: 'Filter harnesses…',
     railNoMatch: 'No harness matches that filter.',
@@ -3221,6 +3233,8 @@ export const enUS: TranslationDict = {
     /** Roster layout toggle: tile grid. */
     viewCard: 'Cards',
     configPath: 'Config Location:',
+    /** Detail-card note on roster rows that carry no setup hook (read-only). */
+    metadataOnlyNote: 'Read-only: OCR ships no setup hook for this client.',
     /** Cursor owns launcher scripts, not a config file: the card lists every
      *  launcher path (primary + CLI) under this label. */
     launcherPaths: 'Launcher files:',
@@ -3525,13 +3539,14 @@ export const enUS: TranslationDict = {
     menuStyleFlat: 'Flat list',
     menuStyleHint: 'Rail + list keeps both levels visible; Flat list puts every group in one scrolling column.',
     menuRailLabels: 'Show short captions on rail buttons',
-    menuRailLabelsHint: 'A caption under every glyph competes with the item labels beside it.',
     menuDensity: 'Compact row height',
     menuDensityHint: 'Rows shrink from 40px to 32px so the whole group list fits one screen without scrolling.',
     menuCollapsible: 'Collapsible group headings',
     menuCollapsibleHint: 'Clicking a heading folds its group; folds last for this session.',
     menuLocalGroup: 'Show the Local Models group',
     menuLocalGroupHint: 'When off, the sidebar stops listing the Local Models group; its pages stay reachable by URL, the command palette and saved links. On by default.',
+    menuContextMenu: 'Custom right-click menu',
+    menuContextMenuHint: 'Replaces the browser menu with Back, Reload, Print and Copy; editable fields keep the native menu. On by default.',
     menuStorageHint: 'Browser-local preference, applied immediately - not part of config.yaml.',
     netTitle: 'Network & Server',
     port: 'Listening Port',
@@ -6846,5 +6861,18 @@ export const enUS: TranslationDict = {
     installSuccess: 'Installed "{name}" to {count} host(s)',
     installNoHosts: 'Select at least one target host',
     paramCount: '{n} params',
+  },
+  /** Console-wide right-click menu (components/GlobalContextMenu.tsx). */
+  contextMenu: {
+    /** Accessible name of the menu. */
+    label: 'Page actions',
+    /** Menu item: return to the previous console page. */
+    back: 'Back',
+    /** Menu item: reload the console page. */
+    reload: 'Reload',
+    /** Menu item: print the current page. */
+    print: 'Print',
+    /** Menu item: copy the selected text to the clipboard. */
+    copy: 'Copy',
   },
 };

@@ -663,7 +663,7 @@ export const QuotaPage: React.FC = () => {
           headerActions={
             lastProbe.http ? (
               <button
-                className="btn btn-xs"
+                className="btn"
                 title={t('quotaPage.lastProbeCopy')}
                 onClick={async () => {
                   const ok = await copyToClipboard(prettyBody(lastProbe.http!.body));
@@ -671,7 +671,7 @@ export const QuotaPage: React.FC = () => {
                   else toast.error(t('quotaPage.lastProbeCopyFailed'));
                 }}
               >
-                <Copy size={ICON_SIZE['xs']} />
+                <Copy size={ICON_SIZE['sm']} />
                 {t('quotaPage.lastProbeCopy')}
               </button>
             ) : undefined

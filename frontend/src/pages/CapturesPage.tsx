@@ -35,6 +35,7 @@ import { SessionTranscript } from '../components/SessionTranscript';
 import { Prose } from '../components/Prose';
 import { BackToTop } from '../components/BackToTop';
 import { EgressIcon } from '../components/EgressIcon';
+import { modelMark } from '../lib/model-options';
 import { findMediaTokens, mergeSseToNonStream, parseAssistantResponse, unwrapHarnessText } from '../lib/transcript';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
@@ -632,10 +633,11 @@ const CaptureDrawer: React.FC<{
             </span>
           )}
           <span
-            style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             title={t('captures.inboundModel')}
           >
-            {request.model}
+            {modelMark(request.model, request.model, 16)}
+            <span>{request.model}</span>
           </span>
           {/* Upstream model actually executed (from the upstream exchange
               events) — shown as `inbound → upstream` when known and
@@ -711,7 +713,7 @@ const CaptureDrawer: React.FC<{
           )}
           {/* Decision-pair protocol tag, beside the decision latency badge. */}
           {decisionStream !== undefined && <StreamChip stream={decisionStream} tip={t('sessions.outboundStreamTip')} />}
-          <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label={t('common.close')}>
+          <button className="btn btn-secondary btn-icon-md" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label={t('common.close')}>
             <X size={ICON_SIZE['sm']} />
           </button>
         </div>
@@ -1088,16 +1090,16 @@ const ReplayResultDialog: React.FC<{
           <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('captures.replayResult')}</span>
           <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
             <button
-              className="btn btn-sm"
+              className="btn"
               onClick={onReplay}
               disabled={busy}
               title={t('captures.replayHint')}
             >
-              <Send size={ICON_SIZE['xs']} />
+              <Send size={ICON_SIZE['sm']} />
               <span>{busy ? t('captures.replaying') : t('captures.replay')}</span>
             </button>
             <button
-              className="btn btn-sm"
+              className="btn"
               onClick={async () => {
                 const ok = await copyToClipboard(curlPosix);
                 if (ok) toast.success(t('chat.curlCopied'));
@@ -1105,11 +1107,11 @@ const ReplayResultDialog: React.FC<{
               }}
               title={t('captures.replayCopyCurlPosix')}
             >
-              <Terminal size={ICON_SIZE['xs']} />
+              <Terminal size={ICON_SIZE['sm']} />
               <span>cURL</span>
             </button>
-            <button className="btn btn-sm" onClick={onClose} title={t('common.close')}>
-              <X size={ICON_SIZE['xs']} />
+            <button className="btn" onClick={onClose} title={t('common.close')}>
+              <X size={ICON_SIZE['sm']} />
               <span>{t('common.close')}</span>
             </button>
           </span>
@@ -3014,20 +3016,24 @@ export const CapturesPage: React.FC = () => {
                                     <span
                                       title={upstreamModel && upstreamModel !== request.model ? `${request.model} → ${upstreamModel}` : request.model}
                                       style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
                                         fontWeight: 'var(--font-semibold)',
                                         flexShrink: 0,
                                         maxWidth: 240,
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        whiteSpace: 'nowrap',
+                                        minWidth: 0,
                                       }}
                                     >
-                                      {request.model}
-                                      {showUpstream && (
-                                        <span style={{ fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}>
-                                          {' '}→ {upstreamModel}
-                                        </span>
-                                      )}
+                                      {modelMark(request.model, request.model, 16)}
+                                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {request.model}
+                                        {showUpstream && (
+                                          <span style={{ fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}>
+                                            {' '}→ {upstreamModel}
+                                          </span>
+                                        )}
+                                      </span>
                                     </span>
                                   );
                                 })()}

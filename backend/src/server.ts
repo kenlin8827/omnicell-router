@@ -1150,6 +1150,20 @@ export function createServer(
       errorClass: query.errorClass || undefined,
       role: query.role || undefined,
       limit,
+    }).map((e) => {
+      // Display identity joins the same way session rows do: ledger rows persist
+      // only the display-safe `keyHashPrefix` (ADR-0006), while the operator's
+      // label and the machine-login marker come from the provider's LIVE chain
+      // at read time — a rename shows immediately without rewriting history.
+      // A prefix no longer in that chain keeps no label (the console falls back
+      // to `#prefix`).
+      const cred = boundCredentialOf(registry.getCredentialChain(e.provider), e.keyHashPrefix);
+      return {
+        ...e,
+        ...(cred.label ? { credentialLabel: cred.label } : {}),
+        ...(cred.maskedKey ? { credentialMaskedKey: cred.maskedKey } : {}),
+        ...(cred.machineLogin ? { credentialMachineLogin: true } : {}),
+      };
     });
     return { status: 'ok', events };
   });

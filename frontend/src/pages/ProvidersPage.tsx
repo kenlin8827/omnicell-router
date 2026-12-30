@@ -37,6 +37,7 @@ import {
   compileLimitDrafts,
   draftFromRule,
   ruleLabel,
+  ruleText,
   type LimitDraft,
 } from '../components/RateLimitEditor';
 import { ProviderModelsDialog } from '../components/ProviderModelsDialog';
@@ -756,7 +757,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {(credential.limits ?? []).length > 0 && (
         <span
           style={{ ...badgeStyle('var(--accent)', 'color-mix(in srgb, var(--accent) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
-          title={(credential.limits ?? []).map(ruleLabel).join('\n')}
+          title={(credential.limits ?? []).map((r) => ruleLabel(r, t)).join('\n')}
         >
           <Gauge size={ICON_SIZE['2xs']} />
           {(credential.limits ?? []).length}
@@ -1174,10 +1175,10 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
       width={400}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy || !password} onClick={onConfirm}>
+          <button className="btn btn-primary" disabled={busy || !password} onClick={onConfirm}>
             <Copy size={ICON_SIZE['xs']} />
             <span>{busy ? t('op.copyKeyCopying') : t('op.copyKeyConfirm')}</span>
           </button>
@@ -1227,10 +1228,10 @@ const CredentialLimitsDialog: React.FC<{
       width={460}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy} onClick={onSave}>
+          <button className="btn btn-primary" disabled={busy} onClick={onSave}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -1261,7 +1262,7 @@ const CredentialLimitsDialog: React.FC<{
                       color: w.retryAfterMs > 0 || cooling || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)',
                     }}
                   >
-                    <span>{cooling ? scopedModel ?? t('guardrails.scopeProviderCredential') : w.rule}</span>
+                    <span>{cooling ? scopedModel ?? t('guardrails.scopeProviderCredential') : ruleText(w.rule, t)}</span>
                     <span>
                       {cooling
                         ? t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })
@@ -1311,12 +1312,12 @@ const CredentialLabelDialog: React.FC<{
       width={420}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
           {/* An emptied draft is the CLEAR gesture — the title says so. */}
           <button
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary"
             disabled={busy || next === current}
             title={next ? t('op.credentialRename') : t('op.credentialClearLabel')}
             onClick={submit}
@@ -1375,10 +1376,10 @@ const CredentialWeightDialog: React.FC<{
       width={420}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy || next === current} onClick={submit}>
+          <button className="btn btn-primary" disabled={busy || next === current} onClick={submit}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -1493,17 +1494,17 @@ const ProviderPriorityDialog: React.FC<{
       width={460}
       maxSize={{ width: 'min(460px, 92vw)' }}
       footerLeft={(
-        <button className="btn btn-sm" disabled={atDefault} onClick={() => setDraft([])}>
+        <button className="btn" disabled={atDefault} onClick={() => setDraft([])}>
           <RotateCcw size={ICON_SIZE['xs']} />
           <span>{t('op.providerPriorityReset')}</span>
         </button>
       )}
       footerRight={(
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={!dirty} onClick={commit}>
+          <button className="btn btn-primary" disabled={!dirty} onClick={commit}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -4338,7 +4339,7 @@ export const ProvidersPage: React.FC = () => {
               maxSize={{ width: 'min(860px, 94vw)' }}
               footerLeft={
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   disabled={!canWriteCredential(p.id)}
                   title={
                     !canWriteCredential(p.id)
@@ -4358,7 +4359,7 @@ export const ProvidersPage: React.FC = () => {
                 </button>
               }
               footerRight={
-                <button className="btn btn-sm" onClick={() => setZoomProviderId(null)}>
+                <button className="btn" onClick={() => setZoomProviderId(null)}>
                   <span>{t('common.close')}</span>
                 </button>
               }
@@ -4424,7 +4425,7 @@ export const ProvidersPage: React.FC = () => {
             width={720}
             footerLeft={
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={async () => {
                   if (await copyToClipboard(probeDetail.error)) toast.success(t('op.probeDetailCopied'));
                   else toast.error(t('op.copyFailed'));
@@ -4435,7 +4436,7 @@ export const ProvidersPage: React.FC = () => {
               </button>
             }
             footerRight={
-              <button className="btn btn-sm" onClick={() => setProbeDetail(null)}>
+              <button className="btn" onClick={() => setProbeDetail(null)}>
                 <span>{t('common.close')}</span>
               </button>
             }
@@ -4472,8 +4473,8 @@ export const ProvidersPage: React.FC = () => {
             width={560}
             footerRight={
               <>
-                <button className="btn btn-sm" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
-                <button className="btn btn-primary btn-sm" disabled={savingDef} onClick={saveDefEdit}>
+                <button className="btn" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
+                <button className="btn btn-primary" disabled={savingDef} onClick={saveDefEdit}>
                   <Check size={ICON_SIZE['xs']} />
                   <span>{savingDef ? t('op.savingDef') : t('op.saveDef')}</span>
                 </button>
@@ -4532,7 +4533,7 @@ export const ProvidersPage: React.FC = () => {
                     addEditCustomProtocol();
                   }}
                 />
-                <button type="button" className="btn btn-sm" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
+                <button type="button" className="btn btn-secondary btn-icon-md" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
                   +
                 </button>
                 {/* The ONE trigger: asking the first time and asking again are the same
@@ -4542,13 +4543,13 @@ export const ProvidersPage: React.FC = () => {
                     key is only ever paired with the URL the def already holds. */}
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn"
                   style={{ flex: 'none' }}
                   disabled={savingDef || editUrlDirty || !!editDetect?.running}
                   title={editUrlDirty ? t('op.detectEditSaveFirst') : undefined}
                   onClick={runEditDetect}
                 >
-                  <RefreshCw size={ICON_SIZE['xs']} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <RefreshCw size={ICON_SIZE['sm']} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                   <span>{editDetect && !editDetect.running ? t('op.detectRetry') : t('op.detectEditAction')}</span>
                 </button>
               </div>

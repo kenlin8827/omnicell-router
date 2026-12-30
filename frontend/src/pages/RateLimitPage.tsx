@@ -10,13 +10,14 @@ import {
   type RateLimitSnapshotEntry,
 } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
-import { fmtLatency } from '../lib/format';
+import { fmtDur } from '../lib/format';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { Combobox } from '../components/Combobox';
 import { InfoTip } from '../components/InfoTip';
 import { SegGroup } from '../components/SegGroup';
 import { RefreshControl } from '../components/RefreshControl';
+import { ruleText } from '../components/RateLimitEditor';
 
 import { FONT_MONO } from '../lib/fonts';
 import { ICON_SIZE } from '../lib/icon-size';
@@ -64,19 +65,6 @@ const TD: React.CSSProperties = {
   verticalAlign: 'top',
   whiteSpace: 'nowrap',
 };
-
-/** ms → compact human duration ("450ms" / "12s" / "3m" / "2h"). */
-function fmtMs(ms: number): string {
-  if (ms <= 0) return '0';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${Math.ceil(s)}s`;
-  const m = s / 60;
-  if (m < 60) return `${Math.ceil(m)}m`;
-  const h = m / 60;
-  if (h < 24) return `${Math.ceil(h)}h`;
-  return `${Math.ceil(h / 24)}d`;
-}
 
 function fmtTime(ts: number): string {
   const d = new Date(ts);
@@ -203,7 +191,7 @@ export const RateLimitPage: React.FC = () => {
     async (w: RateLimitSnapshotEntry) => {
       const ok = await confirmDialog({
         title: t('rateLimitPage.resetConfirmTitle'),
-        description: t('rateLimitPage.resetConfirmDesc', { subject: subjectLabel(w.subject), rule: w.rule }),
+        description: t('rateLimitPage.resetConfirmDesc', { subject: subjectLabel(w.subject), rule: ruleText(w.rule, t) }),
         danger: true,
         confirmLabel: t('rateLimitPage.resetWindow'),
       });
@@ -271,11 +259,14 @@ export const RateLimitPage: React.FC = () => {
    *  i18n key, never regex-match the English text. Raw `note` is the fallback
    *  for legacy ledger rows replayed from disk before noteCode existed. */
   const noteLabel = (n?: string, code?: RateLimitNoteCode, params?: { ms?: number }): string | null => {
+    // The raw wait arrives as ms; its unit comes from the duration.* table
+    // ("30s" / "30 秒"), same as every other countdown on this page.
+    const wait = params?.ms != null && Number.isFinite(params.ms) ? fmtDur(params.ms, t) : '—';
     switch (code) {
       case 'grace-exhausted':
-        return t('rateLimitPage.noteGraceExhausted', { n: fmtLatency(params?.ms ?? NaN) });
+        return t('rateLimitPage.noteGraceExhausted', { n: wait });
       case 'grace-wait':
-        return t('rateLimitPage.noteGraceWait', { n: fmtLatency(params?.ms ?? NaN) });
+        return t('rateLimitPage.noteGraceWait', { n: wait });
       case 'keep-bound':
         return t('rateLimitPage.noteKeepBound');
       case 'last-candidate':
@@ -434,8 +425,8 @@ export const RateLimitPage: React.FC = () => {
                         </span>
                       </td>
                       <td style={{ ...TD, ...MONO }}>{subjectLabel(e.subject)}</td>
-                      <td style={{ ...TD, ...MONO }}>{e.rule}</td>
-                      <td style={{ ...TD, ...MONO }}>{e.retryAfterMs > 0 ? fmtMs(e.retryAfterMs) : '—'}</td>
+                      <td style={{ ...TD, ...MONO }}>{ruleText(e.rule, t)}</td>
+                      <td style={{ ...TD, ...MONO }}>{e.retryAfterMs > 0 ? fmtDur(e.retryAfterMs, t) : '—'}</td>
                       <td style={{ ...TD, whiteSpace: 'normal', color: 'var(--text-dim)' }}>
                         {[
                           e.apiKeyName ? t('rateLimitPage.fmtKey', { name: e.apiKeyName }) : null,
@@ -501,17 +492,17 @@ export const RateLimitPage: React.FC = () => {
                       <td style={TD}>{dirBadge(inbound ? 'inbound' : 'outbound')}</td>
                       <td style={{ ...TD, ...MONO }}>{subjectLabel(w.subject)}</td>
                       <td style={{ ...TD, ...MONO }}>
-                        {coolingOnly ? t('rateLimitPage.throttleBadge') : w.rule}
+                        {ruleText(w.rule, t)}
                         {hasCooldown && (
                           <span
-                            title={t('rateLimitPage.upstreamThrottleCooldown', { time: fmtMs(w.cooldownMs!) })}
+                            title={t('rateLimitPage.upstreamThrottleCooldown', { time: fmtDur(w.cooldownMs!, t) })}
                             style={{
                               marginLeft: 6, fontSize: 'var(--text-2xs)', padding: '1px 6px', borderRadius: 999,
                               background: 'color-mix(in srgb, var(--accent-amber) 15%, transparent)',
                               color: 'var(--accent-amber)', fontWeight: 'var(--font-semibold)', whiteSpace: 'nowrap',
                             }}
                           >
-                            {t('rateLimitPage.throttleBadge')} · {fmtMs(w.cooldownMs!)}
+                            {t('rateLimitPage.throttleBadge')} · {fmtDur(w.cooldownMs!, t)}
                           </span>
                         )}
                       </td>
@@ -539,9 +530,9 @@ export const RateLimitPage: React.FC = () => {
                       </td>
                       <td style={{ ...TD, ...MONO, color: full || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
                         {hasCooldown
-                          ? fmtMs(w.cooldownMs!)
+                          ? fmtDur(w.cooldownMs!, t)
                           : full && w.retryAfterMs > 0
-                            ? fmtMs(w.retryAfterMs)
+                            ? fmtDur(w.retryAfterMs, t)
                             : '—'}
                       </td>
                       <td style={TD}>

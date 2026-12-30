@@ -1947,6 +1947,8 @@ export interface TranslationDict {
     msgInterruptedCount: string;
     msgRevertedCount: string;
     handoffTitle: string;
+    handoffStatMessages: string;
+    handoffStatMedia: string;
     handoffDirPlaceholder: string;
     handoffHint: string;
     handoffRunFork: string;
@@ -2028,7 +2030,7 @@ export interface TranslationDict {
     colCached: string;
     colCost: string;
     colMs: string;
-    thSessionId: string;
+    thSession: string;
     thApps: string;
     /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: string;
@@ -2046,7 +2048,7 @@ export interface TranslationDict {
     daysTodayTip: string;
     days7Tip: string;
     days30Tip: string;
-    /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
+    /** Session model field label: the last model that actually served the session (execution view — no pin semantics). */
     thCurrent: string;
     thTier: string;
     tierNameLite: string;
@@ -2231,7 +2233,7 @@ export interface TranslationDict {
     colUsed: string;
     colFill: string;
     fmtKey: string;
-    /** {n} slots receive a fmtLatency duration label ("12s"), not raw ms. */
+    /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: string;
     noteGraceWait: string;
     noteKeepBound: string;
@@ -2245,6 +2247,13 @@ export interface TranslationDict {
     resetFailed: string;
     upstreamThrottleCooldown: string;
     throttleBadge: string;
+    /** Rule dimension words — the countable ids ("requests" / "tokens" /
+     *  "costUsd") the backend echoes in rule labels ("1m/requests"). */
+    countableRequests: string;
+    countableTokens: string;
+    countableCost: string;
+    /** Rule label shape: the localized window duration and dimension word. */
+    ruleShape: string;
   };
   /** Model-call failure observability page: per model × credential aggregation
    *  strip + the failure_events ledger (serving + decision emitters). */
@@ -2779,7 +2788,6 @@ export interface TranslationDict {
     starsHint: string;
     detailOpen: string;
     detailLoading: string;
-    detailChannel: string;
     detailCatalog: string;
     detailNoReadme: string;
     detailOpenExternal: string;
@@ -2991,6 +2999,10 @@ export interface TranslationDict {
     railCount: string;
     railAria: string;
     railUndetected: string;
+    /** Rail section header: harnesses whose CLI is present on this machine. */
+    railInstalled: string;
+    /** Rail section header: harnesses whose CLI is absent here (kept for deep links, not targets). */
+    railNotInstalled: string;
     sourceCountAria: string;
     railFilter: string;
     railNoMatch: string;
@@ -3118,6 +3130,8 @@ export interface TranslationDict {
     /** Roster layout toggle: tile grid. */
     viewCard: string;
     configPath: string;
+    /** Detail-card note on roster rows that carry no setup hook (read-only). */
+    metadataOnlyNote: string;
     /** Cursor owns launcher scripts, not a config file: the card lists every
      *  launcher path (primary + CLI) under this label. */
     launcherPaths: string;
@@ -3422,13 +3436,14 @@ export interface TranslationDict {
     menuStyleFlat: string;
     menuStyleHint: string;
     menuRailLabels: string;
-    menuRailLabelsHint: string;
     menuDensity: string;
     menuDensityHint: string;
     menuCollapsible: string;
     menuCollapsibleHint: string;
     menuLocalGroup: string;
     menuLocalGroupHint: string;
+    menuContextMenu: string;
+    menuContextMenuHint: string;
     menuStorageHint: string;
     netTitle: string;
     port: string;
@@ -6732,5 +6747,18 @@ export interface TranslationDict {
     installSuccess: string;
     installNoHosts: string;
     paramCount: string;
+  };
+  /** Console-wide right-click menu (components/GlobalContextMenu.tsx). */
+  contextMenu: {
+    /** Accessible name of the menu. */
+    label: string;
+    /** Menu item: return to the previous console page. */
+    back: string;
+    /** Menu item: reload the console page. */
+    reload: string;
+    /** Menu item: print the current page. */
+    print: string;
+    /** Menu item: copy the selected text to the clipboard. */
+    copy: string;
   };
 }

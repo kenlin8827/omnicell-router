@@ -189,10 +189,10 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
       closeLabel={t('common.close')}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onClose} disabled={busy}>
+          <button className="btn" onClick={onClose} disabled={busy}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-primary btn-sm" onClick={confirm} disabled={busy || !decider}>
+          <button className="btn btn-primary" onClick={confirm} disabled={busy || !decider}>
             {busy ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Sparkles size={ICON_SIZE['xs']} />}
             <span>{t('clients.smartConfirm')}</span>
           </button>

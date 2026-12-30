@@ -259,10 +259,10 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
       closeLabel={t('combobox.close')}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onClose}>
+          <button className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button className="btn btn-sm" onClick={save}>
+          <button className="btn" onClick={save}>
             {t('harness.mcpValueEditorSave')}
           </button>
         </>
@@ -287,7 +287,7 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
             </div>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn"
               disabled={!rawParsed}
               onClick={switchToBuilder}
             >
@@ -379,8 +379,8 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
             <span className="form-label" style={{ margin: 0 }}>
               {t('harness.mcpDsnParams')}
             </span>
-            <button type="button" className="btn btn-sm" onClick={addParam}>
-              <Plus size={ICON_SIZE['xs']} aria-hidden /> {t('harness.mcpDsnParamAdd')}
+            <button type="button" className="btn" onClick={addParam}>
+              <Plus size={ICON_SIZE['sm']} aria-hidden /> {t('harness.mcpDsnParamAdd')}
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -404,12 +404,12 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
                 />
                 <button
                   type="button"
-                  className="btn btn-xs btn-icon"
+                  className="btn btn-icon-md"
                   style={{ flex: '0 0 auto' }}
                   title={t('common.delete')}
                   onClick={() => removeParam(i)}
                 >
-                  <Trash2 size={ICON_SIZE['xs']} aria-hidden />
+                  <Trash2 size={ICON_SIZE['sm']} aria-hidden />
                 </button>
               </div>
             ))}
@@ -430,7 +430,7 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
           </div>
           {renderProbe()}
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={switchToRaw}>
+            <button type="button" className="btn" onClick={switchToRaw}>
               {t('harness.mcpDsnSwitchRaw')}
             </button>
           </div>

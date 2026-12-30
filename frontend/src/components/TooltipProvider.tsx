@@ -163,8 +163,21 @@ export const TooltipProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const related = e.relatedTarget;
       if (!(related instanceof Node) || !anchorRef.current?.contains(related)) hide();
     };
+    // A key press or click dismisses the bubble: the click that opens a
+    // Combobox panel follows the mousedown-then-focusin that showed the
+    // trigger's closed-state tip, and the arrow keys open the panel with no
+    // click at all — without these the trigger bubble would ride the open list.
+    // Typing/stepping inside an editable field is not a dismissal gesture
+    // (a focused number input still shows its hint while the user types);
+    // Escape always closes.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') hide();
+      if (e.key === 'Escape') {
+        hide();
+        return;
+      }
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+      hide();
     };
     const reposition = () => {
       setTip((t) => {
@@ -178,6 +191,7 @@ export const TooltipProvider: React.FC<{ children: React.ReactNode }> = ({ child
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('mousedown', hide);
+    document.addEventListener('click', hide);
     document.addEventListener('keydown', onKey);
     document.documentElement.addEventListener('mouseleave', hide);
     window.addEventListener('scroll', reposition, true);
@@ -188,6 +202,7 @@ export const TooltipProvider: React.FC<{ children: React.ReactNode }> = ({ child
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       document.removeEventListener('mousedown', hide);
+      document.removeEventListener('click', hide);
       document.removeEventListener('keydown', onKey);
       document.documentElement.removeEventListener('mouseleave', hide);
       window.removeEventListener('scroll', reposition, true);

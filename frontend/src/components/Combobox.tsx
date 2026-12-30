@@ -406,7 +406,12 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
         aria-haspopup="listbox"
         aria-invalid={invalid || undefined}
         aria-label={props.ariaLabel ?? (multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined)}
-        data-tip={triggerTip}
+        // While the panel is open the trigger bubbles nothing: the closed-state
+        // tip is stale once the list is up, and an ancestor `[data-tip]` would
+        // otherwise pop over the panel (TooltipProvider takes the closest
+        // `[data-tip]` match; the empty attribute makes that match yield no
+        // anchor instead of climbing to the wrapper above).
+        data-tip={open ? '' : triggerTip}
         disabled={disabled}
         onClick={() => { if (disabled) return; (open ? close() : openPanel()); }}
         onKeyDown={onTriggerKeyDown}

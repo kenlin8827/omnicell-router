@@ -16,6 +16,7 @@
  */
 import type { CallCredential } from '../opencode/credentials/types.js';
 import { isMachineLoginValue } from '../opencode/credentials/types.js';
+import { maskSecret } from '../opencode/user-config.js';
 import type { ClientConversationRef, ConversationSession } from './session-manager.js';
 import type { ExecutionTrace, TraceTracker } from '../trace/tracker.js';
 import type { CaptureKeyIdentity } from '../capture/recorder.js';
@@ -335,7 +336,11 @@ export interface SessionRow extends SessionEntityView, SessionAggregates {
  * provider's LIVE registry chain at serialization time. The session entity persists only
  * the display-safe `boundKeyHashPrefix` (ADR-0002 §3); labels are credential-store
  * metadata that can be renamed without touching any session, so the join happens on read.
- * No entry / an entry with no label = unnamed — the console then falls back to the prefix.
+ * No entry = unnamed or no longer in the chain — the caller falls back to the raw prefix.
+ * A located entry also carries its display-safe `maskedKey` (`maskSecret` output), so a
+ * surface with no label column can name the key the operator pasted instead of showing
+ * only a fingerprint (the quota page's `credentialName` rule). The raw key never leaves
+ * this function — only the masked echo does.
  *
  * `machineLogin` rides along because that row's NAME is fixed (the console refuses to
  * rename it) and it carries no stored label, so a caller given only `label` could never
@@ -346,9 +351,10 @@ export interface SessionRow extends SessionEntityView, SessionAggregates {
 export function boundCredentialOf(
   chain: readonly CallCredential[] | undefined,
   keyHashPrefix: string | undefined
-): { label?: string; machineLogin: boolean } {
+): { label?: string; maskedKey?: string; machineLogin: boolean } {
   const entry = keyHashPrefix ? chain?.find((c) => c.keyHashPrefix === keyHashPrefix) : undefined;
   const machineLogin = entry ? isMachineLoginValue(entry.key) : false;
   const label = entry?.label?.trim();
-  return { ...(label ? { label } : {}), machineLogin };
+  const maskedKey = entry ? maskSecret(entry.key) : '';
+  return { ...(label ? { label } : {}), ...(maskedKey ? { maskedKey } : {}), machineLogin };
 }

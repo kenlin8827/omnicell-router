@@ -93,10 +93,11 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
 
   const options: ComboboxOption[] = useMemo(() => {
     if (!project) return [];
-    // `tip` carries the full absolute path for the hover bubble — same placement as the
-    // project combo's next door. It is NOT `meta`: the panel rows already show the path
-    // on their `sublabel` line, and repeating it inline (or in the 180 px trigger) would
-    // overflow. The bubble is where the whole path stays readable.
+    // The path is the row's `sublabel` (never `meta`): the panel rows show it inline
+    // on that second line, so they carry no hover bubble — `tip` would equal the
+    // sublabel and Combobox would collapse the row to one line with the path on the
+    // hover tip. The closed trigger's path bubble comes from the wrapper's `data-tip`
+    // (`selectedValue`), which the open panel suppresses.
     // Every row leads with a glyph so the trigger (which re-renders the selected row's
     // icon) also says whether the handoff lands in the project's own checkout or a
     // linked worktree: FolderRoot = main space, GitBranch = worktree (the same glyph
@@ -106,7 +107,6 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
         value: project.path,
         label: t('worktrees.main'),
         sublabel: project.path,
-        tip: project.path,
         icon: <FolderRoot size={ICON_SIZE['sm']} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
       },
     ];
@@ -115,7 +115,6 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
         value: w.path,
         label: w.name,
         sublabel: `${w.branch ?? t('worktrees.detached')} · ${w.path}`,
-        tip: w.path,
         icon: <GitBranch size={ICON_SIZE['sm']} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
         ...(w.locked ? { badge: t('worktrees.locked') } : {}),
       });
@@ -163,25 +162,30 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
           onProjectsChange={onProjectsChange}
           placeholder={placeholder}
           buttonHeight={buttonHeight}
-          // With the workspace axis visible, cap the whole project unit (input + gap +
-          // manage button) at 200px — left uncapped it swallowed every spare pixel and
-          // painted a 266px-wide input around a 15-character name while the workspace
-          // combo sat on its 120px floor. Without the axis the combo still fills the
+          // With the workspace axis visible the pair shares the row 3:2 — the project
+          // unit (input + gap + manage button) leads, the workspace axis follows, and
+          // both scale with the row (handoff footer slot, harness 460px row, narrow
+          // drawers) instead of one axis pinning the other: project names run longer
+          // than the axis's "main space" label. The max 360 / 240 are the SAME 3:2, so
+          // they clamp together and never leave dead width; the workspace axis's 120
+          // floor is the only hard stop. Left uncapped the project swallowed every
+          // spare pixel (a 266px-wide input around a 15-character name while the
+          // workspace sat on its floor); capped at 200 it truncated project names while
+          // the workspace took the slack. Without the axis the combo still fills the
           // row alone, so the cap would only open a hole.
-          rootStyle={{ flex: '1 1 0', minWidth: 0, ...(hasWorkspaceAxis ? { maxWidth: 200 } : {}) }}
+          rootStyle={{ flex: '3 1 0', minWidth: 0, ...(hasWorkspaceAxis ? { maxWidth: 360 } : {}) }}
           comboboxContainerStyle={{ flex: 1, minWidth: 0 }}
         />
         {hasWorkspaceAxis && (
           <>
-            {/* Grows into the width the capped project unit releases (fires only when the
-                row is squeezed; normally it takes the freed room up to 210px), so long
-                worktree names get a readable trigger instead of truncating at the 120px
-                floor. `data-tip` carries the full absolute path — the trigger can
-                truncate a long checkout name, and the path is the fact the session
-                lands in. The trigger itself carries no tip, so the closest `[data-tip]`
-                ancestor is this wrapper (instant themed bubble, unlike the OS-delayed
-                native title). */}
-            <div style={{ flex: '1 1 0', minWidth: 120, maxWidth: 210 }} data-tip={selectedValue || undefined}>
+            {/* Takes 2 shares of the 3:2 row (max 240 — clamps with the project unit's
+                360, so the pair never leaves dead width) and gives width up last: the
+                120 floor is where a long worktree name starts truncating, and the
+                wrapper's tooltip then carries the full absolute path, which is the fact
+                the session lands in. The trigger itself carries no tip, so the closest
+                `[data-tip]` ancestor is this wrapper (instant themed bubble, unlike the
+                OS-delayed native title). */}
+            <div style={{ flex: '2 1 0', minWidth: 120, maxWidth: 240 }} data-tip={selectedValue || undefined}>
               <Combobox
                 value={selectedValue}
                 onChange={(v) => emit(projectId, v)}
@@ -192,7 +196,7 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
             </div>
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost"
               onClick={() => setDialogOpen(true)}
               data-tip={t('worktrees.manage')}
               aria-label={t('worktrees.manage')}

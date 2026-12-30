@@ -3294,16 +3294,16 @@ export const LocalRunPage: React.FC = () => {
             <code style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', background: 'var(--chip-bg)', borderRadius: 6, padding: '6px 10px' }}>
               {gwModelId}
             </code>
-            <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void copy(gwModelId)}>
-              <Copy size={ICON_SIZE['xs']} />
+            <button className="btn" style={{ flexShrink: 0 }} onClick={() => void copy(gwModelId)}>
+              <Copy size={ICON_SIZE['sm']} />
               <span>{t('localModels.runCopy')}</span>
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runGatewayCurl')}</span>
-              <button className="btn btn-xs" style={{ flexShrink: 0 }} onClick={() => void copy(gwCurl)}>
-                <Copy size={ICON_SIZE['xs']} />
+              <button className="btn" style={{ flexShrink: 0 }} onClick={() => void copy(gwCurl)}>
+                <Copy size={ICON_SIZE['sm']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </div>
@@ -3314,8 +3314,8 @@ export const LocalRunPage: React.FC = () => {
             <code style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
               {endpoint}
             </code>
-            <button className="btn btn-xs btn-icon" style={{ flexShrink: 0 }} onClick={() => void copy(endpoint)}>
-              <Copy size={ICON_SIZE['xs']} />
+            <button className="btn btn-secondary btn-icon-md" style={{ flexShrink: 0 }} onClick={() => void copy(endpoint)}>
+              <Copy size={ICON_SIZE['sm']} />
             </button>
           </div>
         </Dialog>
@@ -3336,8 +3336,7 @@ export const LocalRunPage: React.FC = () => {
             <>
               <button
                 type="button"
-                className="btn btn-xs"
-                style={{ display: 'flex', alignItems: 'center' }}
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => setCommandFull((v) => !v)}
                 title={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
                 aria-label={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
@@ -3346,10 +3345,10 @@ export const LocalRunPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                className="btn btn-xs"
+                className="btn"
                 onClick={() => void copy(commandText)}
               >
-                <Copy size={ICON_SIZE['xs']} />
+                <Copy size={ICON_SIZE['sm']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </>

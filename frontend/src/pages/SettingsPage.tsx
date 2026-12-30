@@ -27,6 +27,7 @@ import {
   INPLACE_RETRY_BACKOFF_MAX_MS,
 } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
+import { readContextMenuEnabled, writeContextMenuEnabled } from '../lib/contextMenuPreference';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
 import { ICON_SIZE } from '../lib/icon-size';
 
@@ -81,6 +82,10 @@ export const SettingsPage: React.FC = () => {
   // change and stays out of the config save.
   const [navPreference, setNavPreference] = useState<NavPreference>(readNavPreference);
   const applyNavPreference = (patch: Partial<NavPreference>) => setNavPreference(writeNavPreference(patch));
+  // Console-wide right-click menu — browser-local like the theme and
+  // navigation style, ON by default, applied on change, outside config save.
+  const [contextMenuEnabled, setContextMenuEnabled] = useState(readContextMenuEnabled);
+  const applyContextMenuEnabled = (value: boolean) => setContextMenuEnabled(writeContextMenuEnabled(value));
 
   // Console webAuth (dedicated endpoints, NOT part of the whole-config save —
   // the password is hashed server-side and never round-trips through the UI)
@@ -1390,7 +1395,7 @@ export const SettingsPage: React.FC = () => {
             closeLabel={t('common.close')}
             width={560}
             headerActions={
-              <button className="btn btn-sm" disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
+              <button className="btn" disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
                 <Gauge size={ICON_SIZE['sm']} />
                 <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
               </button>
@@ -1442,7 +1447,7 @@ export const SettingsPage: React.FC = () => {
                 disabled={ghMirrors.length >= GITHUB_MIRRORS_MAX}
               />
               <button
-                className="btn btn-sm"
+                className="btn"
                 style={{ flexShrink: 0 }}
                 disabled={!mirrorDraft.trim() || ghMirrors.length >= GITHUB_MIRRORS_MAX}
                 onClick={() => {
@@ -1465,6 +1470,7 @@ export const SettingsPage: React.FC = () => {
             <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <ShieldCheck size={ICON_SIZE['sm']} />
               <span>{t('settings.waTitle')}</span>
+              <InfoTip text={t('settings.waHint')} />
               {waDirty && (
                 <span
                   style={{
@@ -1549,17 +1555,14 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
-                  {t('settings.waHint')}
-                </div>
-                {waConfig.active && (
+              {waConfig.active && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button className="btn btn-sm" onClick={handleWebAuthLogout}>
                     <LogOut size={ICON_SIZE['sm']} />
                     <span>{t('settings.waLogout')}</span>
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -1567,18 +1570,16 @@ export const SettingsPage: React.FC = () => {
           {/* Menu & navigation. A browser-local preference (theme tier): it
               applies the moment it changes and is deliberately outside the
               config save, because nothing here reaches the gateway. */}
-          {/* The card gap separates GROUPS, so each setting's label+control+hint
-              is wrapped as one column with its own tight gap: a flat 12px stack
-              put a hint exactly as far from its own label as from the next
-              setting, so nothing read as grouped once the switch grew to 30px. */}
           <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <LayoutGrid size={ICON_SIZE['sm']} />
               {t('settings.menuTitle')}
+              <InfoTip text={t('settings.menuStorageHint')} />
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 {t('settings.menuStyleLabel')}
+                <InfoTip text={t('settings.menuStyleHint')} />
               </label>
               <SegGroup
                 size="lg"
@@ -1589,52 +1590,34 @@ export const SettingsPage: React.FC = () => {
                   { value: 'flat', label: t('settings.menuStyleFlat') },
                 ]}
               />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.menuStyleHint')}
-              </div>
             </div>
             {/* Only the selected style's sub-options are rendered: a control that
                 does nothing in this style would be a puzzle, not a choice. */}
             {navPreference.style === 'rail' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                  <span>{t('settings.menuRailLabels')}</span>
-                  <Switch
-                    checked={navPreference.railLabels}
-                    onChange={(value) => applyNavPreference({ railLabels: value })}
-                  />
-                </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
-                  {t('settings.menuRailLabelsHint')}
-                </div>
-              </div>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                <span>{t('settings.menuRailLabels')}</span>
+                <Switch
+                  checked={navPreference.railLabels}
+                  onChange={(value) => applyNavPreference({ railLabels: value })}
+                />
+              </label>
             )}
 
             {navPreference.style === 'flat' && <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                  <span>{t('settings.menuDensity')}</span>
-                  <Switch
-                    checked={navPreference.density === 'compact'}
-                    onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
-                  />
-                </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
-                  {t('settings.menuDensityHint')}
-                </div>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                  <span>{t('settings.menuCollapsible')}</span>
-                  <Switch
-                    checked={navPreference.collapsible}
-                    onChange={(value) => applyNavPreference({ collapsible: value })}
-                  />
-                </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
-                  {t('settings.menuCollapsibleHint')}
-                </div>
-              </div>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.menuDensity')}<InfoTip text={t('settings.menuDensityHint')} /></span>
+                <Switch
+                  checked={navPreference.density === 'compact'}
+                  onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.menuCollapsible')}<InfoTip text={t('settings.menuCollapsibleHint')} /></span>
+                <Switch
+                  checked={navPreference.collapsible}
+                  onChange={(value) => applyNavPreference({ collapsible: value })}
+                />
+              </label>
             </>}
 
             {/* Applies to BOTH styles, so it sits outside the style-specific
@@ -1648,9 +1631,15 @@ export const SettingsPage: React.FC = () => {
                 onChange={(value) => applyNavPreference({ localGroupVisible: value })}
               />
             </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
-              {t('settings.menuStorageHint')}
-            </div>
+            {/* ON by default: the console swaps in its Back/Reload/Print/Copy
+                menu; turning the switch off restores the browser menu. */}
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.menuContextMenu')}<InfoTip text={t('settings.menuContextMenuHint')} /></span>
+              <Switch
+                checked={contextMenuEnabled}
+                onChange={(value) => applyContextMenuEnabled(value)}
+              />
+            </label>
           </div>
         </div>
       </div>

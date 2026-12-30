@@ -178,8 +178,7 @@ const Prose: React.FC<{
           headerActions={
             <button
               type="button"
-              className="btn btn-xs"
-              style={{ display: 'flex', alignItems: 'center' }}
+              className="btn btn-secondary btn-icon-md"
               onClick={() => setViewFull(f => !f)}
               title={viewFull ? t('captures.chatExitFullscreen') : t('captures.chatFullscreen')}
               aria-label={viewFull ? t('captures.chatExitFullscreen') : t('captures.chatFullscreen')}

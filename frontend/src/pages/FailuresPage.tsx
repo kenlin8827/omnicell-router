@@ -17,10 +17,12 @@ import { SegGroup } from '../components/SegGroup';
 import { ScrollTable, stickyBodyCell } from '../components/ScrollTable';
 import { Drawer } from '../components/Drawer';
 import { RefreshControl } from '../components/RefreshControl';
+import { modelIdentityMark } from '../lib/model-options';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { ICON_SIZE } from '../lib/icon-size';
+import { credentialDisplayName } from '../lib/credential-name';
 /**
  * Model-call failure observability — the "which model × credential
  * failed, and why" plane. Two sections over the same failure_events ledger
@@ -87,7 +89,7 @@ const COL_W = {
   time: 168,
   role: 96,
   model: 200,
-  credential: 112,
+  credential: 150,
   errorClass: 128,
   status: 78,
   actions: 114,
@@ -205,7 +207,8 @@ const TIME_RANGES: Record<string, number> = {
 
 type FailureTab = 'overview' | 'events';
 const FAILURE_TABS = ['overview', 'events'] as const;
-type FailureTarget = Pick<FailureEvent, 'model' | 'provider' | 'keyHashPrefix'>;
+type CredentialRef = Pick<FailureEvent, 'keyHashPrefix' | 'credentialLabel' | 'credentialMaskedKey' | 'credentialMachineLogin'>;
+type FailureTarget = Pick<FailureEvent, 'model' | 'provider'> & CredentialRef;
 
 interface FailureTargetAgg extends FailureTarget {
   key: string;
@@ -304,13 +307,40 @@ export const FailuresPage: React.FC = () => {
     return () => clearInterval(timer);
   }, [autoRefresh, tabVisible, loadData]);
 
-  // Credential identity of the failed call: the display-safe `#prefix` the
-  // rate-limit and quota surfaces use (ADR-0006 key-hash identity). An absent
-  // prefix means no credential could be attributed (chain-less provider, or
-  // the call failed before selection) — the row is model-scope.
+  // Credential identity of the failed call: the operator's label (joined from
+  // the provider's live chain by the GET route, like session rows), the fixed
+  // machine-login name, else the localized unnamed placeholder. The masked key
+  // and the `#prefix` fingerprint are NEVER cell text — they live in the hover
+  // tooltip (`credentialTitle`), so a long key never crowds the column. An
+  // absent prefix means no credential could be attributed (chain-less provider,
+  // or the call failed before selection) — the row is model-scope.
   const credentialCell = useCallback(
-    (e: { keyHashPrefix?: string }): string => (e.keyHashPrefix ? `#${e.keyHashPrefix}` : '—'),
-    []
+    (e: CredentialRef): string => {
+      if (!e.keyHashPrefix) return '—';
+      return credentialDisplayName(
+        { label: e.credentialLabel, machineLogin: e.credentialMachineLogin },
+        { unnamed: t('op.credentialUnnamed'), machineLogin: t('op.credentialMachineLogin') },
+      );
+    },
+    [t]
+  );
+
+  // Hover identity: the name (when labeled / machine login), the display-safe
+  // masked key (the only place this surface shows it) and the `#prefix` the
+  // ledger and rate-limit/quota surfaces key on. An unnamed row omits the
+  // placeholder from the tooltip — the masked key and prefix answer "which
+  // credential" on their own.
+  const credentialTitle = useCallback(
+    (e: CredentialRef): string => {
+      if (!e.keyHashPrefix) return t('failuresPage.credentialUnattributed');
+      const parts: string[] = [];
+      const name = credentialCell(e);
+      if (name !== t('op.credentialUnnamed')) parts.push(name);
+      if (e.credentialMaskedKey && !e.credentialMachineLogin) parts.push(e.credentialMaskedKey);
+      parts.push(`#${e.keyHashPrefix}`);
+      return parts.join(' · ');
+    },
+    [credentialCell, t]
   );
 
   const handleClear = useCallback(async () => {
@@ -361,12 +391,12 @@ export const FailuresPage: React.FC = () => {
         if (span && Date.now() - e.lastTs > span) return false;
       }
       if (q) {
-        const hay = `${e.model} ${e.provider} ${e.keyHashPrefix ?? ''} ${e.message} ${e.sessionId ?? ''} ${e.status ?? ''}`.toLowerCase();
+        const hay = `${e.model} ${e.provider} ${e.keyHashPrefix ?? ''} ${credentialCell(e)} ${e.message} ${e.sessionId ?? ''} ${e.status ?? ''}`.toLowerCase();
         if (!hay.includes(q.toLowerCase())) return false;
       }
       return true;
     },
-    [role, errorClass, timeRange, q]
+    [role, errorClass, timeRange, q, credentialCell]
   );
 
   const filteredEvents = useMemo(() => events.filter(matches), [events, matches]);
@@ -391,6 +421,9 @@ export const FailuresPage: React.FC = () => {
           model: e.model,
           provider: e.provider,
           keyHashPrefix: e.keyHashPrefix,
+          credentialLabel: e.credentialLabel,
+          credentialMaskedKey: e.credentialMaskedKey,
+          credentialMachineLogin: e.credentialMachineLogin,
           total: 0,
           classes: {},
           lastTs: 0,
@@ -618,13 +651,14 @@ export const FailuresPage: React.FC = () => {
                     }}
                   >
                     <span className="failure-target-head">
+                      {modelIdentityMark(agg.model, agg.provider, 18)}
                       <span className="failure-target-model" title={agg.model}>{agg.model}</span>
                       <ArrowRight size={ICON_SIZE['sm']} aria-hidden="true" className="failure-target-arrow" />
                     </span>
                     <span className="failure-target-meta">
                       <span
                         className={`failure-target-cred${agg.keyHashPrefix ? '' : ' is-unattributed'}`}
-                        title={agg.keyHashPrefix ? `#${agg.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                        title={credentialTitle(agg)}
                       >
                         <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" />
                         <span>{agg.keyHashPrefix ? credentialCell(agg) : t('failuresPage.credentialUnattributed')}</span>
@@ -745,11 +779,16 @@ export const FailuresPage: React.FC = () => {
               </td>
               <td style={{ ...TD, overflow: 'hidden' }}>{roleBadge(e.role)}</td>
               <td style={{ ...TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis' }} title={e.model}>
-                {e.model}
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                  {modelIdentityMark(e.model, e.provider)}
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {e.model}
+                  </span>
+                </span>
               </td>
               <td
-                style={{ ...TD, ...MONO, color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
-                title={e.keyHashPrefix ? `#${e.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                style={{ ...TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis', color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
+                title={credentialTitle(e)}
               >
                 {credentialCell(e)}
               </td>
@@ -837,9 +876,13 @@ export const FailuresPage: React.FC = () => {
             </>
           }
           subtitle={
-            <span style={{ ...MONO, color: 'var(--text-dim)' }}>
-              {qualifiedModel(detailEvent.model, detailEvent.provider)}{' '}
-              {credentialCell(detailEvent)}
+            <span style={{ ...MONO, color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: '6px', maxWidth: '100%', minWidth: 0 }}>
+              {modelIdentityMark(qualifiedModel(detailEvent.model, detailEvent.provider), detailEvent.provider)}
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {qualifiedModel(detailEvent.model, detailEvent.provider)}
+              </span>
+              {' '}
+              <span style={{ flexShrink: 0 }}>{credentialCell(detailEvent)}</span>
             </span>
           }
           onClose={() => setDetailId(null)}
@@ -847,12 +890,12 @@ export const FailuresPage: React.FC = () => {
           width="min(660px, 94vw)"
           footer={
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button className="btn btn-sm" onClick={() => void copyDetailJson()}>
+              <button className="btn" onClick={() => void copyDetailJson()}>
                 <Copy size={ICON_SIZE['xs']} />
                 <span>{t('failuresPage.detailCopyJson')}</span>
               </button>
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => {
                   const id = detailEvent.id;
                   setDetailId(null);
@@ -885,8 +928,8 @@ export const FailuresPage: React.FC = () => {
                 [t('failuresPage.detailProvider'), <span style={MONO}>{detailEvent.provider}</span>],
                 [
                   t('failuresPage.colCredential'),
-                  <span style={MONO}>
-                    {detailEvent.keyHashPrefix ? `#${detailEvent.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                  <span style={MONO} title={credentialTitle(detailEvent)}>
+                    {detailEvent.keyHashPrefix ? credentialCell(detailEvent) : t('failuresPage.credentialUnattributed')}
                   </span>,
                 ],
               ]}

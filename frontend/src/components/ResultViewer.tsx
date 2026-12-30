@@ -447,7 +447,7 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({
           {allowFullscreen && (
             <button
               type="button"
-              className="btn btn-xs"
+              className="btn btn-sm btn-icon"
               onClick={() => setFullscreen((f) => !f)}
               title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
             >

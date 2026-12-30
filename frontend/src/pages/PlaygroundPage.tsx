@@ -887,7 +887,7 @@ const JsonBlock: React.FC<{
             <>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => void copy()}
                 title={t('chat.jsonCopy')}
                 aria-label={t('chat.jsonCopy')}
@@ -896,7 +896,7 @@ const JsonBlock: React.FC<{
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => setFull((f) => !f)}
                 title={t('chat.jsonExpand')}
                 aria-label={t('chat.jsonExpand')}
@@ -1544,7 +1544,7 @@ const TurnBubble: React.FC<{
             // text elsewhere. Same slot as the JSON well's own dialog.
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-secondary btn-icon-md"
               onClick={() => void copyMessage()}
               title={t('chat.copyMessageText')}
               aria-label={t('chat.copyMessageText')}
@@ -4859,7 +4859,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 chrome button already serves it; no duplicate. */}
               {chatExpanded && (
                 <button
-                  className="btn btn-xs"
+                  className="btn btn-sm btn-icon"
                   onClick={toggleChatWide}
                   title={t(chatWide ? 'chat.narrow' : 'chat.wide')}
                   aria-label={t(chatWide ? 'chat.narrow' : 'chat.wide')}
@@ -4868,7 +4868,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 </button>
               )}
               <button
-                className="btn btn-xs"
+                className="btn btn-sm btn-icon"
                 onClick={() => setChatExpanded(v => !v)}
                 title={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
                 aria-label={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
@@ -5099,7 +5099,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   style={{ flex: 1, fontSize: 'var(--text-sm)' }}
                   autoFocus
                 />
-                <button className="btn btn-primary btn-sm" onClick={savePreset}>
+                <button className="btn btn-primary" onClick={savePreset}>
                   <Save size={ICON_SIZE['sm']} />
                   <span>{t('common.save')}</span>
                 </button>

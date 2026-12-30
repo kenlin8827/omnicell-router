@@ -25,7 +25,7 @@ const FLIP_HEADROOM = 160;
 export const InfoTip: React.FC<{ text: string; variant?: 'info' | 'warning' | 'danger' }> = ({ text, variant = 'info' }) => {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; below: boolean; width: number } | null>(null);
-  const iconRef = useRef<HTMLButtonElement>(null);
+  const iconRef = useRef<HTMLSpanElement>(null);
   const Icon = variant === 'warning' || variant === 'danger' ? AlertTriangle : Info;
 
   const place = useCallback(() => {
@@ -61,8 +61,13 @@ export const InfoTip: React.FC<{ text: string; variant?: 'info' | 'warning' | 'd
 
   return (
     <>
-      <button
-        type="button"
+      {/* role="button" span, NOT a <button>: button is a labelable element, so
+          inside a setting's <label> it would become the label's control and
+          clicking the setting name would toggle this hint instead of the
+          switch/input beside it. */}
+      <span
+        role="button"
+        tabIndex={0}
         ref={iconRef}
         className={variant === 'info' ? 'info-tip' : `info-tip info-tip--${variant}`}
         aria-label={text}
@@ -71,12 +76,24 @@ export const InfoTip: React.FC<{ text: string; variant?: 'info' | 'warning' | 'd
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
         onClick={(e) => {
+          // Cancels the enclosing <label>'s activation so the tip click never
+          // toggles the control it annotates.
+          e.preventDefault();
           e.stopPropagation();
           setOpen((o) => !o);
         }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen((o) => !o);
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+          }
+        }}
       >
         <Icon size={ICON_SIZE['xs']} />
-      </button>
+      </span>
       {open &&
         pos &&
         createPortal(

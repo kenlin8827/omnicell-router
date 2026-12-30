@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { bootServer, makeConfig as seamMakeConfig } from '../helpers/systemone-seam.js';
 import { toCallCredential } from '../../src/providers/boot-direct.js';
-import { keyHashPrefix } from '../../src/opencode/credentials/types.js';
+import { keyHashPrefix, MACHINE_LOGIN_VALUE } from '../../src/opencode/credentials/types.js';
+import { maskSecret } from '../../src/opencode/user-config.js';
 // This suite drives the routing judge explicitly —
 // pin it once instead of threading the option through every call site.
 const makeConfig = (providers: any[], models: any[], systemone?: any): RouterConfig =>
@@ -647,5 +648,56 @@ describe('GET /api/admin/failure-events — equality filters, newest first', () 
     } finally {
       upstream.stop(true);
     }
+  });
+
+  test('joins credentialLabel / credentialMachineLogin from the provider live chain at read time', async () => {
+    const config = makeConfig(
+      [{ name: 'labeled-ep', type: 'openai-chat', baseUrl: 'http://localhost:1', apiKey: 'sk-inline' }],
+      [{ id: 'labeled-ep/m', provider: 'labeled-ep', upstreamModel: 'm', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+    );
+    const { app, registry } = bootServer(config);
+    const key = 'sk-labeled-secret-key';
+    const prefix = keyHashPrefix(key);
+    const unnamedKey = 'sk-unlabeled-secret';
+    const unnamedPrefix = keyHashPrefix(unnamedKey);
+    registry.refreshCredentialChain('labeled-ep', [
+      toCallCredential(key, 'Work account'),
+      toCallCredential(unnamedKey),
+      toCallCredential(MACHINE_LOGIN_VALUE),
+    ]);
+
+    const log = getFailureEventLog();
+    log.record({ model: 'labeled-ep/m', provider: 'labeled-ep', keyHashPrefix: prefix, errorClass: 'RATE_LIMITED', message: 'labeled', role: 'serving' }, 1000);
+    log.record({ model: 'labeled-ep/m', provider: 'labeled-ep', keyHashPrefix: unnamedPrefix, errorClass: 'RATE_LIMITED', message: 'unnamed', role: 'serving' }, 1500);
+    log.record({ model: 'labeled-ep/m', provider: 'labeled-ep', keyHashPrefix: keyHashPrefix(MACHINE_LOGIN_VALUE), errorClass: 'RATE_LIMITED', message: 'machine', role: 'serving' }, 2000);
+    log.record({ model: 'labeled-ep/m', provider: 'labeled-ep', keyHashPrefix: 'gone-from-chain', errorClass: 'RATE_LIMITED', message: 'gone', role: 'serving' }, 3000);
+
+    type Row = { message: string; keyHashPrefix?: string; credentialLabel?: string; credentialMaskedKey?: string; credentialMachineLogin?: boolean };
+    const read = async (): Promise<Row[]> => (await app.inject({ method: 'GET', url: '/api/admin/failure-events' })).json().events;
+
+    const rows = await read();
+    const labeled = rows.find((e) => e.message === 'labeled')!;
+    expect(labeled.credentialLabel).toBe('Work account');
+    expect(labeled.credentialMaskedKey).toBe(maskSecret(key));
+    expect(labeled.credentialMachineLogin).toBeUndefined();
+    expect(labeled.keyHashPrefix).toBe(prefix); // ledger identity is untouched
+
+    const unnamed = rows.find((e) => e.message === 'unnamed')!;
+    expect(unnamed.credentialLabel).toBeUndefined();
+    expect(unnamed.credentialMaskedKey).toBe(maskSecret(unnamedKey));
+
+    const machine = rows.find((e) => e.message === 'machine')!;
+    expect(machine.credentialMachineLogin).toBe(true);
+    expect(machine.credentialLabel).toBeUndefined();
+
+    const gone = rows.find((e) => e.message === 'gone')!;
+    expect(gone.credentialLabel).toBeUndefined();
+    expect(gone.credentialMaskedKey).toBeUndefined();
+    expect(gone.credentialMachineLogin).toBeUndefined();
+
+    // The join is LIVE: an operator rename lands on the next read without touching ledger rows.
+    registry.refreshCredentialChain('labeled-ep', [toCallCredential(key, 'Renamed')]);
+    const renamed = (await read()).find((e) => e.message === 'labeled')!;
+    expect(renamed.credentialLabel).toBe('Renamed');
   });
 });

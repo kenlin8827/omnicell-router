@@ -20,7 +20,7 @@ import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels, type ModelListRow } from '../lib/gateway-models';
 import { memberRuleMatch } from '../lib/glob';
-import { modelDisplayName, modelRefParts } from '../lib/model-options';
+import { modelDisplayName, modelMark, modelRefParts } from '../lib/model-options';
 import { ProviderChip } from '../components/ProviderChip';
 import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 
@@ -563,7 +563,7 @@ const ComboDialog: React.FC<{
           <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
             {isNew ? t('combos.newCombo') : `${t('combos.edit')} · ${draft.id || '…'}`}
           </span>
-          <button className="btn btn-xs btn-icon" style={{ marginLeft: 'auto' }} onClick={onClose}>
+          <button className="btn btn-secondary btn-icon-md" style={{ marginLeft: 'auto' }} onClick={onClose}>
             <X size={ICON_SIZE['sm']} />
           </button>
         </div>
@@ -780,7 +780,7 @@ const ComboDialog: React.FC<{
                       >
                         <button
                           ref={quickBtnRef}
-                          className="btn btn-sm"
+                          className="btn"
                           style={{ flexShrink: 0 }}
                           onClick={() => {
                             if (quickOpen) {
@@ -1047,6 +1047,7 @@ const ComboDialog: React.FC<{
                   }}
                 >
                   {/* name leads, provider chip pinned right (same rule as the card rows) */}
+                  {modelMark(member.id, modelNames[member.id] ?? '', 16)}
                   {(() => {
                     const p = modelRefParts(member.id);
                     return (
@@ -1305,11 +1306,11 @@ const ComboCreateDialog: React.FC<{
         mode === 'auto' ? (
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn"
             disabled={busy || aiBusy}
             onClick={() => onSwitchMode('ai')}
           >
-            <Sparkles size={ICON_SIZE['xs']} />
+            <Sparkles size={ICON_SIZE['sm']} />
             {t('combos.autoAiOpen')}
           </button>
         ) : undefined
@@ -1317,7 +1318,7 @@ const ComboCreateDialog: React.FC<{
       footerLeft={
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
-            className="btn btn-sm"
+            className="btn"
             disabled={busy || aiBusy || !visibleCandidates.some((c) => !c.conflict)}
             onClick={() =>
               setSelected((prev) => {
@@ -1330,7 +1331,7 @@ const ComboCreateDialog: React.FC<{
             {t('combos.autoSelectAll')}
           </button>
           <button
-            className="btn btn-sm"
+            className="btn"
             disabled={busy || aiBusy || selected.size === 0}
             onClick={() => setSelected(new Set())}
           >
@@ -1341,11 +1342,11 @@ const ComboCreateDialog: React.FC<{
       }
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onClose} disabled={busy || aiBusy}>
+          <button className="btn" onClick={onClose} disabled={busy || aiBusy}>
             {t('common.cancel')}
           </button>
           <button
-            className="btn btn-primary btn-sm"
+            className="btn btn-primary"
             onClick={() => void create()}
             disabled={busy || aiBusy || selected.size === 0}
           >
@@ -1398,14 +1399,14 @@ const ComboCreateDialog: React.FC<{
                   />
                 </div>
                 <button
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary"
                   onClick={() => void runAi()}
                   disabled={aiBusy || !decider || sourceModels.length === 0}
                 >
                   {aiBusy ? (
-                    <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
                   ) : (
-                    <Sparkles size={ICON_SIZE['xs']} />
+                    <Sparkles size={ICON_SIZE['sm']} />
                   )}
                   {t(candidates && candidates.length > 0 ? 'combos.autoAiRerun' : 'combos.autoAiRun')}
                 </button>
@@ -2039,6 +2040,7 @@ export const CombosPage: React.FC = () => {
                       >
                         <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-2xs)', width: '14px' }}>{mIdx + 1}</span>
                         <HealthDot member={mm} />
+                        {modelMark(m.id, dn ?? '', 16)}
                         <span title={m.id} style={{ flex: '1 1 auto', fontFamily: FONT_MONO, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {dn || parts.model || <span style={{ color: 'var(--accent-rose)' }}>{t('combos.warnEmptyMember')}</span>}
                         </span>

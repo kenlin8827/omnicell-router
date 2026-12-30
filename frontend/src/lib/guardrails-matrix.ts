@@ -103,6 +103,17 @@ export function effectiveCooldown(c: ModelCredentialCard): number {
   return c.snap?.remainingCooldownMs ?? 0;
 }
 
+/**
+ * The triple's identity — mirrors backend `suspectCredentialId`
+ * (`providerId::keyHashPrefix`): a key fingerprint can exist under two
+ * providers and must stay two distinct tuples/cards. Used for the card key,
+ * the breaker join index and the covered set — never key any of them on
+ * `modelId + prefix` alone.
+ */
+function tupleKey(modelId: string, provider: string, keyHashPrefix: string): string {
+  return `${modelId}#${provider}#${keyHashPrefix}`;
+}
+
 export function buildModelCredentialCards(
   modelBreakers: BreakerInfo[],
   modelCredentialBreakers: BreakerInfo[],
@@ -113,7 +124,7 @@ export function buildModelCredentialCards(
   const breakerBy = new Map<string, BreakerInfo>();
   for (const b of modelCredentialBreakers) {
     // `''` (sentinel chain-less tuple) is a valid key — only undefined is absent.
-    if (b.keyHashPrefix !== undefined) breakerBy.set(`${b.modelId}#${b.keyHashPrefix}`, b);
+    if (b.keyHashPrefix !== undefined) breakerBy.set(tupleKey(b.modelId, b.provider, b.keyHashPrefix), b);
   }
   const credentialsByProvider = new Map<string, CredentialHealth[]>();
   for (const a of storeCredentials) {
@@ -129,7 +140,7 @@ export function buildModelCredentialCards(
     if (accts.length === 0) {
       // Chainless provider (mock/stub call sites): one synthetic column.
       items.push({
-        key: `${b.modelId}#@config`,
+        key: `${b.modelId}#${b.provider}#@config`,
         modelId: b.modelId,
         provider: b.provider,
         prefix: '',
@@ -146,10 +157,10 @@ export function buildModelCredentialCards(
     }
     for (const a of accts) {
       const prefix = a.keyHashPrefix!;
-      const modelCredentialSnap = breakerBy.get(`${b.modelId}#${prefix}`);
-      covered.add(`${b.modelId}#${prefix}`);
+      const modelCredentialSnap = breakerBy.get(tupleKey(b.modelId, b.provider, prefix));
+      covered.add(tupleKey(b.modelId, b.provider, prefix));
       items.push({
-        key: `${b.modelId}#${prefix}`,
+        key: tupleKey(b.modelId, b.provider, prefix),
         modelId: b.modelId,
         provider: b.provider,
         prefix,
@@ -180,13 +191,15 @@ export function buildModelCredentialCards(
     // The matrix module OWNS this orphan contract (pinned by
     // scripts/check-guardrails-matrix): a tuple whose model left the registry
     // still renders — dropping it would hide a live breaker.
-    if (p.keyHashPrefix === undefined || covered.has(`${p.modelId}#${p.keyHashPrefix}`)) continue;
-    const a = storeCredentials.find((x) => x.keyHashPrefix === p.keyHashPrefix);
+    if (p.keyHashPrefix === undefined || covered.has(tupleKey(p.modelId, p.provider, p.keyHashPrefix))) continue;
+    // Provider-scoped lookup: the same fingerprint under another provider is a
+    // different credential row and must never lend this orphan its label/takedown.
+    const a = storeCredentials.find((x) => x.providerId === p.provider && x.keyHashPrefix === p.keyHashPrefix);
     const isServingKey = credentialHashes.some(
       (h) => h.keyHashPrefix === p.keyHashPrefix && h.provider === p.provider
     );
     items.push({
-      key: `${p.modelId}#${p.keyHashPrefix}`,
+      key: tupleKey(p.modelId, p.provider, p.keyHashPrefix),
       modelId: p.modelId,
       provider: p.provider,
       prefix: p.keyHashPrefix,
@@ -202,7 +215,7 @@ export function buildModelCredentialCards(
       disabledReason: a?.disabledReason,
       snap: p,
       snapSource: 'model_credential',
-      modelSnap: modelBreakers.find((b) => b.modelId === p.modelId),
+      modelSnap: modelBreakers.find((b) => b.modelId === p.modelId && b.provider === p.provider),
       chainLen: a ? 1 : 0,
     });
   }

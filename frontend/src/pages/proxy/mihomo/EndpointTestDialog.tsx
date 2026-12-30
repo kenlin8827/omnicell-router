@@ -33,7 +33,6 @@ export const EndpointTestDialog: React.FC = () => {
             proxy when set) makes of the same URL. Answers are kept per route,
             so switching back is free. */}
         <SegGroup
-          size="sm"
           value={probeRoute}
           onChange={v => setProbeRoute(v as ProbeRoute)}
           options={[
@@ -41,18 +40,18 @@ export const EndpointTestDialog: React.FC = () => {
             { value: 'machine', label: t('proxy.testRouteMachine') },
           ]}
         />
-        <button className="btn btn-sm" onClick={openPresetManager}>
-          <SlidersHorizontal size={ICON_SIZE['xs']} />
+        <button className="btn" onClick={openPresetManager}>
+          <SlidersHorizontal size={ICON_SIZE['sm']} />
           <span>{t('proxy.testManagePresets')}</span>
         </button>
         <button
-          className="btn btn-sm"
+          className="btn"
           style={{ marginLeft: 'auto' }}
           disabled={(probeRoute === 'tunnel' && !coreReady) || urlBatch.running}
           title={probeRoute === 'tunnel' && !coreReady ? t('proxy.testNeedsCore') : undefined}
           onClick={() => void probeEveryUrl()}
         >
-          {urlBatch.running ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
+          {urlBatch.running ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
           <span>
             {urlBatch.running
               ? t('proxy.testUrlBatchRunning', { done: urlBatch.done, n: urlBatch.total })
@@ -71,7 +70,7 @@ export const EndpointTestDialog: React.FC = () => {
       {probeRoute === 'tunnel' && !coreReady && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
           <span>{t('proxy.testNeedsCore')}</span>
-          <button className="btn btn-sm" onClick={() => setTab('general')}>{t('proxy.tabGeneral')}</button>
+          <button className="btn" onClick={() => setTab('general')}>{t('proxy.tabGeneral')}</button>
         </div>
       )}
       {probeRoute === 'machine' && (
@@ -85,14 +84,14 @@ export const EndpointTestDialog: React.FC = () => {
           closeLabel={t('common.close')}
           width={540}
           footerLeft={
-            <button className="btn btn-sm" onClick={() => setPresetDraftIds([...DEFAULT_TEST_PRESET_IDS])}>
+            <button className="btn" onClick={() => setPresetDraftIds([...DEFAULT_TEST_PRESET_IDS])}>
               {t('proxy.testManageReset')}
             </button>
           }
           footerRight={
             <>
-              <button className="btn btn-sm" onClick={() => setPresetManagerOpen(false)}>{t('common.cancel')}</button>
-              <button className="btn btn-sm btn-primary" onClick={savePresetSelection}>{t('common.save')}</button>
+              <button className="btn" onClick={() => setPresetManagerOpen(false)}>{t('common.cancel')}</button>
+              <button className="btn btn-primary" onClick={savePresetSelection}>{t('common.save')}</button>
             </>
           }
         >
@@ -191,14 +190,14 @@ export const EndpointTestDialog: React.FC = () => {
           onChange={e => setCustomTestUrl(e.target.value)}
         />
         <button
-          className="btn btn-sm"
+          className="btn"
           disabled={(probeRoute === 'tunnel' && !coreReady) || !customTestUrl.trim() || probeOf(customTestUrl.trim())?.state === 'testing'}
           title={probeRoute === 'tunnel' && !coreReady
             ? t('proxy.testNeedsCore')
             : probeOf(customTestUrl.trim())?.state === 'testing' ? t('proxy.testUrlRunning') : undefined}
           onClick={() => void probeUrl(customTestUrl.trim())}
         >
-          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
+          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
           <span>{t('proxy.testUrlBtn')}</span>
         </button>
       </div>

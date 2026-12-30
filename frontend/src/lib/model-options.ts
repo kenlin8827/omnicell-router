@@ -61,6 +61,29 @@ export function modelMark(id: string, name: string, size = MODEL_MARK_SIZE): Rea
 }
 
 /**
+ * Mark for a RESOLVED model identity — a usage row, a failure event, a served
+ * model in a trace. Unlike `modelMark` (the picker/address mark), a slash-less
+ * id here is a real model, never a virtual routing entry, so an unrecognized
+ * identity falls back to its initial instead of the route glyph.
+ *
+ * The trailing path segment drives family matching: observability ids are
+ * registered keys and may carry namespaced prefixes (`cerebras/qwen-3` from a
+ * nested catalog), and a host that is itself a family keyword would otherwise
+ * win the earliest-match search and mark the row with the wrong family.
+ */
+export function modelIdentityMark(id: string, providerId?: string, size = MODEL_MARK_SIZE): ReactNode {
+  const trimmed = id.trim();
+  const slash = trimmed.lastIndexOf('/');
+  const segment = slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed;
+  return createElement(ModelFamilyLogo, {
+    name: segment,
+    fallbackName: segment,
+    providerId: providerId || undefined,
+    size,
+  });
+}
+
+/**
  * Shared ordering for model/picker Combobox option lists.
  *
  * Centralised here so every model dropdown orders the same way:

@@ -275,14 +275,14 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
       width={660}
       footerLeft={
         hasPrunable ? (
-          <button className="btn btn-sm" onClick={() => void handlePrune()}>
+          <button className="btn" onClick={() => void handlePrune()}>
             <Eraser size={ICON_SIZE['sm']} aria-hidden />
             <span>{t('worktrees.prune')}</span>
           </button>
         ) : undefined
       }
       footerRight={
-        <button className="btn btn-sm" onClick={onClose}>
+        <button className="btn" onClick={onClose}>
           {t('combobox.close')}
         </button>
       }
@@ -294,7 +294,7 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
           </span>
           {!isAdding && isGitRepo && (
             <button
-              className="btn btn-sm btn-primary"
+              className="btn btn-primary"
               onClick={openAddForm}
             >
               <Plus size={ICON_SIZE['sm']} aria-hidden />
@@ -421,7 +421,7 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn"
                     onClick={() => {
                       setIsAdding(false);
                       setFormError(null);
@@ -432,7 +432,7 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="btn btn-sm btn-primary"
+                    className="btn btn-primary"
                     disabled={formBusy || !(mode === 'existing' ? existingBranch : newBranchName.trim()) || !wtPath.trim()}
                   >
                     {formBusy ? t('projects.validating') : t('projects.save')}

@@ -163,4 +163,18 @@ describe('Rate-limit page — toolbar and auto-refresh preference', () => {
       expect(resetSpy).toHaveBeenCalledWith('credential:p:ab12#p/m1', COOLDOWN_ONLY_RULE),
     );
   });
+
+  it('localizes the rule dimension word and countdown units in the active locale', async () => {
+    localStorage.setItem('ocr_lang', 'zh');
+    getRateLimitWindows.mockResolvedValueOnce({
+      status: 'ok',
+      windows: [
+        { subject: 'apikey:k1', rule: '1m/requests', countable: 'requests', used: 3, limit: 10, retryAfterMs: 0 },
+        { subject: 'credential:p:ab12', rule: COOLDOWN_ONLY_RULE, countable: 'requests', used: 0, limit: 0, retryAfterMs: 0, cooldownMs: 15_000 },
+      ],
+    });
+    renderPage();
+    expect(await screen.findByText('1 分钟 / 请求数')).toBeTruthy();
+    expect(screen.getAllByText(/15 秒/).length).toBeGreaterThan(0);
+  });
 });

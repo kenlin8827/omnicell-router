@@ -1794,14 +1794,14 @@ const IngressSettingsPage: React.FC = () => {
           closeLabel={t('common.close')}
           width={780}
           headerActions={
-            <a className="btn btn-sm" href="/api/admin/proxy/ingress/ca" download>
+            <a className="btn" href="/api/admin/proxy/ingress/ca" download>
               {t('ingressProxy.caBtn')}
             </a>
           }
           footerLeft={(fp.enabled ?? false) ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
               <button
-                className="btn btn-sm"
+                className="btn"
                 disabled={stepIndex <= 0}
                 onClick={() => setStep(steps[Math.max(0, stepIndex - 1)].id)}
               >
@@ -1815,7 +1815,7 @@ const IngressSettingsPage: React.FC = () => {
           ) : undefined}
           footerRight={(fp.enabled ?? false) ? (
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary"
               disabled={stepIndex >= steps.length - 1}
               onClick={() => setStep(steps[Math.min(steps.length - 1, stepIndex + 1)].id)}
             >
@@ -1932,7 +1932,7 @@ const IngressSettingsPage: React.FC = () => {
               )}
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 style={{ marginLeft: 'auto', flexShrink: 0 }}
                 onClick={toggleAllClaimGroups}
               >

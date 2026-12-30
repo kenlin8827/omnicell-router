@@ -194,6 +194,55 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥', machineLogin: 
   check('provider-scope fold is model-wide', hostWide.every((c) => isModelWideTrip(c)));
 }
 
+// --- triple identity: same fingerprint under two providers stays two tuples --
+{
+  const pModel = snap({ modelId: 'p/a', provider: 'p' });
+  const qModel = snap({ modelId: 'q/b', provider: 'q' });
+  const accts = [
+    acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1', label: 'p-key' }),
+    acct({ id: 'a2', providerId: 'q', keyHashPrefix: 'k1', label: 'q-key' }),
+  ];
+  const pTrip = snap({ modelId: 'p/a', provider: 'p', state: 'OPEN', keyHashPrefix: 'k1' });
+  const cards = buildModelCredentialCards([pModel, qModel], [pTrip], accts, [], LABELS);
+  check('same fingerprint under two providers yields 2 cards', cards.length === 2);
+  const pCard = cards.find((c) => c.provider === 'p')!;
+  const qCard = cards.find((c) => c.provider === 'q')!;
+  check(
+    'provider-scoped join: p card owns the tripped tuple, q card stays healthy',
+    pCard.snap === pTrip && effectiveState(pCard) === 'OPEN' && qCard.snapSource === 'model-mirror' && effectiveState(qCard) === 'CLOSED'
+  );
+  check('card keys differ across providers for the same fingerprint', pCard.key !== qCard.key);
+  // A tuple whose provider does not own the model neither joins the model's card nor disappears.
+  const foreign = snap({ modelId: 'p/a', provider: 'q', state: 'OPEN', keyHashPrefix: 'k1' });
+  const foreignCards = buildModelCredentialCards([pModel], [foreign], accts, [], LABELS);
+  const pOnly = foreignCards.find((c) => c.provider === 'p')!;
+  const orphan = foreignCards.find((c) => c.provider === 'q')!;
+  check('provider-mismatched tuple never joins the model card', pOnly.snap === pModel && pOnly.snapSource === 'model-mirror');
+  check('provider-mismatched tuple surfaces as its own card', !!orphan && orphan.snap === foreign);
+}
+
+// --- orphan credential lookup is provider-scoped -----------------------------
+{
+  const orphan = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', keyHashPrefix: 'k9' });
+  const otherProviderRow = acct({
+    id: 'q1',
+    providerId: 'q',
+    keyHashPrefix: 'k9',
+    label: 'q-key',
+    disabled: true,
+    suspect: true,
+  });
+  const cards = buildModelCredentialCards([], [orphan], [otherProviderRow], [], LABELS);
+  check(
+    'orphan never borrows a same-fingerprint row from another provider',
+    cards[0].label === '#k9' &&
+      cards[0].unmatched === true &&
+      cards[0].disabled === false &&
+      cards[0].suspect === false &&
+      cards[0].credentialId === undefined
+  );
+}
+
 if (failures > 0) {
   console.error(`\n${failures} assertion(s) FAILED`);
   process.exit(1);

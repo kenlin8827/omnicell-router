@@ -90,6 +90,24 @@ export interface FailureEvent {
    *  axis, ADR-0006 key-hash identity). Absent when no credential could be
    *  attributed — the row is then model-scope, not provider-credential-scope. */
   keyHashPrefix?: string;
+  /** Route-only display projection, never persisted in the ring or mirror:
+   *  operator-set label of the credential `keyHashPrefix` names, resolved from
+   *  that provider's LIVE credential chain at `GET /api/admin/failure-events`
+   *  time (the same `boundCredentialOf` join session rows use), so a rename
+   *  shows on the next read without rewriting history. Absent = unnamed, or the
+   *  credential is no longer in that provider's chain — the console renders its
+   *  localized unnamed placeholder. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched chain credential's key. Hover-tooltip detail only — the cell shows
+   *  the label or the unnamed placeholder, never the key; the tooltip adds this
+   *  plus `#prefix` so the operator can identify an unnamed key without a
+   *  fingerprint crowding the column. Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when that credential is this machine's
+   *  own CLI login (fixed name, no operator label), so a caller can tell it
+   *  apart from an unnamed credential. */
+  credentialMachineLogin?: boolean;
   errorClass: FailureErrorClass;
   /** Upstream HTTP status when the error carried one (absent for timeouts / network tears). */
   status?: number;

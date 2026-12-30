@@ -196,7 +196,7 @@ export const AddCredentialDialog: React.FC<{
         width={480}
         footerRight={
           <button
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary"
             // Only a request in flight disables this. The login check never does: it
             // is a heuristic (a file stat), and a wrong or hanging guess that greys
             // the button out would leave the operator with no way to connect at all.
@@ -236,17 +236,17 @@ export const AddCredentialDialog: React.FC<{
                     operator must be able to overrule it — retry is the primary action.
                     The second action names the door it opens, and only when that door
                     exists (`methods`): most plugins have no browser sign-in at all. */}
-                <button className="btn btn-sm" disabled={busy} onClick={connectWithoutCredential}>
-                  <Plug size={ICON_SIZE['xs']} />
+                <button className="btn" disabled={busy} onClick={connectWithoutCredential}>
+                  <Plug size={ICON_SIZE['sm']} />
                   <span>{t('op.retryConnect')}</span>
                 </button>
                 {webAvailable && (
                   <button
-                    className="btn btn-sm"
+                    className="btn"
                     onClick={() => { setError(''); setMethod('web'); }}
                     title={t('op.switchMethodTip')}
                   >
-                    <Globe size={ICON_SIZE['xs']} />
+                    <Globe size={ICON_SIZE['sm']} />
                     <span>{t('op.switchToWebLogin')}</span>
                   </button>
                 )}
@@ -280,7 +280,7 @@ export const AddCredentialDialog: React.FC<{
       closeLabel={t('common.cancel')}
       width={480}
       footerRight={
-        <button className="btn btn-sm btn-primary" disabled={busy || !key.trim()} onClick={save}>
+        <button className="btn btn-primary" disabled={busy || !key.trim()} onClick={save}>
           <Check size={ICON_SIZE['xs']} />
           <span>{t(multiCredential ? 'op.saveKey' : 'op.updateKey')}</span>
         </button>
