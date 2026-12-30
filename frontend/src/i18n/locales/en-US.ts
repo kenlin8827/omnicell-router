@@ -1481,7 +1481,7 @@ export const enUS: TranslationDict = {
     catUnknown: 'Unknown',
     /** Scope-aware manual trip / reset. */
     scopeModel: 'Scope: model',
-    scopeCredential: 'Scope: credential',
+    scopeProviderCredential: 'Scope: provider × credential',
     scopeModelCredential: 'Scope: model × credential',
     scopeProvider: 'Scope: provider',
     tripScopeTip:
@@ -1490,9 +1490,9 @@ export const enUS: TranslationDict = {
     resetScope: 'Reset scope',
     resetScopeSuccess: '{n} breaker(s) reset',
     resetScopeNone: 'No breakers to reset in that scope',
-    resetCredentialConfirmTitle: 'Reset breakers for credential #{credential}?',
-    resetCredentialConfirmDesc:
-      'Recovers this credential\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
+    resetProviderCredentialConfirmTitle: 'Reset breakers for provider credential #{credential}?',
+    resetProviderCredentialConfirmDesc:
+      'Recovers this provider credential\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
     resetProviderConfirmTitle: 'Reset all breakers for provider {provider}?',
     resetProviderConfirmDesc:
       'Recovers this provider\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
@@ -1511,7 +1511,7 @@ export const enUS: TranslationDict = {
     keyHashBadge: 'key hash {prefix}',
     modelLevel: 'model-level',
     resetModelLevel: 'Recover model level',
-    resetCredentialScope: 'Recover credential breaker',
+    resetProviderCredentialScope: 'Recover provider-credential breaker',
     resetProviderScope: 'Recover provider level',
     resetModelScopeSuccess: 'Model {model} breaker reset across every credential',
     emptyMatrix: 'The breaker matrix is empty: connect a model provider first — it fills in dynamically as registered models × credentials.',
@@ -1565,7 +1565,7 @@ export const enUS: TranslationDict = {
     pBlast: 'blast',
     rScopeAuto: 'Automatic (by error type)',
     rScopeModelCredential: 'this model × this credential only',
-    rScopeCredential: "this credential's every model",
+    rScopeProviderCredential: "this provider credential's every model",
     rScopeModel: "this model's every credential",
     rScopeProvider: "this provider's every model",
     markSuspect: 'and flag SUSPECT',
@@ -1661,9 +1661,9 @@ export const enUS: TranslationDict = {
       'Request-fault 4xx by status: every 400–499 except 403/404/408/410/425 (401/402/429 are their own classes) — e.g. 400, 413, 415, 422',
     clsTriggerServer: '5xx · 408 · 425 · network jitter (timeout / reset / DNS / TLS)',
     clsTriggerUnknown: '403 · 404 · 410 · anything unclassified',
-    /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote interpolate a {scope} label. */
     clsHostNote: 'host-level connection failure → {scope}',
-    clsCredNote: 'several distinct models of one credential throttled in the window → {scope}',
+    clsProviderCredentialNote: 'several distinct models of one provider credential throttled in the window → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
     clsToggle: 'counting toggle',
     /** Escalation: a plain 429 cools the model×credential subject; the

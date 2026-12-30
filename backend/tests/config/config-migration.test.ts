@@ -617,7 +617,7 @@ describe('v25 → v26 retires retry.failover.maxAttempts', () => {
   });
 });
 
-describe('v25 → v27 chains retry retirement and breaker scope rename', () => {
+describe('v25 → v27 chains retry retirement and both breaker scope renames', () => {
   const asRecord = (value: unknown): Record<string, unknown> | undefined =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
@@ -627,7 +627,12 @@ describe('v25 → v27 chains retry retirement and breaker scope rename', () => {
       client: { port: 4000 },
       resilience: {
         circuitBreaker: {
-          rules: { trip: { rateLimit: { enabled: true, scope: 'pair' } } },
+          rules: {
+            trip: {
+              rateLimit: { enabled: true, scope: 'pair' },
+              auth: { enabled: true, scope: 'credential' },
+            },
+          },
         },
         retry: { enabled: true, failover: { enabled: true, maxAttempts: 3 } },
       },
@@ -640,6 +645,7 @@ describe('v25 → v27 chains retry retirement and breaker scope rename', () => {
     const rules = asRecord(breaker?.rules);
     const trip = asRecord(rules?.trip);
     assert.deepEqual(asRecord(trip?.rateLimit), { enabled: true, scope: 'model_credential' });
+    assert.deepEqual(asRecord(trip?.auth), { enabled: true, scope: 'provider_credential' });
     const retry = asRecord(resilience?.retry);
     assert.deepEqual(asRecord(retry?.failover), { enabled: true });
 

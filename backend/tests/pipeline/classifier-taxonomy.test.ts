@@ -88,7 +88,7 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
 
     // A credential-budget ceiling that names MONEY (not a time window) is the
     // same class: an org spend cap, an empty Anthropic balance and a CN 余额不足
-    // are credential-wide by subject, so they route to another model instead of
+    // are provider-credential-wide by subject, so they route to another model instead of
     // cooling nothing at all.
     for (const [status, body] of [
       [429, 'Billing hard limit has been reached'],
@@ -118,10 +118,10 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
     const e = byCategory('RATE_LIMITED');
     assert.equal(e.disposition, 'counted');
     assert.equal(e.conditionalHardTrip, true);
-    // credentialScope is the ESCALATION target (circuit-breaker-manager widens a
-    // plain 429 once several distinct models of one credential are throttled),
+    // providerCredentialScope is the ESCALATION target (circuit-breaker-manager widens a
+    // plain 429 once several distinct models of one provider credential are throttled),
     // never a wording match — see breaker-rules-ratelimit.test.ts for that path.
-    assert.equal(e.credentialScope, 'credential');
+    assert.equal(e.providerCredentialScope, 'provider_credential');
 
     // No Retry-After: counted, model-credential-scoped (the base disposition).
     const base = classifyA(statusErr(429, 'rate_limit exceeded'));

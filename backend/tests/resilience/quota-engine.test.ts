@@ -1503,7 +1503,7 @@ describe('quota events linkage', () => {
       // Rule OFF: tripping stops, the LEDGER KEEPS EMITTING (event plane !=
       // policy plane).
       const mgrOff = new CircuitBreakerManager(
-        { enabled: true, failureThreshold: 3, slidingWindowSize: 20, failureRateThreshold: 0.5, initialCooldownMs: 1000, maxCooldownMs: 50_000, cooldownMultiplier: 2, quotaCooldownMs: 60_000, halfOpenMaxProbes: 1, rules: { trip: { quota: { enabled: false, cooldownMs: 60_000, scope: 'credential' } } } as any },
+        { enabled: true, failureThreshold: 3, slidingWindowSize: 20, failureRateThreshold: 0.5, initialCooldownMs: 1000, maxCooldownMs: 50_000, cooldownMultiplier: 2, quotaCooldownMs: 60_000, halfOpenMaxProbes: 1, rules: { trip: { quota: { enabled: false, cooldownMs: 60_000, scope: 'provider_credential' } } } as any },
         () => 1_000_000,
         new CredentialStateStore({ paths: tmp })
       );

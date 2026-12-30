@@ -1343,7 +1343,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     await assert.rejects(() => processIR(orch, { model: 'esc/m3', messages: [{ role: 'user', content: '3' }] }));
     assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, false);
 
-    // Explicit rule override scope: 'credential' also penalizes credentialSubject on first 429.
+    // Explicit rule override scope: 'provider_credential' also penalizes credentialSubject on first 429.
     const rl2 = new RateLimiter();
     setRateLimiterForTests(rl2);
     const ruleCfg: RouterConfig = {
@@ -1351,7 +1351,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       circuitBreaker: {
         enabled: true,
         failureThreshold: 5,
-        rules: { trip: { rateLimit: { enabled: true, scope: 'credential' } } },
+        rules: { trip: { rateLimit: { enabled: true, scope: 'provider_credential' } } },
       },
     };
     const regRule = new ProviderRegistry(ruleCfg, false);

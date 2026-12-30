@@ -108,9 +108,9 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     expect(log.list()[0].tripScope).toBeUndefined();
     expect(log.list()[0].tripBasis).toBeUndefined();
     // The escalation write lands on the same coalesced row.
-    log.record({ ...base, tripScope: 'credential', tripBasis: 'escalation' }, 3000);
+    log.record({ ...base, tripScope: 'provider_credential', tripBasis: 'escalation' }, 3000);
     expect(log.list().length).toBe(1);
-    expect(log.list()[0].tripScope).toBe('credential');
+    expect(log.list()[0].tripScope).toBe('provider_credential');
     expect(log.list()[0].tripBasis).toBe('escalation');
   });
 
@@ -309,6 +309,43 @@ describe('FailureEventLog durable mirror (traces.db, independent handle)', () =>
       const [row] = log.list();
       expect(row.tripScope).toBe('model_credential');
       expect(row.tripBasis).toBe('classifier');
+      expect(row.keyHashPrefix).toBe('kp1');
+    } finally {
+      store?.close();
+      store2?.close();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  test('normalizes a persisted legacy tripScope credential on fresh attach replay', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-failstore-legacy-credential-'));
+    let store: FailureEventStore | null = null;
+    let store2: FailureEventStore | null = null;
+    try {
+      store = await openFailureEventStore(dir);
+      expect(store).not.toBeNull();
+      store!.upsert({
+        id: 'legacy-credential-row',
+        ts: 1000,
+        lastTs: 2000,
+        count: 1,
+        model: 'm1',
+        provider: 'p',
+        keyHashPrefix: 'kp1',
+        errorClass: 'RATE_LIMITED',
+        status: 429,
+        message: 'legacy row',
+        role: 'serving',
+        tripScope: 'credential',
+        tripBasis: 'escalation',
+      } as unknown as FailureEvent);
+
+      store2 = await openFailureEventStore(dir);
+      const log = new FailureEventLog();
+      expect(log.attachStore(store2!)).toBe(1);
+      const [row] = log.list();
+      expect(row.tripScope).toBe('provider_credential');
+      expect(row.tripBasis).toBe('escalation');
       expect(row.keyHashPrefix).toBe('kp1');
     } finally {
       store?.close();

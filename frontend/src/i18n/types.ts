@@ -1413,7 +1413,7 @@ export interface TranslationDict {
     catUnknown: string;
     /** Scope-aware manual trip / reset. */
     scopeModel: string;
-    scopeCredential: string;
+    scopeProviderCredential: string;
     scopeModelCredential: string;
     scopeProvider: string;
     tripScopeTip: string;
@@ -1421,8 +1421,8 @@ export interface TranslationDict {
     resetScope: string;
     resetScopeSuccess: string;
     resetScopeNone: string;
-    resetCredentialConfirmTitle: string;
-    resetCredentialConfirmDesc: string;
+    resetProviderCredentialConfirmTitle: string;
+    resetProviderCredentialConfirmDesc: string;
     resetProviderConfirmTitle: string;
     resetProviderConfirmDesc: string;
     /** The (model × credential) matrix grid. */
@@ -1440,7 +1440,7 @@ export interface TranslationDict {
     keyHashBadge: string;
     modelLevel: string;
     resetModelLevel: string;
-    resetCredentialScope: string;
+    resetProviderCredentialScope: string;
     resetProviderScope: string;
     resetModelScopeSuccess: string;
     emptyMatrix: string;
@@ -1493,7 +1493,7 @@ export interface TranslationDict {
     pBlast: string;
     rScopeAuto: string;
     rScopeModelCredential: string;
-    rScopeCredential: string;
+    rScopeProviderCredential: string;
     rScopeModel: string;
     rScopeProvider: string;
     markSuspect: string;
@@ -1584,9 +1584,9 @@ export interface TranslationDict {
     clsTriggerClient: string;
     clsTriggerServer: string;
     clsTriggerUnknown: string;
-    /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote interpolate a {scope} label. */
     clsHostNote: string;
-    clsCredNote: string;
+    clsProviderCredentialNote: string;
     clsClientNote: string;
     clsToggle: string;
     /** Escalation: a plain 429 cools the model×credential subject; the

@@ -266,7 +266,7 @@ self-contradictory.
   with `retry.inplace.maxRateLimitWaitMs` (the same waiting budget), never be a
   second independent constant. Plain model-credential-scoped 429s penalize the model-credential subject
   (`credential:<provider>:<prefix>#<model>`); when breaker escalation or a rule
-  override widens the trip to `credential`, the shaping cooldown mirrors that
+  override widens the trip to `provider_credential`, the shaping cooldown mirrors that
   blast radius on the credential subject (`credential:<provider>:<prefix>`).
   Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
   tracked waits never emit a stale `Retry-After`.

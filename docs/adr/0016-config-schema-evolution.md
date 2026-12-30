@@ -106,10 +106,10 @@ a combo or a tier alias (the surface walks the candidates it expands to). Both k
 existing `['protocol.systemone', 'systemone']` row from v1, so this is another pure identity step
 with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. Schema v26
 retires `retry.failover.maxAttempts` in favor of `retry.failover.windowMs`;
-schema v27 renames the breaker trip-scope token `'pair'` to `'model_credential'`
-in `circuitBreaker.rules.trip.*.scope` (including any
-`rules.byProvider.*.trip.*.scope` node present in the file; grouped and pre-v1
-flat shapes). Neither step changes the layout, and the current layout is
+schema v27 renames the breaker trip-scope tokens `'pair'` to `'model_credential'`
+and `'credential'` to `'provider_credential'` in `circuitBreaker.rules.trip.*.scope`
+(including any `rules.byProvider.*.trip.*.scope` node present in the file; grouped
+and pre-v1 flat shapes). Neither step changes the layout, and the current layout is
 `migrations/v26-to-v27.ts` (ADR-0004 §3).
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
@@ -144,7 +144,7 @@ exists only between disk and runtime through ONE declarative mapping table
   (`projectDiskToPreviousVersion`): layout stays a forward-only projection,
   not an inverse migration, while a migration step may declare a narrow
   value back-projection (`Migration.projectBack`) for a token the step
-  renamed (v27: `model_credential` → `pair`) so the older build's reader
+  renamed (v27: `model_credential` → `pair`, `provider_credential` → `credential`) so the older build's reader
   keeps the operator's scope choice. A one-version downgrade
   therefore restores the config the operator last saved, not the bytes
   captured at upgrade time; a path the older layout does not list cannot

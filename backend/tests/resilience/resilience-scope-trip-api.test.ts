@@ -11,9 +11,10 @@ import type { RouterConfig } from '../../src/config/types.js';
  * Manual-trip scope on the admin REST surface.
  *
  *   scope 'model'   (default, legacy body)  -> model trip, today's behavior
- *   scope 'credential' (keyHashPrefix)         -> every model-credential breaker of one credential
+ *   scope 'provider_credential' (keyHashPrefix) -> every model-credential breaker of one provider credential
  *   scope 'model_credential'    (model + credential)       -> exactly one breaker
  *   scope 'provider' (provider id)             -> every tuple of every model of the provider
+ * Historical read-only aliases: 'pair' -> 'model_credential', 'credential' -> 'provider_credential'.
  * plus the explicit SUSPECT clear endpoint. Bad combos keep returning 400.
  *
  * The suspect store is sandboxed through OCR_HOME before the server is built
@@ -130,23 +131,40 @@ describe('POST /api/admin/health/circuit-breakers/trip — scopes', () => {
     expect(tupleSnap('plus-1', 'kAlias')?.scope).toBe('model_credential');
   });
 
-  it("scope 'credential' trips every model-credential breaker of the credential without marking SUSPECT", async () => {
+  it("scope 'provider_credential' trips every model-credential breaker of the provider credential without marking SUSPECT", async () => {
     cb().reset();
     await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1', credential: 'kA' });
     const res = await post('/api/admin/health/circuit-breakers/trip', {
-      scope: 'credential',
+      scope: 'provider_credential',
       credential: 'kA',
       cooldownMs: 30000,
       reason: 'billing freeze',
     });
     expect(res.statusCode).toBe(200);
     const json = res.json();
+    expect(json.scope).toBe('provider_credential');
     expect(json.affected).toBeGreaterThanOrEqual(1);
     expect(json.credential).toBe('kA');
     expect(cb().getModelCredentialBreaker('plus-1', 'kA')?.getState()).toBe('OPEN');
-    // provider 'mock' owns both registered models -> the credential scope covers them both
+    // provider 'mock' owns both registered models -> the provider credential scope covers them both
     expect(cb().getModelCredentialBreaker('plus-2', 'kA')?.getState()).toBe('OPEN');
+    expect(tupleSnap('plus-1', 'kA')?.scope).toBe('provider_credential');
     expect(cb().getCredentialStateStore().list()).toEqual([]); // manual != administrative
+  });
+
+  it("accepts historical 'credential' as a read-only input alias and normalizes it to 'provider_credential'", async () => {
+    cb().reset();
+    await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1', credential: 'kLegacy' });
+    const res = await post('/api/admin/health/circuit-breakers/trip', {
+      scope: 'credential',
+      credential: 'kLegacy',
+      cooldownMs: 60000,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().scope).toBe('provider_credential');
+    expect(res.json().affected).toBeGreaterThanOrEqual(1);
+    expect(cb().getModelCredentialBreaker('plus-1', 'kLegacy')?.getState()).toBe('OPEN');
+    expect(tupleSnap('plus-1', 'kLegacy')?.scope).toBe('provider_credential');
   });
 
   it('keeps a cooldown floor and ceiling via the shared manual trip rule', async () => {
@@ -163,11 +181,13 @@ describe('POST /api/admin/health/circuit-breakers/trip — scopes', () => {
     expect(badScope.statusCode).toBe(400);
     expect(badScope.json().message).toContain("Unknown scope 'row'");
     expect(badScope.json().message).toContain('model_credential');
+    expect(badScope.json().message).toContain('provider_credential');
     expect(badScope.json().message).not.toContain("'pair'");
+    expect(badScope.json().message).not.toContain("'credential'");
 
-    const credentialWithoutPrefix = await post('/api/admin/health/circuit-breakers/trip', { scope: 'credential' });
-    expect(credentialWithoutPrefix.statusCode).toBe(400);
-    expect(credentialWithoutPrefix.json().message).toContain('requires a credential');
+    const providerCredentialWithoutPrefix = await post('/api/admin/health/circuit-breakers/trip', { scope: 'provider_credential' });
+    expect(providerCredentialWithoutPrefix.statusCode).toBe(400);
+    expect(providerCredentialWithoutPrefix.json().message).toContain("scope 'provider_credential' requires a credential");
 
     const modelCredentialWithoutCredential = await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1' });
     expect(modelCredentialWithoutCredential.statusCode).toBe(400);
@@ -236,7 +256,7 @@ describe('POST /api/admin/health/circuit-breakers — provider scope', () => {
 });
 
 describe('POST /api/admin/health/circuit-breakers/reset — scopes', () => {
-  it('scope model_credential / credential reset their breakers, leaving the model path alone', async () => {
+  it('scope model_credential / provider_credential reset their breakers, leaving the model path alone', async () => {
     cb().reset();
     await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1', credential: 'kA' });
     await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1', credential: 'kB' });
@@ -247,8 +267,9 @@ describe('POST /api/admin/health/circuit-breakers/reset — scopes', () => {
     expect(cb().getModelCredentialBreaker('plus-1', 'kA')?.getState()).toBe('CLOSED');
     expect(cb().getModelCredentialBreaker('plus-1', 'kB')?.getState()).toBe('OPEN');
 
-    const credentialReset = await post('/api/admin/health/circuit-breakers/reset', { scope: 'credential', credential: 'kB' });
+    const credentialReset = await post('/api/admin/health/circuit-breakers/reset', { scope: 'provider_credential', credential: 'kB' });
     expect(credentialReset.statusCode).toBe(200);
+    expect(credentialReset.json().scope).toBe('provider_credential');
     expect(credentialReset.json().resetCount).toBe(1);
     expect(cb().getModelCredentialBreaker('plus-1', 'kB')?.getState()).toBe('CLOSED');
   });
@@ -263,7 +284,18 @@ describe('POST /api/admin/health/circuit-breakers/reset — scopes', () => {
     expect(cb().getModelCredentialBreaker('plus-1', 'kAliasR')?.getState()).toBe('CLOSED');
   });
 
-  it("scope credential never lifts SUSPECT — that needs the explicit clear endpoint", async () => {
+  it("accepts historical 'credential' on reset and normalizes it to 'provider_credential'", async () => {
+    cb().reset();
+    await post('/api/admin/health/circuit-breakers/trip', { scope: 'model_credential', model: 'plus-1', credential: 'kAliasC' });
+    await post('/api/admin/health/circuit-breakers/trip', { scope: 'provider_credential', credential: 'kAliasC', cooldownMs: 60000 });
+    const res = await post('/api/admin/health/circuit-breakers/reset', { scope: 'credential', credential: 'kAliasC' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().scope).toBe('provider_credential');
+    expect(res.json().resetCount).toBeGreaterThanOrEqual(1);
+    expect(cb().getModelCredentialBreaker('plus-1', 'kAliasC')?.getState()).toBe('CLOSED');
+  });
+
+  it("scope provider_credential never lifts SUSPECT — that needs the explicit clear endpoint", async () => {
     cb().reset();
     const auth = ErrorClassifier.classify(
       Object.assign(new Error('invalid_api_key'), { status: 401, usedCredentialKeyHashPrefix: 'kS' }),
@@ -273,7 +305,7 @@ describe('POST /api/admin/health/circuit-breakers/reset — scopes', () => {
     cb().recordFailureScoped('plus-1', auth, 'mock', 'kS');
     expect(cb().getCredentialStateStore().isSuspect('mock', 'kS')).toBe(true);
 
-    const reset = await post('/api/admin/health/circuit-breakers/reset', { scope: 'credential', credential: 'kS' });
+    const reset = await post('/api/admin/health/circuit-breakers/reset', { scope: 'provider_credential', credential: 'kS' });
     expect(reset.statusCode).toBe(200);
     expect(cb().getCredentialStateStore().isSuspect('mock', 'kS')).toBe(true);
     expect(cb().modelAvailability('plus-1', ['kS']).available).toBe(false); // still out of service
@@ -329,7 +361,7 @@ describe('POST /api/admin/health/suspect-credentials/clear', () => {
     // Clearing the ADMINISTRATIVE flag does not un-trip the model-credential breakers the credential
     // expansion left open — the two gates are independent by design.
     expect(cb().modelAvailability('plus-1', ['kC'])).toEqual({ available: false, openPrefixes: ['kC'] });
-    await post('/api/admin/health/circuit-breakers/reset', { scope: 'credential', credential: 'kC' });
+    await post('/api/admin/health/circuit-breakers/reset', { scope: 'provider_credential', credential: 'kC' });
     expect(cb().modelAvailability('plus-1', ['kC'])).toEqual({ available: true, openPrefixes: [] });
 
     const again = await post('/api/admin/health/suspect-credentials/clear', { provider: 'mock', credential: 'kC' });

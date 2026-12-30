@@ -35,11 +35,11 @@ const TRIP_PRESETS: { label: string; ms: number }[] = [
 ];
 
 /** Trip scopes in panel order — 'model' first = default flow. */
-const TRIP_SCOPES: BreakerTripScope[] = ['model', 'credential', 'model_credential', 'provider'];
+const TRIP_SCOPES: BreakerTripScope[] = ['model', 'model_credential', 'provider_credential', 'provider'];
 const SCOPE_LABEL_KEY: Record<BreakerTripScope, string> = {
   model: 'guardrails.scopeModel',
-  credential: 'guardrails.scopeCredential',
   model_credential: 'guardrails.scopeModelCredential',
+  provider_credential: 'guardrails.scopeProviderCredential',
   provider: 'guardrails.scopeProvider',
 };
 
@@ -326,7 +326,7 @@ export const GuardrailsPage: React.FC = () => {
   };
 
   /** Trip from a model-credential card at the panel's chosen scope. The card supplies the
-   *  targets — model/credential for the narrow scopes, provider for the
+   *  targets — model/provider_credential for the narrow scopes, provider for the
    *  host-level takedown; the panel only picks the blast radius. */
   const handleTrip = async (c: ModelCredentialCard, cooldownMs: number) => {
     const scope = tripScope;
@@ -351,15 +351,15 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Scoped reset from an open panel — the undo door for a credential/model_credential/provider trip. */
+  /** Scoped reset from an open panel — the undo door for a model_credential/provider_credential/provider trip. */
   const handleResetScope = async (c: ModelCredentialCard) => {
     const scope = tripScope;
     if (scope === 'model') return;
-    // A credential-wide reset clears every model-credential breaker of this key for the
-    // active provider (manager.resetByScope 'credential' skips other providers'
+    // A provider-credential-wide reset clears every model-credential breaker of this key for the
+    // active provider (manager.resetByScope 'provider_credential' skips other providers'
     // rows sharing the same prefix) — count from the same predicate it walks.
     // Provider-wide resets get the same confirm door: both are bulk undos.
-    if (scope === 'credential' || scope === 'provider') {
+    if (scope === 'provider_credential' || scope === 'provider') {
       const mine =
         scope === 'provider'
           ? modelCredentialBreakers.filter((p) => p.provider === c.provider)
@@ -368,7 +368,7 @@ export const GuardrailsPage: React.FC = () => {
         title:
           scope === 'provider'
             ? t('guardrails.resetProviderConfirmTitle', { provider: c.provider })
-            : t('guardrails.resetCredentialConfirmTitle', { credential: c.prefix }),
+            : t('guardrails.resetProviderCredentialConfirmTitle', { credential: c.prefix }),
         description:
           scope === 'provider'
             ? t('guardrails.resetProviderConfirmDesc', {
@@ -376,7 +376,7 @@ export const GuardrailsPage: React.FC = () => {
                 open: mine.filter((p) => p.state === 'OPEN').length,
                 half: mine.filter((p) => p.state === 'HALF_OPEN').length,
               })
-            : t('guardrails.resetCredentialConfirmDesc', {
+            : t('guardrails.resetProviderCredentialConfirmDesc', {
                 total: mine.length,
                 open: mine.filter((p) => p.state === 'OPEN').length,
                 half: mine.filter((p) => p.state === 'HALF_OPEN').length,
@@ -407,7 +407,7 @@ export const GuardrailsPage: React.FC = () => {
    * Recover a card AT THE SCOPE IT WAS TRIPPED WITH (symmetric with the trip):
    * the tuple's recorded `scope` label picks the undo —
    *   'model'            -> reset every tuple of the model (model-level recovery)
-   *   'credential'       -> reset every tuple of (provider, credential)
+   *   'provider_credential' -> reset every tuple of (provider, provider credential)
    *   'model_credential' -> reset exactly this (model × credential) tuple
    *   'provider'         -> reset every tuple of every model of the provider
    * A model-mirror card (chain-less sentinel) resets the model's tuples.
@@ -422,10 +422,10 @@ export const GuardrailsPage: React.FC = () => {
       } else if (scope === 'provider') {
         const res = await api.resetBreakersScoped('provider', { provider: c.provider });
         toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
-      } else if (scope === 'credential') {
+      } else if (scope === 'provider_credential') {
         // Aim at the SNAP's own tuple key — a sentinel-backed single-credential
         // card carries the store prefix, but the trip lives on the '' tuple.
-        const res = await api.resetBreakersScoped('credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
+        const res = await api.resetBreakersScoped('provider_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
         toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
       } else {
         const res = await api.resetBreakersScoped('model_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
@@ -683,7 +683,7 @@ export const GuardrailsPage: React.FC = () => {
 
         {tripPanelKey === c.key ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px dashed var(--card-border)' }}>
-            {/* Single-credential columns hide credential/model_credential (they
+            {/* Single-credential columns hide model_credential/provider_credential (they
                 collapse onto the model tuple) but keep provider — a host-level
                 takedown is a distinct blast radius even for a chainless provider. */}
             <span
@@ -776,8 +776,8 @@ export const GuardrailsPage: React.FC = () => {
                       ? t('guardrails.resetModelLevel')
                       : c.snap?.scope === 'provider'
                         ? t('guardrails.resetProviderScope')
-                        : c.snap?.scope === 'credential'
-                          ? t('guardrails.resetCredentialScope')
+                        : c.snap?.scope === 'provider_credential'
+                          ? t('guardrails.resetProviderCredentialScope')
                           : t('guardrails.resetOne')}
                 </span>
               </button>

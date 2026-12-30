@@ -154,7 +154,7 @@ flowchart TD
 `networkCause` / 可重试原因，不是分类器的 `ErrorCategory`（后者仍是 `RATE_LIMITED`）。无 RA 的 429 必须不写整形冷却：
 `evaluate()` 在窗口数学**之前**查 `cooldowns`，因此一次 60s 的 `penalize()`
 会让 30s 预算内每次探测都读到约 60s 的可用时间，重入在数学上必然超时。写入整形
-冷却时，普通 `model_credential` 级 429 只惩罚模型×凭据 subject，断路器升级或规则覆盖为 `credential`
+冷却时，普通 `model_credential` 级 429 只惩罚模型×凭据 subject，断路器升级或规则覆盖为 `provider_credential`
 范围的 429 则同步惩罚凭证 subject。链预算耗尽（`poolDeadlineHit` / `deadlineHit`）
 及已过期的历史等待绝不回传陈旧的 `Retry-After`。
 

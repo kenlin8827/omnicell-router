@@ -1237,7 +1237,7 @@ export function registerConsoleRoutes(
     const cbManager = registry.getCircuitBreakerManager();
     // `modelCredentials` is additive: the model-only counts above
     // stay exactly as every existing consumer reads them; the guardrails view
-    // renders the credential-scoped layer from this block.
+    // renders the model-credential layer from this block.
     // `rules` is additive too (circuit-breaker rules spec): the EFFECTIVE
     // (startup-resolved) ruleset + the five-switch banner state the /guardrails
     // page renders ("automatic tripping: on / partly off / all off / shadow").

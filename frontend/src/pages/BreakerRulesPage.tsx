@@ -75,10 +75,12 @@ const durationLabels = (t: (path: string, params?: Record<string, string | numbe
   s: t('duration.s'),
 });
 
-// Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+// Read-only input aliases: normalize historical `'pair'` to `'model_credential'`
+// and `'credential'` to `'provider_credential'`.
 const asScope = (v: string): BreakerScopeOverride => {
   if (v === 'pair') return 'model_credential';
-  return v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+  if (v === 'credential') return 'provider_credential';
+  return v === 'model_credential' || v === 'provider_credential' || v === 'model' || v === 'provider' ? v : 'auto';
 };
 const asCanary = (v: string): OnCanaryFailureMode => (v === 'initial' || v === 'close' ? v : 'backoff');
 
@@ -377,11 +379,11 @@ const Params: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px' }}>{children}</div>
 );
 
-const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'model_credential', 'credential', 'model', 'provider'];
+const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'model_credential', 'provider_credential', 'model', 'provider'];
 const SCOPE_R_KEY: Record<BreakerScopeOverride, string> = {
   auto: 'breakerRules.rScopeAuto',
   model_credential: 'breakerRules.rScopeModelCredential',
-  credential: 'breakerRules.rScopeCredential',
+  provider_credential: 'breakerRules.rScopeProviderCredential',
   model: 'breakerRules.rScopeModel',
   provider: 'breakerRules.rScopeProvider',
 };
@@ -728,11 +730,11 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
               Notes are only shown on hover so rows stay compact. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             {clsPill(t(SCOPE_R_KEY[e.defaultScope]), notCountedByDefault ? 'var(--text-dim)' : 'var(--accent)', notCountedByDefault)}
-            {(e.hostScope || e.credentialScope || (notCountedByDefault && e.countingToggle)) ? (
+            {(e.hostScope || e.providerCredentialScope || (notCountedByDefault && e.countingToggle)) ? (
               <InfoTip
                 text={[
                   e.hostScope ? t('breakerRules.clsHostNote', { scope: t(SCOPE_R_KEY[e.hostScope]) }) : '',
-                  e.credentialScope ? t('breakerRules.clsCredNote', { scope: t(SCOPE_R_KEY[e.credentialScope]) }) : '',
+                  e.providerCredentialScope ? t('breakerRules.clsProviderCredentialNote', { scope: t(SCOPE_R_KEY[e.providerCredentialScope]) }) : '',
                   notCountedByDefault && e.countingToggle ? t('breakerRules.clsClientNote') : '',
                 ].filter(Boolean).join('\n')}
               />
@@ -972,7 +974,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
                       hits ride the block-B detectors' scopes. */}
                   {rateHard ? blast('trip', 'rateLimit', trip.rateLimit?.scope) : null}
                   {/* Escalation: only executes for model_credential-scoped throttles (auto/model_credential),
-                      never when scope is overridden to credential/model/provider (UX rule 1). */}
+                      never when scope is overridden to provider_credential/model/provider (UX rule 1). */}
                   {rateHard && (trip.rateLimit?.scope === undefined || trip.rateLimit.scope === 'auto' || trip.rateLimit.scope === 'model_credential') ? (
                     <>
                       <label

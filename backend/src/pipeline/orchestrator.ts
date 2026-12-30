@@ -4220,7 +4220,7 @@ export class PipelineOrchestrator {
               !getRateLimiter().peek(credentialModelSubject(candidate.provider, prefix, candidate.id)).allowed,
             onSpreadCapped: (prefix) => {
               // Both the credential subject (operator window rules + a
-              // credential-wide 429) and the credential × model subject (a
+              // provider-credential-wide 429) and the credential × model subject (a
               // model-scoped 429) shape the spread; the denying one is what the
               // event names.
               const credential = credentialSubject(candidate.provider, prefix);
@@ -4692,7 +4692,7 @@ export class PipelineOrchestrator {
               this.registry.getCredentialChain(candidate.provider)?.map((c) => c.keyHashPrefix)
             );
             if (diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
-              const target = attribution?.scope === 'credential' ? limitSubject : modelCredentialLimitSubject;
+              const target = attribution?.scope === 'provider_credential' ? limitSubject : modelCredentialLimitSubject;
               getRateLimiter().penalize(target, UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS);
             }
             recordFailureEvent({
@@ -4849,9 +4849,9 @@ export class PipelineOrchestrator {
             // still feeds shaping with the provider's own wait.
             if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
               // Plain model_credential 429s cool only the model-credential subject; when breaker
-              // escalation or a rule override widens the trip to `credential`,
+              // escalation or a rule override widens the trip to `provider_credential`,
               // mirror that blast radius on the credential shaping subject.
-              const target = attribution?.scope === 'credential' ? limitSubject : modelCredentialLimitSubject;
+              const target = attribution?.scope === 'provider_credential' ? limitSubject : modelCredentialLimitSubject;
               getRateLimiter().penalize(
                 target,
                 // `!== undefined`: a stated `0` is "retry now", not "no wait

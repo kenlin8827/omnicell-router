@@ -850,7 +850,7 @@ function normalizeAccessLogConfig(raw: unknown): {
 const BREAKER_TRIP_SCOPE_VALUES: Record<string, true> = {
   auto: true,
   model_credential: true,
-  credential: true,
+  provider_credential: true,
   model: true,
   provider: true,
 };
@@ -862,10 +862,10 @@ const asBreakerRecord = (value: unknown): Record<string, unknown> | undefined =>
 
 /**
  * Canonicalize every PRESENT breaker trip `scope` value at a WRITE boundary: a
- * stale console tab or raw draft carrying the retired `'pair'` spelling would
- * otherwise be written back verbatim. Unknown values resolve to the same
- * `'auto'` fallback the load path applies. An absent scope is left absent
- * (already the default), and sibling fields are preserved.
+ * stale console tab or raw draft carrying a retired legacy alias (`'pair'` or
+ * `'credential'`) would otherwise be written back verbatim. Unknown values
+ * resolve to the same `'auto'` fallback the load path applies. An absent scope
+ * is left absent (already the default), and sibling fields are preserved.
  *
  * @returns true when at least one value changed.
  */
@@ -883,9 +883,11 @@ function canonicalizeCircuitBreakerNode(cbRaw: unknown): boolean {
       const canonical =
         rec.scope === 'pair'
           ? 'model_credential'
-          : typeof rec.scope === 'string' && BREAKER_TRIP_SCOPE_VALUES[rec.scope] === true
-            ? rec.scope
-            : 'auto';
+          : rec.scope === 'credential'
+            ? 'provider_credential'
+            : typeof rec.scope === 'string' && BREAKER_TRIP_SCOPE_VALUES[rec.scope] === true
+              ? rec.scope
+              : 'auto';
       if (rec.scope !== canonical) {
         rec.scope = canonical;
         changed = true;
@@ -938,10 +940,12 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const ms = (v: unknown): number | undefined =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
   const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
-  const scope = (v: unknown): 'auto' | 'model_credential' | 'credential' | 'model' | 'provider' => {
+  // Read-only input aliases: normalize historical `'pair'` to `'model_credential'`
+  // and `'credential'` to `'provider_credential'`.
+  const scope = (v: unknown): 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider' => {
     if (v === 'pair') return 'model_credential';
-    return v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+    if (v === 'credential') return 'provider_credential';
+    return v === 'model_credential' || v === 'provider_credential' || v === 'model' || v === 'provider' ? v : 'auto';
   };
   const canaryMode = (v: unknown): 'backoff' | 'initial' | 'close' =>
     v === 'initial' || v === 'close' ? v : 'backoff';
@@ -2095,8 +2099,8 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
     // Same write-boundary rule for breaker trip scopes: a current-version
-    // draft carrying the retired `'pair'` spelling must not be written back
-    // verbatim (a change forces the canonical regroup write below).
+    // draft carrying a retired legacy alias (`'pair'` or `'credential'`) must
+    // not be written back verbatim (a change forces the canonical regroup write below).
     const canonicalizedBreakerScopes = canonicalizeDiskCircuitBreakerScopes(disk as Record<string, unknown>);
     const rawTiers = (disk.routing as { tiers?: unknown } | undefined)?.tiers;
     const modeError = invalidMembershipModeError(
@@ -2269,7 +2273,8 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // reach disk — it resolves to the default `priority`.
     canonicalizeSelectionValues(merged);
     // Breaker trip scopes share the same write-boundary rule: a stale console
-    // tab or hand-built PUT must never persist the retired `'pair'` spelling.
+    // tab or hand-built PUT must never persist retired legacy aliases (`'pair'`,
+    // `'credential'`).
     canonicalizeCircuitBreakerNode(merged.circuitBreaker);
     // `routing.effortFallback` (schema v17) is ladder-validated on read; a
     // hand-built PUT or a stale tab must not persist an out-of-ladder value

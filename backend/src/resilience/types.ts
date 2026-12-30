@@ -30,7 +30,7 @@ export type NetworkFailureCause =
  * Blast radius of a trip once the failure is attributed
  * to one credential of a multi-credential provider.
  *  model_credential = (model × credential) only — per-model rate limit, uncertain errors
- *  credential       = this credential everywhere — credential quota / dead key
+ *  provider_credential = (provider × credential) — one credential across every model of its provider; quota / dead key
  *  model            = this model for every credential — model-endpoint outage / 5xx
  *  provider         = every model × every credential of the provider — host-level
  *                     connection failure (DNS / TCP refused / TLS), credential- and
@@ -40,7 +40,7 @@ export type NetworkFailureCause =
  * Absent on a diagnosis means "model", the pre-chain-attribution semantics. The same
  * vocabulary serves manual (console/REST) trips: 'model' is the default scope.
  */
-export type TripScope = 'model_credential' | 'credential' | 'model' | 'provider';
+export type TripScope = 'model_credential' | 'provider_credential' | 'model' | 'provider';
 
 /**
  * Machine-readable trip-reason vocabulary (the routing reasonCode convention).
@@ -167,7 +167,7 @@ export interface BreakerRateLimitEscalationRule {
   enabled?: boolean; // OFF = a plain 429 stays model_credential-scoped forever
   distinctModels?: number; // distinct models of ONE credential that must throttle inside windowMs to widen the trip; default 3
   windowMs?: number; // observation window for the distinct-model count; default 120000
-  cooldownMs?: number; // cooldown of the escalated credential-wide trip; default 60000, clamped to [1s, maxCooldownMs]
+  cooldownMs?: number; // cooldown of the escalated provider-credential trip; default 60000, clamped to [1s, maxCooldownMs]
 }
 
 export interface BreakerRateLimitTripRule {
@@ -303,10 +303,10 @@ export interface ClassifierTaxonomyEntry {
   hostScope?: TripScope;
   /**
    * Throttle escalation widens to this scope once several distinct models of one
-   * credential are throttled inside the window (RATE_LIMITED → credential).
+   * provider credential are throttled inside the window (RATE_LIMITED → provider_credential).
    * Wording never widens the radius.
    */
-  credentialScope?: TripScope;
+  providerCredentialScope?: TripScope;
   /** Hard-trips only above the 429 Retry-After boundary; counted otherwise (RATE_LIMITED). */
   conditionalHardTrip?: boolean;
   /** Flags the credential SUSPECT (AUTHENTICATION_ERROR). */
@@ -359,7 +359,7 @@ export interface CircuitBreakerSnapshot {
    * config-baked key). Absent on the DERIVED model fold.
    */
   keyHashPrefix?: string;
-  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'model_credential' | 'provider'. */
+  /** Blast radius of the last trip delivered to this breaker: 'model_credential' | 'provider_credential' | 'model' | 'provider'. */
   scope?: TripScope;
   reason?: string;
   /** Trip trigger/cause code/params (BreakerReasonCode); absent = pre-code trip. */
@@ -401,7 +401,7 @@ export interface BreakerRecord {
   consecutiveFailures: number;
   totalRequests: number;
   totalSuccesses: number;
-  /** Blast radius of the last trip ('model_credential' | 'credential' | 'model' | 'provider') — the
+  /** Blast radius of the last trip ('model_credential' | 'provider_credential' | 'model' | 'provider') — the
    *  scope label the tuple breaker carries; restored by the manager so
    *  scope-symmetric recovery survives restarts. */
   scope?: TripScope;

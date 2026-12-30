@@ -1172,12 +1172,17 @@ export function createServer(
   registerTranslationRoutes(app);
   registerProjectRoutes(app);
 
+  // Read-only input aliases for historical breaker trip-scope tokens.
+  const normalizeTripScopeInput = (raw: string | undefined): string | undefined =>
+    raw === 'pair' ? 'model_credential' : raw === 'credential' ? 'provider_credential' : raw;
+
   // 1C. Reset Tripped Circuit Breakers (Admin recovery after quota top-up)
   // optional `scope` (default 'model'):
-  //   model            -> every tuple breaker of the model (modelId); no model = reset everything
-  //   credential       -> every tuple breaker of one credential (keyHash prefix)
-  //   model_credential -> one (model, credential) tuple breaker ('pair' accepted as read-only alias)
-  //   provider         -> every tuple breaker of every model of the provider
+  //   model               -> every tuple breaker of the model (modelId); no model = reset everything
+  //   provider_credential -> every tuple breaker of one provider credential (keyHash prefix)
+  //   model_credential    -> one (model, credential) tuple breaker
+  //   provider            -> every tuple breaker of every model of the provider
+  // Historical read-only aliases: 'pair' -> 'model_credential', 'credential' -> 'provider_credential'.
   // Resetting a credential never lifts its SUSPECT flag — that is administrative
   // state and needs 1E (or a console reconnect / Push).
   app.post('/api/admin/health/circuit-breakers/reset', async (req, reply) => {
@@ -1190,26 +1195,25 @@ export function createServer(
     // with no target there is no scope to validate — everything resets.
     const scopeRaw: string | undefined =
       body?.scope || query?.scope || (targetModel || credential || provider ? 'model' : undefined);
-    // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
-    const scopeNorm: string | undefined = scopeRaw === 'pair' ? 'model_credential' : scopeRaw;
+    const scopeNorm = normalizeTripScopeInput(scopeRaw);
     const cbManager = registry.getCircuitBreakerManager();
 
     if (
       scopeNorm !== undefined &&
       scopeNorm !== 'model' &&
-      scopeNorm !== 'credential' &&
+      scopeNorm !== 'provider_credential' &&
       scopeNorm !== 'model_credential' &&
       scopeNorm !== 'provider'
     ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'model_credential' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'model_credential', 'provider_credential' or 'provider')`,
       });
     }
-    if (scopeNorm === 'credential' && !credential) {
+    if (scopeNorm === 'provider_credential' && !credential) {
       return reply.status(400).send({
         status: 'error',
-        message: `scope 'credential' requires a credential (keyHash prefix)`,
+        message: `scope 'provider_credential' requires a credential (keyHash prefix)`,
       });
     }
     if (scopeNorm === 'model_credential' && (!targetModel || !credential)) {
@@ -1254,25 +1258,24 @@ export function createServer(
     const credential = query?.credential || body?.credential;
     const provider = query?.provider || body?.provider;
     const scopeRaw = body?.scope || query?.scope || 'model';
-    // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
-    const scopeNorm = scopeRaw === 'pair' ? 'model_credential' : scopeRaw;
+    const scopeNorm = normalizeTripScopeInput(scopeRaw) ?? scopeRaw;
     const cbManager = registry.getCircuitBreakerManager();
 
     if (
       scopeNorm !== 'model' &&
-      scopeNorm !== 'credential' &&
+      scopeNorm !== 'provider_credential' &&
       scopeNorm !== 'model_credential' &&
       scopeNorm !== 'provider'
     ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'model_credential' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'model_credential', 'provider_credential' or 'provider')`,
       });
     }
     if (scopeNorm === 'model' && !targetModel) {
       return reply.status(400).send({ status: 'error', message: 'Model id is required (?model= or body.model)' });
     }
-    if ((scopeNorm === 'credential' || scopeNorm === 'model_credential') && !credential) {
+    if ((scopeNorm === 'provider_credential' || scopeNorm === 'model_credential') && !credential) {
       return reply.status(400).send({
         status: 'error',
         message: `scope '${scopeNorm}' requires a credential (keyHash prefix)`,

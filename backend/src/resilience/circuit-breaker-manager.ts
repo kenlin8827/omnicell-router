@@ -109,7 +109,7 @@ interface ModelCredentialRecord {
   keyHashPrefix: string;
   provider: string;
   breaker: CircuitBreaker;
-  /** Blast-radius label of the last scoped trip/failure delivered here ('model' | 'credential' | 'model_credential' | 'provider'). */
+  /** Blast-radius label of the last scoped trip/failure delivered here ('model_credential' | 'provider_credential' | 'model' | 'provider'). */
   lastScope?: TripScope;
 }
 
@@ -137,7 +137,7 @@ const STATE_SEVERITY: Record<CircuitBreakerState, number> = { CLOSED: 0, HALF_OP
  * plus a scope label the tuple keeps for display:
  *
  *   scope 'model_credential' -> this one tuple (provider + modelId + credential)
- *   scope 'credential'       -> every tuple of (provider, credential) — the key, on
+ *   scope 'provider_credential' -> every tuple of (provider, credential) — the key, on
  *                               every model it can reach
  *   scope 'model'            -> every tuple of the modelId (the model endpoint is
  *                               what failed — key-independent)
@@ -156,7 +156,7 @@ const STATE_SEVERITY: Record<CircuitBreakerState, number> = { CLOSED: 0, HALF_OP
  */
 export class CircuitBreakerManager {
   private tuples = new Map<string, ModelCredentialRecord>();
-  // modelId -> provider, so credential-wide expansion and SUSPECT lookups can name the
+  // modelId -> provider, so provider-credential expansion and SUSPECT lookups can name the
   // credential owner even for tuples created lazily on a failure path.
   private modelProviders = new Map<string, string>();
   private modelTiers = new Map<string, TierLevel | undefined>();
@@ -164,7 +164,7 @@ export class CircuitBreakerManager {
    * Recent plain (model_credential-scoped) 429s per credential: `provider\u0000prefix` → at
    * most one entry per model that throttled inside the escalation window.
    * Consumed by the escalation trip itself (one burst buys exactly one
-   * credential-wide trip) and cleared by a reset — never persisted: it is a
+   * provider-credential trip) and cleared by a reset — never persisted: it is a
    * short observation window, not breaker state.
    */
   private throttleObservations = new Map<string, { modelId: string; atMs: number }[]>();
@@ -240,7 +240,7 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Models this registry knows for a provider — the model set a credential-wide
+   * Models this registry knows for a provider — the model set a provider-credential
    * trip covers (registerModel is called for every registered model).
    */
   private modelsOfProvider(providerId?: string): string[] {
@@ -253,11 +253,11 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Models a credential-wide trip of (provider, credential) covers: everything
+   * Models a provider-credential trip of (provider, credential) covers: everything
    * registered for that provider, plus any model that already carries a tuple
    * for the credential (a tuple can outlive a provider re-index).
    */
-  private credentialModelIds(providerId: string, keyHashPrefix: string): string[] {
+  private providerCredentialModelIds(providerId: string, keyHashPrefix: string): string[] {
     const out = new Set<string>(this.modelsOfProvider(providerId));
     for (const tuple of this.tuples.values()) {
       if (tuple.keyHashPrefix === keyHashPrefix && tuple.provider === providerId) out.add(tuple.modelId);
@@ -268,7 +268,7 @@ export class CircuitBreakerManager {
   /**
    * Models a provider-wide trip covers: everything registered for the
    * provider, plus any model that already carries one of its tuples (same
-   * ghost-coverage contract as credentialModelIds).
+   * ghost-coverage contract as providerCredentialModelIds).
    */
   private providerModelIds(providerId: string): string[] {
     const out = new Set<string>(this.modelsOfProvider(providerId));
@@ -578,7 +578,7 @@ export class CircuitBreakerManager {
 
   /** Retire a model: every tuple breaker and identity bookkeeping goes with it
    *  (the registry's hot pool sync — a removed model must not ghost through
-   *  credential-wide expansion or snapshots). */
+   *  provider-credential expansion or snapshots). */
   public dropModel(modelId: string): void {
     this.schedulePersist();
     for (const [key, tuple] of Array.from(this.tuples)) {
@@ -608,7 +608,7 @@ export class CircuitBreakerManager {
    * Rehydrate tuple breakers from disk. Records for models the registry no
    * longer knows (config removed/renamed them over the restart) are DROPPED,
    * so the file self-cleans and removed models never ghost through snapshots
-   * or credential-wide trip expansion. OPEN records whose reasonCode belongs
+   * or provider-credential trip expansion. OPEN records whose reasonCode belongs
    * to a now-disabled trip rule are skipped too — the startup reconciliation
    * of spec invariant 2: closing a rule must not resurrect a cooldown nobody
    * asked for (the same filter runs live in `applyConfig` at every hot-apply,
@@ -707,7 +707,7 @@ export class CircuitBreakerManager {
       tuple.breaker.recordSuccess();
     } else if (owner !== 'unknown') {
       // A success on a never-failed tuple still has to name the owner, or the
-      // credential-wide expansion would not know which provider this model belongs to.
+      // provider-credential expansion would not know which provider this model belongs to.
       this.getOrCreateTuple(modelId, keyHashPrefix, owner);
     }
   }
@@ -725,7 +725,7 @@ export class CircuitBreakerManager {
    * failure is chain-less and lands on the sentinel '' tuple.
    *
    *   'model_credential' -> this one (model, credential) tuple
-   *   'credential'       -> every model this credential can reach; SUSPECT if diagnosed
+   *   'provider_credential' -> every model this provider credential can reach; SUSPECT if diagnosed
    *   'model'            -> EVERY tuple of the modelId (fan-out accounting: each tuple's
    *                         ladder sees the model-level failure, so one key serving a
    *                         dying upstream trips the whole model at the threshold)
@@ -928,7 +928,7 @@ export class CircuitBreakerManager {
         this.deliverFailure(this.getOrCreateTuple(modelId, keyHashPrefix, owner), dispatch, diagnosis);
       } else {
         if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
-        const rowTargets = new Set(this.credentialModelIds(owner, keyHashPrefix));
+        const rowTargets = new Set(this.providerCredentialModelIds(owner, keyHashPrefix));
         rowTargets.add(modelId);
         for (const targetId of rowTargets) {
           this.deliverFailure(this.getOrCreateTuple(targetId, keyHashPrefix, owner), dispatch, diagnosis);
@@ -963,7 +963,7 @@ export class CircuitBreakerManager {
       for (const tuple of this.modelTupleTargets(modelId, owner, scope === 'model' ? chainPrefixes : undefined)) {
         deliver(tuple, 'model');
       }
-      // A credential-wide (or model_credential) verdict with NO attribution degenerates to
+      // A provider-credential (or model_credential) verdict with NO attribution degenerates to
       // the model sentinel — report what was actually cooled, not what the
       // classifier asked for.
       return scope === 'model' ? attribution : { scope: 'model', basis: attribution.basis };
@@ -975,17 +975,17 @@ export class CircuitBreakerManager {
       // counted once, never twice.
       if (attribution.basis !== 'rule') {
         const escalated = this.considerThrottleEscalation(modelId, diagnosis, owner, keyHashPrefix, dispatch);
-        if (escalated) return { scope: 'credential', basis: 'escalation' };
+        if (escalated) return { scope: 'provider_credential', basis: 'escalation' };
       }
       deliver(this.getOrCreateTuple(modelId, keyHashPrefix, owner), 'model_credential');
       return attribution;
     }
-    // credential-wide: the credential is the problem, on every model it can serve.
+    // provider-credential scope: the credential is the problem, on every model of its provider it can serve.
     if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
-    const rowTargets = new Set(this.credentialModelIds(owner, keyHashPrefix));
+    const rowTargets = new Set(this.providerCredentialModelIds(owner, keyHashPrefix));
     rowTargets.add(modelId);
     for (const targetId of rowTargets) {
-      deliver(this.getOrCreateTuple(targetId, keyHashPrefix, owner), 'credential');
+      deliver(this.getOrCreateTuple(targetId, keyHashPrefix, owner), 'provider_credential');
     }
     // SUSPECT is administrative and auth-only: quota recovers by itself, a
     // dead key does not (Decision 6). The flag rides on the trip (spec: mark
@@ -1001,7 +1001,7 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Escalation from a run of model-scoped throttles to a credential-wide trip
+   * Escalation from a run of model-credential-scoped throttles to a provider-credential trip
    * (`circuitBreaker.rules.trip.rateLimit.escalate`).
    *
    * A plain 429 names ONE model's admission
@@ -1042,7 +1042,7 @@ export class CircuitBreakerManager {
 
     this.throttleObservations.delete(key);
     if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
-    const rowTargets = new Set(this.credentialModelIds(owner, keyHashPrefix));
+    const rowTargets = new Set(this.providerCredentialModelIds(owner, keyHashPrefix));
     rowTargets.add(modelId);
     const escalated: BreakerFailureDispatch = { kind: 'hard', cooldownMs: esc.cooldownMs };
     for (const targetId of rowTargets) {
@@ -1050,7 +1050,7 @@ export class CircuitBreakerManager {
       // Do not clobber lastScope on an already-OPEN tuple (e.g. a MANUAL model-credential
       // takedown or a longer model_credential-scoped Retry-After cooldown absorbed below).
       const wasOpen = tuple.breaker.getState() === 'OPEN';
-      if (!wasOpen) tuple.lastScope = 'credential';
+      if (!wasOpen) tuple.lastScope = 'provider_credential';
       this.deliverFailure(tuple, escalated, diagnosis);
     }
     return true;
@@ -1245,7 +1245,7 @@ export class CircuitBreakerManager {
     }
   }
 
-  private clearThrottleObservationsForCredential(keyHashPrefix: string, providerId?: string): void {
+  private clearThrottleObservationsForProviderCredential(keyHashPrefix: string, providerId?: string): void {
     const suffix = `\u0000${keyHashPrefix}`;
     for (const key of this.throttleObservations.keys()) {
       if (providerId) {
@@ -1330,15 +1330,15 @@ export class CircuitBreakerManager {
       };
     }
 
-    // credential: every tuple breaker of this credential. SUSPECT is NOT cleared here —
+    // provider_credential: every tuple breaker of this provider credential. SUSPECT is NOT cleared here —
     // it needs the explicit clear endpoint (administrative, not a cooldown).
     if (!target.keyHashPrefix) {
-      return { resetCount: 0, message: "scope 'credential' requires a credential (keyHashPrefix)." };
+      return { resetCount: 0, message: "scope 'provider_credential' requires a credential (keyHashPrefix)." };
     }
     // Direct breaker.reset() calls bypass the hooked reset/resetScoped
     // entry points, so schedule the debounced snapshot here.
     this.schedulePersist();
-    this.clearThrottleObservationsForCredential(target.keyHashPrefix, target.providerId);
+    this.clearThrottleObservationsForProviderCredential(target.keyHashPrefix, target.providerId);
     let count = 0;
     for (const tuple of this.tuples.values()) {
       if (tuple.keyHashPrefix !== target.keyHashPrefix) continue;
@@ -1349,8 +1349,8 @@ export class CircuitBreakerManager {
     return {
       resetCount: count,
       message: count
-        ? `Reset ${count} model-credential breaker(s) for credential '${target.keyHashPrefix}'.`
-        : `No model-credential breakers found for credential '${target.keyHashPrefix}'.`,
+        ? `Reset ${count} model-credential breaker(s) for provider credential '${target.keyHashPrefix}'.`
+        : `No model-credential breakers found for provider credential '${target.keyHashPrefix}'.`,
     };
   }
 
@@ -1428,11 +1428,11 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Manually trip a whole credential (one credential across the models it can reach).
+   * Manually trip a whole provider credential (one credential across the models of its provider it can reach).
    * No SUSPECT mark: a manual trip is a temporary takedown with a cooldown,
    * while SUSPECT is the administrative state an operator must clear by hand.
    */
-  public tripCredential(
+  public tripProviderCredential(
     keyHashPrefix: string,
     options?: ManualTripOptions,
     providerId?: string
@@ -1459,11 +1459,11 @@ export class CircuitBreakerManager {
       }
     }
     for (const owner of owners) {
-      for (const modelId of this.credentialModelIds(owner, keyHashPrefix)) targets.add(modelId);
+      for (const modelId of this.providerCredentialModelIds(owner, keyHashPrefix)) targets.add(modelId);
     }
     for (const modelId of targets) {
       const tuple = this.getOrCreateTuple(modelId, keyHashPrefix, providerId);
-      tuple.lastScope = 'credential';
+      tuple.lastScope = 'provider_credential';
       tuple.breaker.trip(reason, 'MANUAL', cooldownMs, 'breaker.manual', this.manualTripParams(options));
     }
     const label = CircuitBreakerManager.minutes(cooldownMs);
@@ -1471,8 +1471,8 @@ export class CircuitBreakerManager {
       tripped: targets.size > 0,
       affected: targets.size,
       message: targets.size
-        ? `Credential '${keyHashPrefix}' tripped (OPEN) on ${targets.size} model(s) for ${label}.`
-        : `Credential '${keyHashPrefix}' has no model-credential breakers to trip (unknown provider or no models registered).`,
+        ? `Provider credential '${keyHashPrefix}' tripped (OPEN) on ${targets.size} model(s) for ${label}.`
+        : `Provider credential '${keyHashPrefix}' has no model-credential breakers to trip (unknown provider or no models registered).`,
     };
   }
 
@@ -1533,9 +1533,9 @@ export class CircuitBreakerManager {
       return this.tripProvider(target.providerId, options, target.chainPrefixes);
     }
     if (!target.keyHashPrefix) {
-      return { tripped: false, affected: 0, message: "scope 'credential' requires a credential (keyHashPrefix)." };
+      return { tripped: false, affected: 0, message: "scope 'provider_credential' requires a credential (keyHashPrefix)." };
     }
-    return this.tripCredential(target.keyHashPrefix, options, target.providerId);
+    return this.tripProviderCredential(target.keyHashPrefix, options, target.providerId);
   }
 
   /**
@@ -1599,7 +1599,7 @@ export class CircuitBreakerManager {
   /**
    * Tuple-only summary (every snapshot here carries `keyHashPrefix`). The
    * console status payload ships this as `circuitBreakers.modelCredentials` so the
-   * guardrails view renders the credential-scoped layer.
+   * guardrails view renders the model-credential layer.
    */
   public getModelCredentialSummary(): CircuitBreakerSummary {
     const snapshots = this.snapshotsWithModelCredentials();

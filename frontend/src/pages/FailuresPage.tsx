@@ -56,7 +56,7 @@ const CLASS_COLORS: Record<FailureErrorClass, string> = {
 const TRIP_SCOPE_KEY: Record<BreakerTripScope, string> = {
   model: 'guardrails.scopeModel',
   model_credential: 'guardrails.scopeModelCredential',
-  credential: 'guardrails.scopeCredential',
+  provider_credential: 'guardrails.scopeProviderCredential',
   provider: 'guardrails.scopeProvider',
 };
 
@@ -900,7 +900,7 @@ export const FailuresPage: React.FC = () => {
             <DescRow cells={[[t('failuresPage.colSession'), <span style={MONO}>{detailEvent.sessionId ?? '—'}</span>]]} />
             {/* Blast radius + why (ADR-0004): the ledger carries the breaker's
                 verdict so an operator can tell a single-model cooldown from a
-                credential-wide one, and a classifier verdict from a rule
+                provider-credential-wide one, and a classifier verdict from a rule
                 override or a multi-model 429 escalation. Absent when the
                 attempt never reached the breaker. */}
             {detailEvent.tripScope && (

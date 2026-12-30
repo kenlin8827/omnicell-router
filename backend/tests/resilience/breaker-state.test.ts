@@ -157,7 +157,7 @@ describe('BreakerStateStore — restart continuity', () => {
     expect(second.manager.getModelCredentialBreaker(X, 'k1')?.getState()).toBe('CLOSED');
   });
 
-  it('credential-scoped resetByScope schedules the debounced snapshot like every other mutation entry point', () => {
+  it('provider-credential-scoped resetByScope schedules the debounced snapshot like every other mutation entry point', () => {
     const paths = sandboxPaths('credential-reset');
     const clock = makeClock();
     const boot = bootManager(clock, paths, [model(X)]);
@@ -173,11 +173,11 @@ describe('BreakerStateStore — restart continuity', () => {
       return original(build as () => BreakerStateFile);
     };
 
-    const res = m.manager.resetByScope('credential', { keyHashPrefix: 'K1' });
+    const res = m.manager.resetByScope('provider_credential', { keyHashPrefix: 'K1' });
     expect(res.resetCount).toBe(1);
     expect(m.manager.canExecuteScoped(X, 'K1').allowed).toBe(true);
-    // The credential branch calls breaker.reset() directly, bypassing the hooked
-    // reset/resetScoped entry points — so it must schedule the save itself.
+    // The provider-credential branch calls breaker.reset() directly, bypassing the
+    // hooked reset/resetScoped entry points — so it must schedule the save itself.
     expect(active).toBeGreaterThan(0);
   });
 
@@ -274,16 +274,16 @@ describe('BreakerStateStore — restart continuity', () => {
     expect(second.manager.getSnapshot(X)?.state).toBe('OPEN');
   });
 
-  it('model-credential breakers (credential-scope fan-out) restore with their keyHashPrefix attribution', () => {
+  it('model-credential breakers (provider-credential-scope fan-out) restore with their keyHashPrefix attribution', () => {
     const paths = sandboxPaths('model-credentials');
     const clock = makeClock();
     // Hard-trip length resolves from trip.quota.cooldownMs (default = CFG
     // quotaCooldownMs 60_000); minCooldownMs is only a statistical-path floor.
-    const credentialDiag = quotaDiag({ tripScope: 'credential', minCooldownMs: 10_000 });
+    const credentialDiag = quotaDiag({ tripScope: 'provider_credential', minCooldownMs: 10_000 });
     const first = bootManager(clock, paths, [model(X), model(Y)]);
     first.manager.recordFailureScoped(X, credentialDiag, 'anthropic', 'k1');
     expect(first.manager.isModelCredentialOut(X, 'k1')).toBe(true);
-    expect(first.manager.isModelCredentialOut(Y, 'k1')).toBe(true); // credential-wide blast radius
+    expect(first.manager.isModelCredentialOut(Y, 'k1')).toBe(true); // provider-credential-wide blast radius
     first.store.flush();
 
     const second = bootManager(clock, paths, [model(X), model(Y)]);
@@ -420,6 +420,34 @@ describe('BreakerStateStore — restart continuity', () => {
     const snap = manager.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'k1');
     expect(snap?.state).toBe('OPEN');
     expect(snap?.scope).toBe('model_credential');
+  });
+
+  it("normalizes a legacy 'credential' scope label to provider_credential on load", () => {
+    const paths = sandboxPaths('credential-label-compat');
+    const clock = makeClock();
+    const store = new BreakerStateStore({ paths, debounceMs: 3_600_000 });
+    fs.mkdirSync(paths.ocrHome, { recursive: true });
+    fs.writeFileSync(
+      store.filePath,
+      JSON.stringify({
+        version: 2,
+        savedAt: 123,
+        breakers: [
+          {
+            modelId: X, provider: 'anthropic', keyHashPrefix: 'k1', state: 'OPEN',
+            consecutiveFailures: 3, totalRequests: 3, totalSuccesses: 0, totalFailures: 3,
+            lastFailureTime: 10, lastSuccessTime: 0, trippedAt: 10, cooldownUntil: 9_999_999_999,
+            currentCooldownMs: 60_000, halfOpenProbes: 0, halfOpenSuccesses: 0, halfOpenEnteredAt: 0,
+            outcomeWindow: [], reason: 'legacy credential trip', scope: 'credential',
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const loaded = store.load()!;
+    expect(loaded.version).toBe(2);
+    expect(loaded.breakers).toHaveLength(1);
+    expect(loaded.breakers[0]!.scope).toBe('provider_credential');
   });
 });
 

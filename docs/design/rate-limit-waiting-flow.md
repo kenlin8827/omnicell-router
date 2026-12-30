@@ -163,7 +163,7 @@ A no-RA 429 must not write a shaping cooldown: `evaluate()` consults
 inside a 30s budget report roughly 60s-to-available and the re-entry would be
 mathematically guaranteed to time out. When a shaping cooldown IS written, plain
 model-credential-scoped 429s penalize the model-credential subject while breaker-escalated or
-rule-overridden `credential`-scope 429s penalize the credential subject.
+rule-overridden `provider_credential`-scope 429s penalize the credential subject.
 Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
 tracked waits never emit a stale `Retry-After`.
 

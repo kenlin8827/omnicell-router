@@ -1261,7 +1261,7 @@ const CredentialLimitsDialog: React.FC<{
                       color: w.retryAfterMs > 0 || cooling || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)',
                     }}
                   >
-                    <span>{cooling ? scopedModel ?? t('guardrails.scopeCredential') : w.rule}</span>
+                    <span>{cooling ? scopedModel ?? t('guardrails.scopeProviderCredential') : w.rule}</span>
                     <span>
                       {cooling
                         ? t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })

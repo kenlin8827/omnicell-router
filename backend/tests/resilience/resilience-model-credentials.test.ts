@@ -95,17 +95,17 @@ function stamped(status: number, message: string, keyHashPrefix?: string, extra:
 describe('(a) classifier tripScope + credentialSuspect table', () => {
   const K = 'aaaaaaaaaaaa';
 
-  it('QUOTA 402 -> credential, and NOT suspect (quota recovers on its own)', () => {
+  it('QUOTA 402 -> provider_credential, and NOT suspect (quota recovers on its own)', () => {
     const d = ErrorClassifier.classify(stamped(402, 'insufficient_quota', K), 'p/m1', 'p');
     expect(d.category).toBe('QUOTA_EXHAUSTED');
-    expect(d.tripScope).toBe('credential');
+    expect(d.tripScope).toBe('provider_credential');
     expect(d.credentialSuspect).toBeUndefined();
   });
 
-  it('AUTH 401 -> credential + credentialSuspect', () => {
+  it('AUTH 401 -> provider_credential + credentialSuspect', () => {
     const d = ErrorClassifier.classify(stamped(401, 'invalid_api_key', K), 'p/m1', 'p');
     expect(d.category).toBe('AUTHENTICATION_ERROR');
-    expect(d.tripScope).toBe('credential');
+    expect(d.tripScope).toBe('provider_credential');
     expect(d.credentialSuspect).toBe(true);
   });
 
@@ -136,22 +136,22 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     expect(cn.tripScope).toBe('model_credential');
   });
 
-  it('credential-budget ceilings name the account, not a time window -> QUOTA_EXHAUSTED credential', () => {
+  it('credential-budget ceilings name the account, not a time window -> QUOTA_EXHAUSTED provider_credential', () => {
     // Three shapes that used to fall through and cool NOTHING: an OpenAI org
     // spend cap (429), an Anthropic empty balance (400) and a CN 余额不足 (429).
     const billing = ErrorClassifier.classify(stamped(429, 'Billing hard limit has been reached', K), 'p/m1', 'p');
     expect(billing.category).toBe('QUOTA_EXHAUSTED');
-    expect(billing.tripScope).toBe('credential');
+    expect(billing.tripScope).toBe('provider_credential');
     const credit = ErrorClassifier.classify(
       stamped(400, 'Your credit balance is too low to access the API', K),
       'p/m1',
       'p',
     );
     expect(credit.category).toBe('QUOTA_EXHAUSTED');
-    expect(credit.tripScope).toBe('credential');
+    expect(credit.tripScope).toBe('provider_credential');
     const cn = ErrorClassifier.classify(stamped(429, '余额不足，请充值', K), 'p/m1', 'p');
     expect(cn.category).toBe('QUOTA_EXHAUSTED');
-    expect(cn.tripScope).toBe('credential');
+    expect(cn.tripScope).toBe('provider_credential');
     // Same fact in the other shapes vendors actually send: an arrears code
     // (Alibaba DashScope 400 `Arrearage`, en + zh), an account balance stated
     // as a sentence or a bare code (Moonshot / MiniMax), and a 403 欠费 stop.
@@ -164,7 +164,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     ] as [number, string][]) {
       const d = ErrorClassifier.classify(stamped(status, message, K), 'p/m1', 'p');
       expect(d.category).toBe('QUOTA_EXHAUSTED');
-      expect(d.tripScope).toBe('credential');
+      expect(d.tripScope).toBe('provider_credential');
     }
     // A generic "exceeded your current quota" without a money/credit token stays
     // a throttle on the model-credential: Gemini's free-tier daily cap speaks the same words
@@ -226,8 +226,8 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
   // field-for-field what pre-P3 produced — same keys, same values. With
   // attribution the ONLY additions are the new blast-radius fields.
   const legacyCases: Array<[string, number, string, string | undefined]> = [
-    ['quota', 402, 'insufficient_quota', 'credential'],
-    ['auth', 401, 'invalid_api_key', 'credential'],
+    ['quota', 402, 'insufficient_quota', 'provider_credential'],
+    ['auth', 401, 'invalid_api_key', 'provider_credential'],
     ['rate', 429, 'too many requests', 'model_credential'],
     ['rate-weekly', 429, 'weekly limit reached', 'model_credential'],
     ['outage', 503, 'bad gateway', 'model'],
@@ -299,35 +299,35 @@ describe('(b) model-credential trips are isolated per (model x credential)', () 
 
 // ─── (c) credential expansion ──────────────────────────────────────────────────────
 
-describe('(c) credential scope cools the whole credential, not the model', () => {
+describe('(c) provider credential scope cools the whole provider credential, not the model', () => {
   it('quota on K1 opens every K1 model-credential, K2 stays alive, model available via K2', () => {
     const { manager, credentialState } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
     manager.registerModel(model('q/z', 'q')); // other provider must not care
 
-    manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential' }), 'p', 'K1');
+    manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'provider_credential' }), 'p', 'K1');
 
     expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // never-used model, still covered
     expect(manager.canExecuteScoped('p/y', 'K1').allowed).toBe(false);
     expect(manager.canExecuteScoped('p/x', 'K2').allowed).toBe(true);
-    expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a credential-scoped trip
+    expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a provider-credential-scoped trip
 
     const agg = manager.modelAvailability('p/x', ['K1', 'K2']);
     expect(agg.available).toBe(true);
     expect(agg.openPrefixes).toEqual(['K1']);
-    // Credential scope did not spread to another provider's model-credential breakers.
+    // Provider credential scope did not spread to another provider's model-credential breakers.
     expect(manager.getModelCredentialBreaker('q/z', 'K1')).toBeUndefined();
     expect(credentialState.list()).toEqual([]); // quota is NOT suspect
   });
 
-  it('an credential with every credential down takes the model down through the aggregate', () => {
+  it('a provider credential with every credential down takes the model down through the aggregate', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    const credentialDiagnosis = diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential' });
-    manager.recordFailureScoped('p/x', credentialDiagnosis, 'p', 'K1');
-    manager.recordFailureScoped('p/x', credentialDiagnosis, 'p', 'K2');
+    const providerCredentialDiagnosis = diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'provider_credential' });
+    manager.recordFailureScoped('p/x', providerCredentialDiagnosis, 'p', 'K1');
+    manager.recordFailureScoped('p/x', providerCredentialDiagnosis, 'p', 'K2');
 
     const agg = manager.modelAvailability('p/x', ['K1', 'K2']);
     expect(agg.available).toBe(false);
@@ -337,7 +337,7 @@ describe('(c) credential scope cools the whole credential, not the model', () =>
 });
 // ─── (c2) attribution fallback from the diagnosis stamp ─────────────────────
 
-describe('(c2) a credential fault with no selection prefix still cools the credential', () => {
+describe('(c2) a provider credential fault with no selection prefix still cools the provider credential', () => {
   it('quota carrying the stamp trips the model-credential even when the caller passes no prefix', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
@@ -347,14 +347,14 @@ describe('(c2) a credential fault with no selection prefix still cools the crede
     // but the default credential served the attempt and registry.execute stamped it.
     manager.recordFailureScoped(
       'p/x',
-      diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential', usedKeyHashPrefix: 'K1' }),
+      diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'provider_credential', usedKeyHashPrefix: 'K1' }),
       'p',
       undefined
     );
 
     expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide via the stamp
-    expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a credential-scoped trip
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // provider-credential-wide via the stamp
+    expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a provider-credential-scoped trip
     expect(manager.canExecuteScoped('p/x', 'K2').allowed).toBe(true);
   });
 
@@ -374,7 +374,7 @@ describe('(c2) a credential fault with no selection prefix still cools the crede
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
 
-    manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential' }), 'p', undefined);
+    manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'provider_credential' }), 'p', undefined);
 
     expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined();
     expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN'); // the sentinel tuple carries the unattributed trip
@@ -506,10 +506,10 @@ describe('(d2) provider scope fans out over every model of the provider, never w
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
-    // A prior credential trip materialized model-credential tuples, but the provider has
+    // A prior provider-credential trip materialized model-credential tuples, but the provider has
     // no chain — the sentinel stays the chain-less execution path.
-    manager.tripByScope('credential', { keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
-    manager.resetByScope('credential', { keyHashPrefix: 'K1', providerId: 'p' });
+    manager.tripByScope('provider_credential', { keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
+    manager.resetByScope('provider_credential', { keyHashPrefix: 'K1', providerId: 'p' });
 
     const r = manager.tripByScope('provider', { providerId: 'p' }, { cooldownMs: 60_000 });
     expect(r.affected).toBe(4); // (K1 + sentinel) x 2 models
@@ -522,7 +522,7 @@ describe('(d2) provider scope fans out over every model of the provider, never w
 
 // ─── (e) SUSPECT flag lifecycle ─────────────────────────────────────────────
 
-describe('(e) SUSPECT flag: auth credential-scope marks it, it survives recreation, clear() lifts it', () => {
+describe('(e) SUSPECT flag: auth provider-credential-scope marks it, it survives recreation, clear() lifts it', () => {
   it('marks, persists, blocks after the cooldown expires, clears', () => {
     const paths = sandboxPaths();
     const clock = makeClock();
@@ -531,7 +531,7 @@ describe('(e) SUSPECT flag: auth credential-scope marks it, it survives recreati
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
 
-    const auth = diagnosis({ category: 'AUTHENTICATION_ERROR', tripScope: 'credential', credentialSuspect: true });
+    const auth = diagnosis({ category: 'AUTHENTICATION_ERROR', tripScope: 'provider_credential', credentialSuspect: true });
     manager.recordFailureScoped('p/x', auth, 'p', 'K1');
 
     expect(store.list().map((a) => a.providerId + '/' + a.keyHashPrefix)).toEqual(['p/K1']);
@@ -605,7 +605,7 @@ describe('(e) SUSPECT flag: auth credential-scope marks it, it survives recreati
   it('a manual credential trip never implies a suspect mark', () => {
     const { manager, credentialState } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    manager.tripCredential('K1', { reason: 'maintenance' }, 'p');
+    manager.tripProviderCredential('K1', { reason: 'maintenance' }, 'p');
     expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(credentialState.list()).toEqual([]);
   });
@@ -789,7 +789,7 @@ describe('recordProbeFailure attribution', () => {
     expect(manager.getModelCredentialBreaker('p/x', 'K2')).toBeUndefined(); // no chain: active tuple not materialized
   });
 
-  it('a credential-scope probe verdict charges the credential that served it, never the active one', () => {
+  it('a provider-credential-scope probe verdict charges the credential that served it, never the active one', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
@@ -799,14 +799,14 @@ describe('recordProbeFailure attribution', () => {
     // K1 — the dead key — stayed selectable.
     manager.recordProbeFailure(
       'p/x',
-      diagnosis({ category: 'AUTHENTICATION_ERROR', tripScope: 'credential', credentialSuspect: true }),
+      diagnosis({ category: 'AUTHENTICATION_ERROR', tripScope: 'provider_credential', credentialSuspect: true }),
       'p',
       'K2',
       'K1'
     );
     expect(manager.isSuspect('p/x', 'K1')).toBe(true); // the culprit is flagged
     expect(manager.isSuspect('p/x', 'K2')).toBe(false); // the active tuple is not
-    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide on the culprit
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // provider-credential-wide on the culprit
     expect(manager.getModelCredentialBreaker('p/y', 'K2')).toBeUndefined(); // active stays model-credential-scoped
     expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // ...but its trial slot is released
   });
@@ -1209,13 +1209,13 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // sibling untouched
   });
 
-  it('credential trip → resetByScope(credential) restores every model the trip fanned out to', () => {
+  it('provider-credential trip → resetByScope(provider_credential) restores every model the trip fanned out to', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
-    manager.tripCredential('K1', { cooldownMs: 60_000 }, 'p');
+    manager.tripProviderCredential('K1', { cooldownMs: 60_000 }, 'p');
 
-    const r = manager.resetByScope('credential', { keyHashPrefix: 'K1' });
+    const r = manager.resetByScope('provider_credential', { keyHashPrefix: 'K1' });
     expect(r.resetCount).toBe(2); // p/x and p/y
     expect(manager.canExecuteScoped('p/x', 'K1').allowed).toBe(true);
     expect(manager.canExecuteScoped('p/y', 'K1').allowed).toBe(true);

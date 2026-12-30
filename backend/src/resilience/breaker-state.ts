@@ -107,10 +107,12 @@ function sanitizeRecord(raw: unknown): BreakerRecord | null {
     }
     if (Object.keys(clean).length) rec.reasonParams = clean as BreakerRecord['reasonParams'];
   }
-  // Scope label: closed four-value vocabulary (accepts `'pair'` as a read-only
-  // input alias for `'model_credential'`). Anything else drops losslessly.
+  // Scope label: closed four-value vocabulary (accepts historical `'pair'` and
+  // `'credential'` as read-only input aliases for `'model_credential'` and
+  // `'provider_credential'`). Anything else drops losslessly.
   if (r.scope === 'pair') rec.scope = 'model_credential';
-  else if (r.scope === 'model_credential' || r.scope === 'credential' || r.scope === 'model' || r.scope === 'provider') {
+  else if (r.scope === 'credential') rec.scope = 'provider_credential';
+  else if (r.scope === 'model_credential' || r.scope === 'provider_credential' || r.scope === 'model' || r.scope === 'provider') {
     rec.scope = r.scope;
   }
   if (typeof r.category === 'string' && (ERROR_CATEGORIES as readonly string[]).includes(r.category)) {

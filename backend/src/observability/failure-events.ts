@@ -88,7 +88,7 @@ export interface FailureEvent {
   provider: string;
   /** Display-safe credential prefix that served the failed call (the credential
    *  axis, ADR-0006 key-hash identity). Absent when no credential could be
-   *  attributed — the row is then model-scope, not credential-scope. */
+   *  attributed — the row is then model-scope, not provider-credential-scope. */
   keyHashPrefix?: string;
   errorClass: FailureErrorClass;
   /** Upstream HTTP status when the error carried one (absent for timeouts / network tears). */
@@ -310,6 +310,7 @@ export async function openFailureEventStore(dir: string): Promise<FailureEventSt
             if (persistedRole === 'l2-decision') e.role = 'judge';
             const persistedTripScope: string | undefined = e.tripScope;
             if (persistedTripScope === 'pair') e.tripScope = 'model_credential';
+            else if (persistedTripScope === 'credential') e.tripScope = 'provider_credential';
             return e;
           })
           .filter((e): e is FailureEvent => e !== null)

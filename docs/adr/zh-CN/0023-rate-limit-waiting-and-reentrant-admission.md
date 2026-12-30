@@ -221,7 +221,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
   下限，必须与 `retry.inplace.maxRateLimitWaitMs`（同一份等待预算）同源，
   不得再立一个独立常量。普通 `model_credential` 级 429 仅惩罚模型×凭据 subject
   （`credential:<provider>:<prefix>#<model>`）；当断路器升级或规则覆盖将跳闸范围
-  扩大到 `credential` 时，整形冷却同步作用于凭证 subject
+  扩大到 `provider_credential` 时，整形冷却同步作用于凭证 subject
   （`credential:<provider>:<prefix>`）。链预算耗尽（`poolDeadlineHit` /
   `deadlineHit`）及已过期的历史等待绝不回传陈旧的 `Retry-After`。
 - **`committed` 即终态。** 一旦字节已到客户端，原地重试、故障转移、返回

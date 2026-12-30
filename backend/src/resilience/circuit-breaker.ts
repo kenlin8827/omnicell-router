@@ -109,10 +109,12 @@ export function resolveBreakerRules(
   const ratio = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : fallback;
   const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+  // Read-only input aliases: normalize historical `'pair'` to `'model_credential'`
+  // and `'credential'` to `'provider_credential'`.
   const scope = (v: unknown): BreakerScopeOverride => {
     if (v === 'pair') return 'model_credential';
-    return v === 'auto' || v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider'
+    if (v === 'credential') return 'provider_credential';
+    return v === 'auto' || v === 'model_credential' || v === 'provider_credential' || v === 'model' || v === 'provider'
       ? v
       : 'auto';
   };

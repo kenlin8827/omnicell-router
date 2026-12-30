@@ -88,7 +88,7 @@ const PERMANENT_SERVER_STATUSES: ReadonlySet<number> = new Set([501, 505, 506, 5
  * No 5xx is ever reclassified as a throttle here, and there is deliberately no
  * table of "retry directives" to do it with. HTTP 503 means the endpoint is
  * unavailable (RFC 9110 §15.6.4), and borrowing the 429 class for it is
- * structural, not cosmetic: RATE_LIMITED is model_credential/credential-scoped and
+ * structural, not cosmetic: RATE_LIMITED is model_credential/provider_credential-scoped and
  * hard-trips on a stated wait, while SERVICE_UNAVAILABLE is model-scoped, stays
  * a counted 5xx under the operator's `counting.serverErrors.enabled` toggle;
  * transient 5xx keep their in-place retry (`gateway_error` /
@@ -241,7 +241,7 @@ export class ErrorClassifier {
       combinedText.includes('arrear') ||
       // Credential-budget ceilings that name MONEY or a spend cap rather than a
       // time window: the subject of the sentence is the account/key, so the blast
-      // radius is the credential (a key that ran out of money fails every model).
+      // radius is the provider credential (a key that ran out of money fails every model).
       // OpenAI returns `billing_hard_limit_reached` on a 429 for an org spend cap,
       // Anthropic returns "credit balance is too low" on a 400, and CN vendors
       // answer 429 with Chinese "insufficient balance" wording — all three used
@@ -276,9 +276,9 @@ export class ErrorClassifier {
         reason: `Quota or balance exhausted for model '${modelId}' (Provider: ${provider})`,
         reasonCode: 'breaker.quota',
         reasonParams: { model: modelId, provider },
-        // Credential-wide burn: every model this credential can reach is out of
+        // Provider-credential-wide burn: every model this credential can reach is out of
         // budget. No SUSPECT mark — quota resets, a dead key does not.
-        ...scoped('credential'),
+        ...scoped('provider_credential'),
         rawError: error,
       };
     }
@@ -313,7 +313,7 @@ export class ErrorClassifier {
         reasonParams: { model: modelId, provider },
         // A rejected key is administrative, not a cooldown: the credential goes
         // SUSPECT (never auto-returns) and every model it can reach is out.
-        ...scoped('credential', true),
+        ...scoped('provider_credential', true),
         rawError: error,
       };
     }
@@ -322,7 +322,7 @@ export class ErrorClassifier {
     // 3. RATE_LIMITED (HTTP 429 throttling)
     // -------------------------------------------------------------
     // A transport-declared 5xx never enters this class by WORDING. The class is
-    // model_credential/credential-scoped and hard-trips on a stated wait, so an outage body
+    // model_credential/provider_credential-scoped and hard-trips on a stated wait, so an outage body
     // that happens to say "too many requests" would cool ONE credential while the
     // endpoint is down, and would bypass the operator's
     // `counting.serverErrors.enabled` toggle that governs 5xx counting. An answer
@@ -607,7 +607,7 @@ export class ErrorClassifier {
     // 6. UNKNOWN / Generic Error — counted, model_credential-scoped. Deliberately still
     // here: 403 (permission) and 404/410 (dead model address) are REAL "this
     // model × credential cannot serve" signals — cooling the tuple lets selection route
-    // around them — but they never widen to credential/model: another model
+    // around them — but they never widen to provider_credential/model: another model
     // may serve fine on the same key. Everything else is unclassifiable.
     // -------------------------------------------------------------
     const addressFault = statusCode === 404 || statusCode === 410;
@@ -655,14 +655,14 @@ export class ErrorClassifier {
 export const CLASSIFIER_TAXONOMY: readonly ClassifierTaxonomyEntry[] = [
   {
     category: 'QUOTA_EXHAUSTED',
-    defaultScope: 'credential',
+    defaultScope: 'provider_credential',
     disposition: 'hard_trip',
     countingToggle: false,
     governedBy: 'trip.quota',
   },
   {
     category: 'AUTHENTICATION_ERROR',
-    defaultScope: 'credential',
+    defaultScope: 'provider_credential',
     disposition: 'hard_trip',
     countingToggle: false,
     governedBy: 'trip.auth',
@@ -674,7 +674,7 @@ export const CLASSIFIER_TAXONOMY: readonly ClassifierTaxonomyEntry[] = [
     disposition: 'counted',
     countingToggle: false,
     governedBy: 'trip.rateLimit',
-    credentialScope: 'credential',
+    providerCredentialScope: 'provider_credential',
     conditionalHardTrip: true,
   },
   {

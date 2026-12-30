@@ -214,7 +214,7 @@ export class ActiveHealthProber {
     } catch (err: any) {
       const diagnosis = ErrorClassifier.classify(err, model.id, model.provider);
       // Physical attribution: the stamp inside `diagnosis` names the credential
-      // that actually served the ping, so the credential blast radius, the
+      // that actually served the ping, so the provider-credential blast radius, the
       // SUSPECT mark and the quota ledger row all land on the culprit — never
       // on the active tuple, which was not probed. The active tuple then takes a
       // model_credential-scoped verdict of its own when that radius never reached it.

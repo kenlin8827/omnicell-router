@@ -325,8 +325,8 @@ export interface BreakerInfo {
   provider: string;
   tier?: string;
   state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'model_credential' | 'provider'. */
-  scope?: 'model' | 'credential' | 'model_credential' | 'provider';
+  /** Blast radius of the last trip delivered to this breaker: 'model_credential' | 'provider_credential' | 'model' | 'provider'. */
+  scope?: 'model_credential' | 'provider_credential' | 'model' | 'provider';
   reason?: string;
   /** Machine-readable trip reason (backend BreakerReasonCode): trigger code on
    *  wrapped/manual trips, cause code on a hard trip. Absent = pre-code trip. */
@@ -362,7 +362,7 @@ export interface BreakerInfo {
  * are materialized by the backend sanitizer on config load. */
 
 /** Blast-radius override for one trip rule ('auto' = keep the diagnosed scope). */
-export type BreakerScopeOverride = 'auto' | 'model_credential' | 'credential' | 'model' | 'provider';
+export type BreakerScopeOverride = 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider';
 
 /** HALF_OPEN re-trip policy (spec rule #9). */
 export type OnCanaryFailureMode = 'backoff' | 'initial' | 'close';
@@ -399,7 +399,7 @@ export interface BreakerRateLimitEscalationRule {
   enabled?: boolean; // OFF = a plain 429 stays model_credential-scoped forever
   distinctModels?: number; // distinct models of ONE credential throttled inside the window; default 3
   windowMs?: number; // observation window for the distinct-model count; default 120000
-  cooldownMs?: number; // escalated credential-wide cooldown; default 60000, clamped to [1s, maxCooldownMs]
+  cooldownMs?: number; // escalated provider-credential cooldown; default 60000, clamped to [1s, maxCooldownMs]
 }
 
 export interface BreakerRateLimitTripRule {
@@ -527,7 +527,7 @@ export interface ClassifierTaxonomyEntry {
   countingToggle: boolean;
   governedBy: string;
   hostScope?: BreakerTripScope;
-  credentialScope?: BreakerTripScope;
+  providerCredentialScope?: BreakerTripScope;
   conditionalHardTrip?: boolean;
   marksSuspect?: boolean;
 }
@@ -564,11 +564,11 @@ export interface CircuitBreakerConfig {
 
 /**
  * Manual trip/reset granularity — mirrors backend TripScope.
- * 'model' is the default whole-model breaker; 'credential' is one credential across the
- * models it can reach; 'model_credential' is one (model, credential) tuple; 'provider' is every
- * tuple of every model of the provider (host-level takedown).
+ * 'model' is the default whole-model breaker; 'model_credential' is one (model, credential)
+ * tuple; 'provider_credential' is one provider credential across its provider's models;
+ * 'provider' is every tuple of every model of the provider (host-level takedown).
  */
-export type BreakerTripScope = 'model' | 'credential' | 'model_credential' | 'provider';
+export type BreakerTripScope = 'model' | 'model_credential' | 'provider_credential' | 'provider';
 
 export interface BreakerScopeResponse {
   status: string;
@@ -6614,7 +6614,7 @@ export const api = {
   },
 
   /**
-   * Scope-aware trip for 'credential' / 'model_credential' / 'provider'. Deliberately NOT
+   * Scope-aware trip for 'model_credential' / 'provider_credential' / 'provider'. Deliberately NOT
    * routed through tripBreaker(): the legacy 'model' scope keeps its exact
    * body and its legacy non-throwing reply handling. Unlike the model scope,
    * a scoped trip with nothing to take down answers 400 — thrown here
@@ -6628,8 +6628,8 @@ export const api = {
   },
 
   /**
-   * Credential/model_credential/provider reset. Resetting a credential never lifts its
-   * SUSPECT flag (administrative state — see clearSuspectCredential below).
+   * Provider-credential/model_credential/provider reset. Resetting a provider credential
+   * never lifts its SUSPECT flag (administrative state — see clearSuspectCredential below).
    */
   async resetBreakersScoped(
     scope: Exclude<BreakerTripScope, 'model'>,

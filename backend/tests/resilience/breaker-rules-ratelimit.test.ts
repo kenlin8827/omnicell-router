@@ -265,7 +265,7 @@ function seededManager(rules?: BreakerRulesConfig) {
   return harness;
 }
 
-describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalate)', () => {
+describe('plain-429 escalation to a provider-credential-wide trip (trip.rateLimit.escalate)', () => {
   it('three DISTINCT models of one credential inside the window widen the trip to the credential row', () => {
     const { manager } = seededManager();
     manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
@@ -308,7 +308,7 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
     expect(manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
     expect(manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
     // The third DISTINCT model is what widens the radius, and the row says so.
-    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'provider_credential', basis: 'escalation' });
   });
 
   it('reports basis rule when a trip rule override replaces the classifier radius', () => {
@@ -334,7 +334,7 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
     manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
     manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
     const verdict = manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001');
-    expect(verdict).toEqual({ scope: 'credential', basis: 'escalation' });
+    expect(verdict).toEqual({ scope: 'provider_credential', basis: 'escalation' });
     // Triggering model counted ONCE (not twice: model-credential delivery + escalated hard trip).
     expect(manager.getModelCredentialBreaker('p/z', 'c001')?.getSnapshot().totalFailures).toBe(1);
     // Already-OPEN MANUAL sibling tuple keeps its model-credential scope and MANUAL category.
@@ -354,7 +354,7 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
     const h2 = seededManager();
     h2.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
     h2.manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
-    expect(h2.manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    expect(h2.manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'provider_credential', basis: 'escalation' });
     h2.clock.advance(RATE_LIMIT_ESCALATION_COOLDOWN_MS);
     expect(h2.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
 
@@ -379,9 +379,9 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
     manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
     manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c002');
     // Invalid resetByScope no-op must not wipe c001.
-    manager.resetByScope('credential', {});
+    manager.resetByScope('provider_credential', {});
     // Resetting c002 must not wipe c001.
-    manager.resetByScope('credential', { providerId: 'p', keyHashPrefix: 'c002' });
-    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    manager.resetByScope('provider_credential', { providerId: 'p', keyHashPrefix: 'c002' });
+    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'provider_credential', basis: 'escalation' });
   });
 });

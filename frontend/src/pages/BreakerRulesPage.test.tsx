@@ -28,9 +28,9 @@ import { ConfirmProvider } from '../components/ConfirmProvider';
 import type { ClassifierTaxonomyEntry } from '../lib/api';
 
 const CLASSIFIER: ClassifierTaxonomyEntry[] = [
-  { category: 'QUOTA_EXHAUSTED', defaultScope: 'credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.quota' },
-  { category: 'AUTHENTICATION_ERROR', defaultScope: 'credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.auth', marksSuspect: true },
-  { category: 'RATE_LIMITED', defaultScope: 'model_credential', disposition: 'counted', countingToggle: false, governedBy: 'trip.rateLimit', credentialScope: 'credential', conditionalHardTrip: true },
+  { category: 'QUOTA_EXHAUSTED', defaultScope: 'provider_credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.quota' },
+  { category: 'AUTHENTICATION_ERROR', defaultScope: 'provider_credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.auth', marksSuspect: true },
+  { category: 'RATE_LIMITED', defaultScope: 'model_credential', disposition: 'counted', countingToggle: false, governedBy: 'trip.rateLimit', providerCredentialScope: 'provider_credential', conditionalHardTrip: true },
   { category: 'CLIENT_ERROR', defaultScope: 'model', disposition: 'ignored', countingToggle: true, governedBy: 'counting.clientErrors' },
   { category: 'SERVICE_UNAVAILABLE', defaultScope: 'model', disposition: 'counted', countingToggle: true, governedBy: 'counting.serverErrors', hostScope: 'provider' },
   { category: 'UNKNOWN', defaultScope: 'model_credential', disposition: 'counted', countingToggle: true, governedBy: 'counting.unknownErrors' },
@@ -117,7 +117,7 @@ describe('breaker-rules rate-limit escalation', () => {
   });
 
   it('hides escalation controls when throttle scope is overridden to a non-model_credential scope', async () => {
-    for (const scope of ['credential', 'model', 'provider'] as const) {
+    for (const scope of ['provider_credential', 'model', 'provider'] as const) {
       getConfig.mockResolvedValueOnce({
         circuitBreaker: { rules: { trip: { rateLimit: { enabled: true, scope } } } },
       });
@@ -145,5 +145,20 @@ describe('breaker-rules rate-limit escalation', () => {
       circuitBreaker: { rules?: { trip?: { rateLimit?: { scope?: string } } } };
     };
     expect(body.circuitBreaker.rules?.trip?.rateLimit?.scope).toBe('model_credential');
+  });
+
+  it('normalizes the read-only legacy credential scope alias to provider_credential', async () => {
+    getConfig.mockResolvedValueOnce({
+      circuitBreaker: { rules: { trip: { quota: { enabled: true, scope: 'credential' } } } },
+    });
+    renderPage();
+    await screen.findByText('A · When upstream fails this way');
+
+    fireEvent.click(screen.getByRole('button', { name: /save rules/i }));
+    await vi.waitFor(() => expect(api.saveConfig).toHaveBeenCalled());
+    const body = vi.mocked(api.saveConfig).mock.calls[0]?.[0] as {
+      circuitBreaker: { rules?: { trip?: { quota?: { scope?: string } } } };
+    };
+    expect(body.circuitBreaker.rules?.trip?.quota?.scope).toBe('provider_credential');
   });
 });

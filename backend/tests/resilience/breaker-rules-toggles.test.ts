@@ -79,7 +79,7 @@ const AUTH_401: ErrorDiagnosis = {
   category: 'AUTHENTICATION_ERROR', isRetriable: true, isInPlaceRetriable: false,
   shouldTripBreaker: true, hardTrip: true, minCooldownMs: 60_000,
   reason: '401 invalid_api_key', reasonCode: 'breaker.auth', reasonParams: { model: 'p/x', provider: 'p' },
-  tripScope: 'credential', credentialSuspect: true,
+  tripScope: 'provider_credential', credentialSuspect: true,
 };
 // Retry-After 60s > the default in-place wait budget (30s) -> hard trip.
 const RA_LONG_429: ErrorDiagnosis = {
