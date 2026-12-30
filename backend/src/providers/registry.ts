@@ -2,7 +2,7 @@ import { LLMProvider, type UpstreamEventContext, type CallCredential } from './b
 import { pickDialWire } from './dial-wire.js';
 import { createHash } from 'node:crypto';
 import { isCompactionTrigger } from '../session/resp-store.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, estimateInputTokens, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { OpenAIChatProvider } from './executors/openai-chat.js';
 import { AnthropicMessagesProvider } from './executors/anthropic-messages.js';
 import { OpenAIResponsesProvider } from './executors/openai-responses.js';
@@ -10,7 +10,7 @@ import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
 import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, matchEffortToSupport, modelSupportsEfforts, type EffortMap } from '../types/router.js';
-import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, OutputItem } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { clampMaxOutputTokens } from '../ir/generation-limit.js';
@@ -27,7 +27,7 @@ import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAva
 import { selectCredential } from '../pipeline/credential-selection.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
-import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
+import { DEFAULT_ROUTING_EFFORT_FALLBACK, PROMPT_BYTES_PER_TOKEN } from '../config/defaults.js';
 import {
   evaluateModelCapability,
   filterCapableModels,
@@ -1825,10 +1825,35 @@ export class ProviderRegistry {
         });
       }
     }
+    // Opt-in dev controls for realistic mock conversations:
+    // __simulate_content__ / __simulate_reasoning__ / __simulate_tool_calls__
+    // shape the reply, and __simulate_usage__ derives usage from the request
+    // bytes. Defaults without these controls stay unchanged.
+    const reasoningText = typeof controls.__simulate_reasoning__ === 'string' && controls.__simulate_reasoning__.length > 0
+      ? controls.__simulate_reasoning__
+      : undefined;
+    const simulatedToolCalls: { id: string; name: string; arguments: string }[] = [];
+    if (Array.isArray(controls.__simulate_tool_calls__)) {
+      for (const raw of controls.__simulate_tool_calls__) {
+        if (!raw || typeof raw !== 'object') continue;
+        const call = raw as { id?: unknown; name?: unknown; arguments?: unknown };
+        if (typeof call.id !== 'string' || typeof call.name !== 'string') continue;
+        simulatedToolCalls.push({
+          id: call.id,
+          name: call.name,
+          arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments ?? {}),
+        });
+      }
+    }
+    const hasContentOverride = typeof controls.__simulate_content__ === 'string';
     const format = request.text?.format?.type;
     const isJsonRequested = format === 'json_object' || format === 'json_schema' || /json/i.test(JSON.stringify(request.input));
     let content = `This is a standard mock response from ${model.id}`;
-    if (isJsonRequested) {
+    if (hasContentOverride) {
+      content = controls.__simulate_content__;
+    } else if (simulatedToolCalls.length > 0) {
+      content = '';
+    } else if (isJsonRequested) {
       content = model.tier === 'lite' && controls.__simulate_malformed__
         ? '{ "name": "sample", "invalid_json_trailing": '
         : JSON.stringify({
@@ -1836,14 +1861,31 @@ export class ProviderRegistry {
           data: { title: 'Mock Structured Output', category: 'test' },
         });
     }
+    const output: OutputItem[] = [];
+    if (reasoningText) output.push({ type: 'reasoning', text: reasoningText });
+    if (content) output.push({ type: 'message', role: 'assistant', content: [{ type: 'text', text: content }] });
+    for (const call of simulatedToolCalls) {
+      output.push({ type: 'tool_call', id: call.id, callId: call.id, name: call.name, arguments: call.arguments });
+    }
+    let usage = { inputTokens: 150, outputTokens: 80, totalTokens: 230, cachedInputTokens: 50 };
+    if (controls.__simulate_usage__ === true) {
+      const inputTokens = Math.max(1, estimateInputTokens(request));
+      const outputBytes = Buffer.byteLength(
+        [reasoningText ?? '', content, ...simulatedToolCalls.map((call) => `${call.name}:${call.arguments}`)].join('\n'),
+        'utf8',
+      );
+      const outputTokens = Math.max(1, Math.ceil(outputBytes / PROMPT_BYTES_PER_TOKEN));
+      const cachedInputTokens = Math.min(inputTokens, Math.floor(inputTokens * 0.35));
+      usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cachedInputTokens };
+    }
     return {
       id: `mock-chatcmpl-${Date.now()}`,
       createdAt: Math.floor(Date.now() / 1000),
       model: model.id,
       status: 'completed',
-      reason: 'stop',
-      output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: content }] }],
-      usage: { inputTokens: 150, outputTokens: 80, totalTokens: 230, cachedInputTokens: 50 },
+      reason: simulatedToolCalls.length > 0 ? 'tool_calls' : 'stop',
+      output,
+      usage,
     };
   }
 }
