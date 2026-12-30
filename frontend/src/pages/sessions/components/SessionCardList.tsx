@@ -11,7 +11,7 @@ import { SessionCard } from './SessionCard';
 export const SessionCardList: React.FC<SessionListProps> = (props) => {
   const {
     rows,
-    collapsedBranches,
+    expandedBranches,
     onToggleBranch,
     captureOn,
     empty,
@@ -46,7 +46,7 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
           <CardBranch
             key={node.row.session.id}
             node={node}
-            collapsedBranches={collapsedBranches}
+            expandedBranches={expandedBranches}
             onToggleBranch={onToggleBranch}
             captureOn={captureOn}
             actions={actions}
@@ -62,7 +62,7 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
 
 const CardBranch: React.FC<{
   node: SessionCardNode;
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: SessionRowActions;
@@ -71,7 +71,7 @@ const CardBranch: React.FC<{
   onSelectSession: (sessionId: string) => void;
 }> = ({
   node,
-  collapsedBranches,
+  expandedBranches,
   onToggleBranch,
   captureOn,
   actions,
@@ -81,7 +81,7 @@ const CardBranch: React.FC<{
 }) => (
   <SessionCard
     row={node.row}
-    collapsedBranches={collapsedBranches}
+    expandedBranches={expandedBranches}
     onToggleBranch={onToggleBranch}
     captureOn={captureOn}
     actions={actions}
@@ -93,7 +93,7 @@ const CardBranch: React.FC<{
       <CardBranch
         key={child.row.session.id}
         node={child}
-        collapsedBranches={collapsedBranches}
+        expandedBranches={expandedBranches}
         onToggleBranch={onToggleBranch}
         captureOn={captureOn}
         actions={actions}

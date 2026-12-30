@@ -131,7 +131,7 @@ export const ContextDialog: React.FC<{ session: SessionRecord; onClose: () => vo
         ) : undefined
       }
       footerRight={
-        <button type="button" className="btn btn-sm" onClick={onClose}>
+        <button type="button" className="btn" onClick={onClose}>
           {t('common.close')}
         </button>
       }

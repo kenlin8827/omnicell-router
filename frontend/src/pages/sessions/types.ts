@@ -35,7 +35,7 @@ export interface SessionRowActions {
 /** Props shared by the table view and the card view. */
 export interface SessionListProps extends SessionRowActions {
   rows: SessionRowModel[];
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   /** Localized empty-state message when `rows` is empty. */
@@ -62,6 +62,23 @@ export const isSelectionIgnoredClick = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(SELECTION_IGNORE_SELECTOR) !== null;
 
 export type { SessionRowModel };
+
+/**
+ * Translate the console filter state into the `/api/admin/sessions` query
+ * selectors. Shared by the paged list, the rail summaries and the rail menu's
+ * on-demand record lookup so the three requests cannot drift apart.
+ */
+export const sessionQueryOptionsOf = (src: SessionQueryParams, now = Date.now()) => ({
+  q: src.filter || undefined,
+  apiKey: src.apiKeyFilter || undefined,
+  client: src.clientFilter || undefined,
+  tier: src.tierFilter || undefined,
+  activeAfter: src.daysFilter ? now - Number(src.daysFilter) * 86_400_000 : undefined,
+  hideInternal: src.hideInternal,
+  hideOneShot: src.hideOneShot,
+  hideSubagents: src.hideSubagents,
+  hasChildren: src.hasChildren,
+});
 
 /** Select just the query-relevant fields of a filter state object. */
 export const queryParamsOf = (src: SessionQueryParams): SessionQueryParams => ({

@@ -13,7 +13,7 @@ import { SessionRow } from './SessionRow';
 export const SessionsTable: React.FC<SessionListProps> = (props) => {
   const {
     rows,
-    collapsedBranches,
+    expandedBranches,
     onToggleBranch,
     captureOn,
     empty,
@@ -28,9 +28,7 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
     <ScrollTable
       fill
       columns={[
-        { key: 'session', label: t('sessions.thSessionId'), width: COL_W.session },
-        { key: 'apps', label: t('sessions.thApps'), width: COL_W.apps, align: 'center' },
-        { key: 'model', label: t('sessions.thCurrent'), width: COL_W.model, align: 'center' },
+        { key: 'session', label: t('sessions.thSession'), width: COL_W.session },
         { key: 'switches', label: t('sessions.thSwitches'), width: COL_W.switches, align: 'center' },
         {
           key: 'turns',
@@ -63,7 +61,7 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
         <SessionRow
           key={row.session.id}
           row={row}
-          collapsedBranches={collapsedBranches}
+          expandedBranches={expandedBranches}
           onToggleBranch={onToggleBranch}
           captureOn={captureOn}
           actions={actions}

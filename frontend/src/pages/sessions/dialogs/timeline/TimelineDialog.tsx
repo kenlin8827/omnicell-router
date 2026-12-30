@@ -171,13 +171,12 @@ export const TimelineDialog: React.FC<{
       headerActions={
         <button
           type="button"
-          className="btn btn-xs"
-          style={{ display: 'flex', alignItems: 'center' }}
+          className="btn btn-secondary btn-icon-md"
           onClick={() => setDetailFull((f) => !f)}
           title={detailFull ? t('captures.collapse') : t('captures.expand')}
           aria-label={detailFull ? t('captures.collapse') : t('captures.expand')}
         >
-          {detailFull ? <Minimize2 size={ICON_SIZE['xs']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
+          {detailFull ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
         </button>
       }
     >

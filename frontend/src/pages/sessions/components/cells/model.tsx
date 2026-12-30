@@ -9,8 +9,8 @@ import { effortSourceKey, lastEffortTip, modelFullRef } from '../../domain';
 import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
- * Tier badge by entry mode (NOT a cell — it renders as the model column's
- * third stacked line since the standalone tier column merged there):
+ * Tier badge by entry mode (NOT a cell — it renders inline on the session
+ * cell's current-model line):
  * - combo   -> a neutral "Combo" badge (the composition is the decision, the
  *              executed member's tier is not a session ceiling).
  * - explicit-> nothing at all — a lone dash line under model/provider is
@@ -53,19 +53,8 @@ export const TierBadge: React.FC<{ s: SessionRecord; flat?: boolean }> = ({ s, f
 };
 
 /**
- * Model-ref cell: model id on top (inherits the cell's bold weight), serving
- * provider underneath in dim gray — two stacked, non-wrapping lines, each
- * ellipsized, with the full id / provider in its tooltip. Pure execution
- * semantics: the routing pin never surfaces here. `null` (a row with no trace
- * at all) renders an em dash.
- *
- * The id namespace is MIXED: hand-configured models register bare ids
- * (`deepseek-chat`), catalog/tier-derived ones register `provider/model`
- * (`alibaba/qwen3.8-flash`). The serving provider is authoritative for the
- * second line, and the id's own prefix is stripped from the first line only
- * when it IS that provider — an id that merely contains a slash (a
- * vendor-qualified upstream name under a different provider) renders verbatim
- * so no part of it is lost.
+ * One-line model-ref text style (used by the request-detail trace rows).
+ * Pure execution semantics: the routing pin never surfaces here.
  */
 export const MODEL_LINE_STYLE: React.CSSProperties = {
   display: 'block',
@@ -73,51 +62,6 @@ export const MODEL_LINE_STYLE: React.CSSProperties = {
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
-};
-
-export const ModelRefCell: React.FC<{
-  model: string | null;
-  provider?: string | null;
-  /** Tier badge rendered as the cell's own third line (model / provider /
-   *  tier) — the model column owns the tier display since the former
-   *  standalone tier column merged into it. `undefined` (explicit entry
-   *  mode) renders nothing: no tier, no dash line. */
-  tier?: React.ReactNode;
-}> = ({ model, provider, tier }) => {
-  if (model === null) {
-    return <span style={MODEL_LINE_STYLE}>{NO_VALUE}</span>;
-  }
-  const slash = model.indexOf('/');
-  const inlineNs = slash < 0 ? null : model.slice(0, slash);
-  const ns = provider && provider.length > 0 ? provider : inlineNs;
-  const bare = ns !== null && ns === inlineNs ? model.slice(slash + 1) : model;
-  return (
-    <>
-      <span title={model} style={MODEL_LINE_STYLE}>
-        {bare}
-      </span>
-      {ns !== null && (
-        <span
-          title={ns}
-          style={{
-            ...MODEL_LINE_STYLE,
-            marginTop: '3px',
-            fontSize: 'var(--text-2xs)',
-            fontWeight: 'var(--font-medium)',
-            color: 'var(--text-dim)',
-          }}
-        >
-          {ns}
-        </span>
-      )}
-      {/* Third line, full-width badge: an inline-right badge squeezed the
-          provider name and read as one tangled row; stacked lines keep each
-          element legible and match the session-id cell's stacked rhythm.
-          Skipped entirely when there is no tier (explicit mode) — a lone
-          dash line is empty decoration. */}
-      {tier}
-    </>
-  );
 };
 
 /**
@@ -225,16 +169,17 @@ export const EffortCell: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
 };
 
 /**
- * Single-line model reference for the card's meta row: the served model id at
- * regular weight (colour carries it, not boldness — see the span below), the
- * serving provider dim behind it, then the tier badge. {@link ModelRefCell}'s
- * stacked shape exists only because the narrow LIST column cannot fit one
- * line — a full-width card can.
+ * Single-line model reference shared by the card's meta row and the session
+ * cell's current-model line: the served model id at regular weight (colour
+ * carries it, not boldness — see the span below), the serving provider dim
+ * behind it, then the tier badge.
  *
- * Namespace rule is ModelRefCell's: the serving provider wins, and the id's own
- * prefix is stripped only when it IS that provider, so an id that merely
- * contains a slash keeps its full spelling. The tooltip carries the canonical
- * `namespace/id` reference.
+ * The id namespace is MIXED: hand-configured models register bare ids
+ * (`deepseek-chat`), catalog/tier-derived ones register `provider/model`
+ * (`alibaba/qwen3.8-flash`). The serving provider is authoritative, and the
+ * id's own prefix is stripped only when it IS that provider — an id that
+ * merely contains a slash keeps its full spelling. The tooltip carries the
+ * canonical `namespace/id` reference.
  */
 export const ModelRefInline: React.FC<{
   model: string | null;

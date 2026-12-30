@@ -170,27 +170,6 @@ export const SessionsFilterBar: React.FC<{
           />
 
         </div>
-        {/* Body layout toggle: table rows vs one full-width card per session.
-            The choice is remembered like the row filters, so the operator
-            returns to the layout they chose, not to ours.
-            ICON-ONLY: the two layouts are told apart by silhouette, not by
-            words — `List` (stacked table rows) vs `LayoutGrid` (four tiles) —
-            so the pair costs one glyph of width instead of four characters,
-            and the wording lives in the tooltip + aria-label. Uses the shared
-            `SegGroup` so it matches the view switches on every other page. */}
-        <div style={{ marginLeft: 'auto', flex: '0 0 auto' }} role="group" aria-label={t('sessions.viewModeLabel')}>
-          <SegGroup
-            size="sm"
-            height={36}
-            optionMinWidth={36}
-            value={filters.viewMode}
-            onChange={(v) => filters.setViewMode(v as 'list' | 'cards')}
-            options={[
-              { value: 'list', icon: <List size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeList') },
-              { value: 'cards', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeCards') },
-            ]}
-          />
-        </div>
       </div>
 
       <div className="session-filter-options">
@@ -261,6 +240,31 @@ export const SessionsFilterBar: React.FC<{
             title={t('sessions.hasChildrenTip')}
             checked={filters.hasChildren}
             onChange={filters.setHasChildren}
+          />
+        </div>
+        {/* Body layout toggle: table rows vs one full-width card per session.
+            Rides the chronology/tool row below the filter strip so every
+            layout control sits together and the strip stays one uninterrupted
+            filter line. Right-anchored to the row end, so the chronology
+            toggle and row filters stay left and the layout switch owns the
+            trailing edge. The choice is remembered like the row filters, so
+            the operator returns to the layout they chose, not to ours.
+            ICON-ONLY: the two layouts are told apart by silhouette, not by
+            words — `List` (stacked table rows) vs `LayoutGrid` (four tiles) —
+            so the pair costs one glyph of width instead of four characters,
+            and the wording lives in the tooltip + aria-label. Uses the shared
+            `SegGroup` so it matches the view switches on every other page. */}
+        <div style={{ marginLeft: 'auto', flex: '0 0 auto' }} role="group" aria-label={t('sessions.viewModeLabel')}>
+          <SegGroup
+            size="sm"
+            height={36}
+            optionMinWidth={36}
+            value={filters.viewMode}
+            onChange={(v) => filters.setViewMode(v as 'list' | 'cards')}
+            options={[
+              { value: 'list', icon: <List size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeList') },
+              { value: 'cards', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeCards') },
+            ]}
           />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { GitFork, Package, Scissors } from 'lucide-react';
+import type { SessionHandoffTarget } from '../../lib/api';
 
 export const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
@@ -39,6 +40,19 @@ export const HANDOFF_MODE_ROWS = [
   { value: 'trim', labelKey: 'sessions.handoffRunTrim', hintKey: 'sessions.handoffModeTrimHint', icon: Scissors },
 ] as const;
 
+/** Handoff target labels: mirror `RuntimeMetadata.label` in
+ *  `backend/src/runtime/metadata.ts` so the handoff picker, the toast and the
+ *  client roster call every client by the same name. */
+export const HANDOFF_TARGET_LABELS: Record<SessionHandoffTarget, string> = {
+  pi: 'Pi',
+  omp: 'OMP',
+  opencode: 'OpenCode',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  'gemini-cli': 'Gemini CLI',
+  'qwen-code': 'Qwen Code',
+};
+
 /**
  * Share of the decode window spent in felt pauses that reads as choppy. A
  * tenth means one dead second in every ten of streaming — the point where
@@ -51,14 +65,16 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 
 // Column widths in PX, plus the horizontal floor derived from them. PX (not
 // percentages) is the point: a percentage layout shrinks every column with
-// the window until 13 columns are 20px wide and every value renders as an
-// ellipsis. With a px floor the cells keep their honest widths and the body
-// scrolls sideways below it (ScrollTable mirrors scrollLeft onto the head).
-//   session  id + client-ref chips + first-prompt line (the widest cell)
-//   apps     app-key / client badges, two lines deep when several appear
-//   model    model id over provider + tier badge on the provider line — the
-//            former standalone tier column merged here (a Combo badge or an
-//            explicit-mode dash is unreadable without the model context)
+// the window until the table's columns are 20px wide and every value renders
+// as an ellipsis. With a px floor the cells keep their honest widths and the
+// body scrolls sideways below it (ScrollTable mirrors scrollLeft onto the
+// head).
+//   session  the whole identity block, multi-line: id + client-ref chips +
+//            prompt + labeled apps line (app-key / client badges) + labeled
+//            current-model line (model id, serving provider, tier badge,
+//            bound credential). The former standalone `apps` (88) and `model`
+//            (186) columns merged here as stacked lines — two sparse
+//            single-line columns cost ~270px of horizontal floor.
 //   tokens   the 1×4 volume stack (In / Cached / Out / Hit): one metric
 //            per line — a 2×2 half-column proved too narrow for label +
 //            value, so the full width belongs to each row now
@@ -69,8 +85,8 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 //            values render 2 decimals (`$267.47`) and the exact number rides
 //            the cell tooltip.
 //   actions  ONE pinned column (sticky right): detail eye + usage chart +
-//            delete + capture jump — the row's whole click surface. With 12
-//            data columns the body scrolls sideways on narrow windows, and
+//            delete + capture jump — the row's whole click surface. The body
+//            scrolls sideways on narrow windows, and
 //            the actions would otherwise be the FIRST thing scrolled out of
 //            view; pinning keeps them reachable without scrolling. The
 //            former `detail` / `capture` columns are folded in here.
@@ -82,11 +98,9 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 // cost and leaves the table's total width (i.e. how much it scrolls
 // sideways) unchanged.
 export const COL_W = {
-  session: 156,
-  apps: 88,
-  // Model + tier in one cell (badge rides the provider line): the former
-  // standalone tier column's 82px moved here.
-  model: 186,
+  // Merged identity block: id/prompt/chips plus the labeled apps and
+  // current-model lines (formerly 156 + 88 + 186 as three columns).
+  session: 320,
   // Decision-mode icon sits inline before the switch count; 68 covers the
   // 12px icon + gap + GitBranch icon + ×N on one line.
   switches: 68,
@@ -106,5 +120,5 @@ export const COL_W = {
   actions: 188,
 } as const;
 export const colMinWidth =
-  COL_W.session + COL_W.apps + COL_W.model + COL_W.switches + COL_W.turns +
+  COL_W.session + COL_W.switches + COL_W.turns +
   COL_W.requests + COL_W.tokens + COL_W.speed + COL_W.cost + COL_W.active + COL_W.actions;

@@ -13,7 +13,9 @@ export interface SessionMutationsOptions {
 
 export interface SessionMutations {
   clearAll: () => Promise<void>;
-  deleteOne: (s: SessionRecord) => Promise<void>;
+  /** Only the id is used — the rail's context menu deletes without fetching the
+   *  full row. */
+  deleteOne: (s: Pick<SessionRecord, 'id'>) => Promise<void>;
 }
 
 /**
@@ -52,7 +54,7 @@ export function useSessionMutations({ onChanged, onCleared }: SessionMutationsOp
 
   /** Delete ONE session (live state + traces, incl. reconstructed history). */
   const deleteOne = useCallback(
-    async (s: SessionRecord) => {
+    async (s: Pick<SessionRecord, 'id'>) => {
       try {
         const plan = await api.sessionDeletionPlan(s.id);
         if (plan.conflict) return toast.error(t('sessions.deleteConflict'));

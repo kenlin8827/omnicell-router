@@ -14,7 +14,7 @@ import { ICON_SIZE } from '../../../../lib/icon-size';
 /**
  * Message / transcript dialog (ADR-0039) — its own surface. Two parts: the
  * message-level list/tree of what was SAID, and the handoff actions that turn
- * this conversation into a NEW session in pi/omp/opencode. Kept separate from
+ * this conversation into a NEW session in pi/omp/opencode/claude/codex. Kept separate from
  * the request-detail dialog because stacking the two produced a scroller
  * inside a scroller.
  *
@@ -51,7 +51,7 @@ export const MessagesDialog: React.FC<{ session: SessionRecord; onClose: () => v
       subtitle={<span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>{session.id}</span>}
       // JSONL export lives in the HEADER, not the footer: it is a read-plane
       // action on the transcript (download a copy), while the footer is the
-      // handoff pipeline's own row. The SAME session file a pi/omp migration
+      // handoff pipeline's own row. The SAME session file a pi/omp/claude/codex migration
       // would write — downloaded instead of filed under the client's home.
       // OpenCode has no JSONL session format, so it exports the pi flavor.
       headerActions={hasHandoff ? <HandoffExportButton ctrl={h} /> : undefined}

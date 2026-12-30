@@ -198,12 +198,12 @@ export const fmtStallRatio = (share: number | undefined): string => {
  * ONE-string model reference in the canonical `namespace/id` order — the same
  * spelling the request-detail table prints and the same namespace the wire id
  * uses (ADR-0003 `modelRef`). Used where a cell has the width for a single
- * line (the session-detail summary card): the two stacked lines of
- * `ModelRefCell` exist only because the narrow LIST column cannot fit one.
+ * line (the session-detail summary card, the session list's current-model
+ * line).
  *
- * Reuses ModelRefCell's rule for the namespace: the serving provider wins, and
- * the id's own prefix is stripped only when it IS that provider — an id that
- * merely contains a slash keeps its full spelling rather than losing a segment.
+ * The serving provider wins for the namespace, and the id's own prefix is
+ * stripped only when it IS that provider — an id that merely contains a slash
+ * keeps its full spelling rather than losing a segment.
  */
 export const modelFullRef = (model: string | null, provider?: string | null): string => {
   if (model === null) return '—';

@@ -287,6 +287,21 @@ describe('SessionsPage selection linkage', () => {
     expect(page.container.querySelector('tr[data-session-id="sess_b"]')?.getAttribute('data-selected')).toBeNull();
   });
 
+  it('tints the rail node on right-click without selecting it and keeps the menu open', async () => {
+    setViewport(false);
+    const page = renderPage();
+    fireEvent.click(page.container.querySelector('.sessions-rail-toggle')!);
+    await waitFor(() => expect(page.container.querySelector('[data-session-node="sess_b"]')).not.toBeNull());
+    await waitFor(() => expect(page.container.querySelectorAll('tr[data-session-id]')).toHaveLength(2));
+
+    fireEvent.contextMenu(page.container.querySelector('[data-session-node="sess_b"]')!, { clientX: 40, clientY: 40 });
+    const node = page.container.querySelector('[data-session-node="sess_b"]')!;
+    expect(node.getAttribute('data-rail-menu-target')).toBe('true');
+    expect(node.getAttribute('aria-current')).toBeNull();
+    expect(page.container.querySelector('tr[data-session-id="sess_b"]')?.getAttribute('data-selected')).toBeNull();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
   it('selects a card and its rail node from the card view', async () => {
     localStorage.setItem('ocr.sessions.viewMode', 'cards');
     setViewport(false);

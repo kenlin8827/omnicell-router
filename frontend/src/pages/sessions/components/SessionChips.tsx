@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, GitBranch, Hand, Shuffle } from 'lucide-react';
+import { Bot, GitBranch, Hand, KeyRound, Shuffle } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { credentialDisplayName } from '../../../lib/credential-name';
 import { formatSessionId } from '../../../lib/format';
@@ -146,9 +146,9 @@ export const ClientRefChips: React.FC<{ refs: SessionRecord['clientRefs'] }> = (
 };
 
 /**
- * Application / client-family chips of a session. Rendered as the `Apps`
- * table column and inside the card's meta row. Returns the blank placeholder
- * when the session carries neither.
+ * Application / client-family chips of a session. Rendered on the session
+ * cell's meta line and inside the card's meta row. Returns the blank
+ * placeholder when the session carries neither.
  */
 export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
   const { t } = useI18n();
@@ -162,22 +162,31 @@ export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
           key={k.id}
           title={t('captures.apiKeyTooltip', { name: k.name, id: k.id })}
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            minWidth: 0,
             fontSize: 'var(--text-2xs)',
             lineHeight: 'var(--leading-14)',
-            // Chip chrome (padding + border) eats into the 88px column — 4px
-            // sides keep the name legible.
+            // Same neutral chrome as the client-family chip beside it: the key
+            // name is a label, not a status. A tinted chip would compete with
+            // the session id's own accents and blur which line names the
+            // session and which names the app that called it. The key glyph
+            // carries the distinction instead — a key names a credential, a
+            // brand mark names the client app — so the two chips never read
+            // as the same kind of badge.
             padding: '1px 4px',
             borderRadius: '4px',
-            background: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
-            border: '1px solid color-mix(in srgb, var(--accent-emerald) 25%, transparent)',
-            color: 'var(--accent-emerald)',
+            background: 'var(--chip-bg)',
+            border: '1px solid var(--divider)',
+            color: 'var(--text-muted)',
             maxWidth: '150px',
             overflow: 'hidden',
-            textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
         >
-          {k.name}
+          <KeyRound size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{k.name}</span>
         </span>
       ))}
       {s.clientFamilies?.map((f) => (

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
+import { ModelFamilyLogo } from '../../../components/ModelFamilyLogo';
 import { decodeRate, fmtLatency, formatCost, formatCostCompact, formatSessionId, formatSpeed } from '../../../lib/format';
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
@@ -14,7 +15,7 @@ import {
   AdvisoryMark,
   IdSourceBadge,
   LastActiveCell,
-  ModelRefCell,
+  ModelRefInline,
   TierBadge,
   TokenStatRow,
   speedTip,
@@ -40,14 +41,14 @@ import { ICON_SIZE } from '../../../lib/icon-size';
  */
 export const SessionRow: React.FC<{
   row: SessionRowModel;
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: SessionRowActions;
   highlight?: boolean;
   selected?: boolean;
   onSelect: () => void;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, highlight, selected, onSelect }) => {
+}> = ({ row, expandedBranches, onToggleBranch, captureOn, actions, highlight, selected, onSelect }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
@@ -92,9 +93,19 @@ export const SessionRow: React.FC<{
           />
         ))}
         {/* The WHOLE cell body takes the branch indent — id line, parent chip,
-            client refs and prompt alike — so the rails live in the gutter and
-            never cut through a wrapped line. */}
-        <div style={{ paddingLeft: depth ? depth * BRANCH_INDENT : 0, minWidth: 0 }}>
+            client refs, apps, model and prompt alike — so the rails live in the
+            gutter and never cut through a wrapped line. One flex column with
+            a uniform gap keeps every stacked line equidistant instead of
+            per-line margin tweaks. */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            paddingLeft: depth ? depth * BRANCH_INDENT : 0,
+            minWidth: 0,
+          }}
+        >
           <span
             style={{
               display: 'flex',
@@ -106,8 +117,8 @@ export const SessionRow: React.FC<{
             {childCount > 0 ? (
               <button
                 type="button"
-                aria-expanded={!collapsedBranches.has(s.id)}
-                title={t(collapsedBranches.has(s.id) ? 'sessions.branchExpand' : 'sessions.branchCollapse')}
+                aria-expanded={expandedBranches.has(s.id)}
+                title={t(expandedBranches.has(s.id) ? 'sessions.branchCollapse' : 'sessions.branchExpand')}
                 onClick={() => onToggleBranch(s.id)}
                 style={{
                   display: 'inline-flex',
@@ -120,7 +131,7 @@ export const SessionRow: React.FC<{
                   cursor: 'pointer',
                 }}
               >
-                {collapsedBranches.has(s.id) ? <ChevronRight size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
+                {expandedBranches.has(s.id) ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
               </button>
             ) : depth > 0 ? (
               <GitBranch size={ICON_SIZE['xs']} style={{ flex: 'none', color: 'var(--text-dim)' }} />
@@ -144,17 +155,17 @@ export const SessionRow: React.FC<{
             >
               {formatSessionId(s.id)}
             </span>
+            {/* Internal marker: with the filter on, internal rows never reach
+                the client at all (server-side exclusion), so this badge only
+                ever appears after the checkbox above was cleared — it is what
+                makes those rows identifiable. */}
+            <InternalBadge s={s} style={{ flex: 'none' }} />
           </span>
-          {/* Internal marker: with the filter on, internal rows never reach the
-              client at all (server-side exclusion), so this badge only ever
-              appears after the checkbox above was cleared — it is what makes
-              those rows identifiable. */}
-          <InternalBadge s={s} style={{ marginLeft: '6px', verticalAlign: 'middle' }} />
           {/* Subagent branch: names the parent session so a child row can be
               correlated with the conversation it grew from. Click copies the
               full parent id. */}
           {(s.agentRole === 'subagent' || s.parentSessionId) && (
-            <div style={{ marginTop: '3px', minWidth: 0 }}>
+            <div style={{ minWidth: 0 }}>
               <ParentSessionChip s={s} />
             </div>
           )}
@@ -162,28 +173,73 @@ export const SessionRow: React.FC<{
               (ADR-0002 §1). Line 2, right under the gateway id, so the two id
               namespaces read as a pair. */}
           {s.clientRefs && s.clientRefs.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 }}>
               <ClientRefChips refs={s.clientRefs} />
             </div>
           )}
           {s.requiredCapabilities && s.requiredCapabilities.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 }}>
               <CapabilityLatchChips s={s} />
             </div>
           )}
-          {/* Title = first user prompt (backend-capped summary); single line,
-              ellipsized, full text in the tooltip. It follows the id pair: the
-              ids identify, the title says what the conversation was about. */}
+          {/* Meta line: the former standalone apps and current-model columns
+              share ONE wrapping line (mirrors the card's meta row), so neither
+              value sits alone on a stray row. No inner labels — the chips and
+              the model's own family mark (falling back to the serving
+              provider's mark, then its initial) name themselves — and an empty
+              value drops its fragment instead of rendering a placeholder. */}
+          {(hasOrigin || s.currentModel !== null || Boolean(s.boundKeyHashPrefix)) && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 6,
+                minWidth: 0,
+                fontFamily: 'var(--font-sans)',
+              }}
+            >
+              {hasOrigin && (
+                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '4px', minWidth: 0, whiteSpace: 'normal' }}>
+                  <OriginChips s={s} />
+                </span>
+              )}
+              {s.currentModel !== null && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <ModelFamilyLogo
+                    name={s.currentModel}
+                    repo={s.currentModel}
+                    filename={s.currentModel}
+                    fallbackName={s.currentModel}
+                    providerId={s.currentProvider ?? undefined}
+                    size={16}
+                  />
+                  <ModelRefInline
+                    model={s.currentModel}
+                    provider={s.currentProvider}
+                    tier={<TierBadge s={s} flat />}
+                  />
+                </span>
+              )}
+              <BoundCredentialChip s={s} inline />
+            </div>
+          )}
+          {/* Title = first user prompt (backend-capped summary); clamped to two
+              lines with the full text in the tooltip. It closes the cell under
+              the identity/model block: the machine facts sit above, the human
+              subject reads last. */}
           {s.firstUserMessage && (
             <div
               title={s.firstUserMessage}
               style={{
-                marginTop: '3px',
                 fontSize: 'var(--text-xs)',
                 color: 'var(--text-dim)',
-                whiteSpace: 'nowrap',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                whiteSpace: 'normal',
                 overflow: 'hidden',
-                textOverflow: 'ellipsis',
+                overflowWrap: 'anywhere',
                 cursor: 'copy',
               }}
               onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
@@ -192,26 +248,6 @@ export const SessionRow: React.FC<{
             </div>
           )}
         </div>
-      </td>
-      <td
-        style={{
-          // Tightest horizontal padding of any cell: the column is only 88px
-          // and each side's padding comes straight out of the badge text.
-          padding: '10px 8px',
-          textAlign: 'center',
-        }}
-      >
-        {hasOrigin ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '4px' }}>
-            <OriginChips s={s} />
-          </div>
-        ) : (
-          <span>{NO_VALUE}</span>
-        )}
-      </td>
-      <td style={{ padding: '10px 14px', fontWeight: 'var(--font-regular)', textAlign: 'center' }}>
-        <ModelRefCell model={s.currentModel} provider={s.currentProvider} tier={<TierBadge s={s} />} />
-        <BoundCredentialChip s={s} />
       </td>
       <td style={{ padding: '10px 8px', textAlign: 'center' }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
@@ -336,7 +372,6 @@ export const SessionRow: React.FC<{
       <td
         style={{
           ...stickyBodyCell,
-          background: 'var(--session-selected-bg, var(--card-bg))',
           padding: '10px 12px',
         }}
       >

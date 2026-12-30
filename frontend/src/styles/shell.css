@@ -854,8 +854,8 @@ kbd {
 .refresh-control-action:disabled:hover { background: transparent; }
 .input { min-height: var(--control-h-md); border-radius: var(--shell-control-radius); transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease; }
 .input::placeholder, input::placeholder, textarea::placeholder { color: var(--text-dim); opacity: 0.78; }
-.scroll-table-body tr, tbody tr { transition: background 120ms ease; }
-.scroll-table-body tr:hover, tbody tr:hover { background: var(--well-bg); }
+.scroll-table-body tr, tbody tr { --row-wash: transparent; transition: background 120ms ease; }
+.scroll-table-body tr:hover, tbody tr:hover { --row-wash: var(--well-bg); background: var(--well-bg); }
 
 /* Shared page-intro and metric primitives.
    No default bottom margin: flex-column pages space children via their own

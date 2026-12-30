@@ -4,6 +4,7 @@ import { decodeRate, formatCost, formatCostCompact, formatSpeed } from '../../..
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { HoverCard } from '../../../components/HoverCard';
+import { ModelFamilyLogo } from '../../../components/ModelFamilyLogo';
 import { NO_VALUE } from '../constants';
 import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
@@ -87,7 +88,7 @@ const CardMetaLabel: React.FC<{ children: React.ReactNode }> = ({ children }) =>
  */
 export const SessionCard: React.FC<{
   row: SessionRowModel;
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: SessionRowActions;
@@ -97,7 +98,7 @@ export const SessionCard: React.FC<{
   highlight?: boolean;
   selected?: boolean;
   onSelect: () => void;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children, highlight, selected, onSelect }) => {
+}> = ({ row, expandedBranches, onToggleBranch, captureOn, actions, children, highlight, selected, onSelect }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
@@ -150,8 +151,8 @@ export const SessionCard: React.FC<{
         {childCount > 0 ? (
           <button
             type="button"
-            aria-expanded={!collapsedBranches.has(s.id)}
-            title={t(collapsedBranches.has(s.id) ? 'sessions.branchExpand' : 'sessions.branchCollapse')}
+            aria-expanded={expandedBranches.has(s.id)}
+            title={t(expandedBranches.has(s.id) ? 'sessions.branchCollapse' : 'sessions.branchExpand')}
             onClick={() => onToggleBranch(s.id)}
             style={{
               display: 'inline-flex',
@@ -164,7 +165,7 @@ export const SessionCard: React.FC<{
               cursor: 'pointer',
             }}
           >
-            {collapsedBranches.has(s.id) ? <ChevronRight size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
+            {expandedBranches.has(s.id) ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
           </button>
         ) : depth > 0 ? (
           <GitBranch size={ICON_SIZE['xs']} style={{ flex: 'none', color: 'var(--text-dim)' }} />
@@ -248,6 +249,16 @@ export const SessionCard: React.FC<{
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <CardMetaLabel>{t('sessions.thCurrent')}</CardMetaLabel>
+          {s.currentModel !== null && (
+            <ModelFamilyLogo
+              name={s.currentModel}
+              repo={s.currentModel}
+              filename={s.currentModel}
+              fallbackName={s.currentModel}
+              providerId={s.currentProvider ?? undefined}
+              size={16}
+            />
+          )}
           <ModelRefInline model={s.currentModel} provider={s.currentProvider} tier={<TierBadge s={s} flat />} />
           <BoundCredentialChip s={s} inline />
         </span>
