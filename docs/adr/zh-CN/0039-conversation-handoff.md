@@ -1,11 +1,12 @@
-# ADR-0039: 对话交接——消息树、列表/树双视图、pi/omp/opencode 迁移
+# ADR-0039: 对话交接——消息树、列表/树双视图、pi/omp/opencode/claude/codex/gemini-cli/qwen-code 迁移
 
 ## 状态
 
-已实现——2026-12-02。
+已实现——2026-12-02（2026-12-30 修订：新增 `claude`、`codex`、`gemini-cli` 与 `qwen-code` 目标，均已对真实安装验证；
+交接目标名称现统一对应客户端元数据标签——`Pi`、`OMP`、`OpenCode`、`Claude Code`、`Codex`、`Gemini CLI`、`Qwen Code`）。
 
 管辖：`backend/src/snapshot/tree.ts`（消息树派生）、
-`backend/src/snapshot/handoff/{transcript,compress,summarize,jsonl-writer,opencode-writer,index}.ts`（新增）、
+`backend/src/snapshot/handoff/{transcript,compress,summarize,jsonl-writer,claude-writer,codex-writer,gemini-writer,qwen-writer,opencode-writer,index}.ts`（新增）、
 `backend/src/server.ts`（`/snapshot/tree`、`/handoff/preview`、`/handoff/export`、`/handoff`）、
 `frontend/src/components/SessionMessageView.tsx` + `pages/SessionsPage.tsx`（消息级列表/树读取与迁移卡片）、
 以及 `SessionManager.serializeMessage` 转为 public（共享同一套规范化）。
@@ -19,17 +20,21 @@ ADR-0038 给了网关可重放的转录。两个问题仍未解决：
 1. **消息链完整吗？是树吗？** 快照按**请求**存一条记录，每条带着该请求携带的完整历史。
    内容上完整（system 提示、工具定义、推理签名、工具调用/结果、多媒体），但它是
    一串「已完成的prefix」——没有 `parentId`，`turnIndex` 是线性序号。用户分叉出分支时
-   （三个客户端都支持），这段对话会被压平进同一个文件，也就是**错误**的转录。
-2. **能否把对话搬进用户真正在用的客户端？** 在控制台里读转录，与在 pi / omp / opencode
-   里继续它，是两件事。三个客户端的存储互不相同，其中一个根本没有可写的会话文件。
+   （各支持的客户端都支持），这段对话会被压平进同一个文件，也就是**错误**的转录。
+2. **能否把对话搬进用户真正在用的客户端？** 在控制台里读转录，与在某个支持的客户端
+   里继续它，是两件事。各客户端的存储互不相同，其中一个根本没有可写的会话文件。
 
-实测事实（2026-12-02，Windows）：
+实测事实（2026-12-02，Windows；`claude`、`codex`、`gemini-cli` 与 `qwen-code` 为 2026-12-30 新增）：
 
 | 客户端 | 存储 | 读回 |
 |---|---|---|
 | pi | `~/.pi/agent/sessions/<slug>/<ISO>_<uuid>.jsonl`——由 `id`/`parentId` 连成的 JSONL 树 | `pi --export <file> <out.html>` |
 | omp | `~/.omp/agent/sessions/<slug>/<ISO>_<uuid>.jsonl`——同构，多一个 `title` 首行、单串 `model_change` | `omp --export <file>` |
 | opencode | 常驻 daemon 持有的 sqlite（`session_v2` / `session_message` / `session_part`）——**没有可写文件** | `opencode session export <id>` / `opencode session import <file.json>` |
+| Claude Code | `~/.claude/projects/<slug>/<sessionId>.jsonl`——`parentUuid`→`uuid` 链；slug = 工作目录每个非字母数字字符变一个 `-` | `claude --resume <sessionId>`（2.1.358 实测） |
+| Codex CLI | `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<本地时间戳>-<uuid>.jsonl`——rollout JSONL，仅凭文件即可发现 | `codex exec resume <id>` / `resume --last`（0.166.0 实测） |
+| Gemini CLI | `~/.gemini/tmp/<project-slug>/chats/session-<UTC 时间戳>-<shortId>.jsonl`——JSONL 加 `projects.json` / `.project_root` 项目登记 | `gemini --resume <sessionId>`（0.74.1 实测） |
+| Qwen Code | `~/.qwen/projects/<slug>/<sessionId>.jsonl`——JSONL，含按 cwd 推导的项目 slug 与 Anthropic 风格内容块 | `qwen --list-sessions` / `qwen --resume <sessionId>`（1.0.0-preview.1 实测） |
 
 ## 决策
 
@@ -66,9 +71,9 @@ ADR-0038 给了网关可重放的转录。两个问题仍未解决：
 `migrateSession` 是一条单向管线：快照轮次 → 中立转录 → 各客户端写出器。只写入目标
 客户端自己的存储；网关状态与源会话不受影响。
 
-中立转录（`buildHandoffTranscript`）只构建**一次**，以免三个目标各自漂移。它采用
-pi/omp 的 `content[]` 词汇（`text` / `thinking` / `toolCall` / `image`），因为那是三者中
-最丰富的；opencode 更扁平的结构是它的投影。
+中立转录（`buildHandoffTranscript`）只构建**一次**，以免各目标各自漂移。它采用
+pi/omp 的 `content[]` 词汇（`text` / `thinking` / `toolCall` / `image`），因为那是
+文件型客户端中最丰富的；opencode 更扁平的结构是它的投影。
 
 ### 4. pi / omp：直接写会话文件
 
@@ -86,15 +91,132 @@ pi/omp 的 `content[]` 词汇（`text` / `thinking` / `toolCall` / `image`），
 
 ### 4b. JSONL 导出——同一个文件，下载而非归档
 
-`GET /api/admin/sessions/:id/handoff/export?target=pi|omp&workingDir=…&mode=…&model=…`
+`GET /api/admin/sessions/:id/handoff/export?target=pi|omp|claude|codex|gemini-cli|qwen-code&workingDir=…&mode=…&model=…`
 渲染出与迁移到该客户端**完全相同**的会话 JSONL，以附件
-（`application/x-ndjson`）返回，不向任何客户端目录写文件。两条路径共用一个生成器
-（`renderJsonlSession`），下载文件与迁移文件因此永不漂移；每次渲染都新铸 uuid，
+（`application/x-ndjson`）返回，不向任何客户端目录写文件。每个目标一个渲染器
+（`renderJsonlSession`、`renderClaudeSession`、`renderCodexSession`、`renderGeminiSession`、
+`renderQwenSession`），两条路径共用，下载文件与迁移文件因此永不漂移；每次渲染都新铸 uuid，
 重复下载不会撞名。快照前置门槛**以及模式准备**都是迁移自己的（§8——compact 导出
 发起同一次摘要调用），截断的对话不能被导出成一份运营者以为完整的文件。
-`workingDir` 只搭乘会话头的 `cwd`（文件落在运营者保存处），缺省为网关自己的 cwd。
+`workingDir` 只搭乘会话头/记录（pi/omp/claude/codex/qwen-code 为 `cwd`，gemini-cli 为
+`projectHash`；文件落在运营者保存处），缺省为网关自己的 cwd。
 opencode 没有 JSONL 会话格式，直接拒绝（`session import` 的 JSON 是它的导出形状，
 经迁移可达）；目标选 OpenCode 时控制台导出 pi 风味（正典风味）。
+
+### 4c. Claude Code：直接写链式 JSONL（`claude`）
+
+实测于 Claude Code 2.1.358（2026-12-30，Windows）。Claude Code 把会话存为
+`~/.claude/projects/<slug>/<sessionId>.jsonl`——每条消息一行 `user` / `assistant`，
+由 `parentUuid` → `uuid` 串成链；文件基名**就是**会话 id（`claude --resume
+<sessionId>` 据此读取）。`projects` slug 是解析后的工作目录、每个非字母数字字符
+替换为一个 `-`（`D:\OpenHub\omnicell-router` → `D--OpenHub-omnicell-router`，
+外层**不**包 `--`），已在真实目录上实测。
+
+- 纯文本 user 轮的 `message.content` 是普通字符串；带图片或 `tool_result` 的行是
+  Anthropic 块数组（`image` = `{type:'image', source:{type:'base64', media_type,
+  data}}`，`tool_result` = `{type:'tool_result', tool_use_id, content, is_error}`）；
+- assistant 行携带 Anthropic Message 对象（`text` / `tool_use` / 带签名的
+  `thinking` 块、`stop_reason`、全零 `usage`、model = 首个实际服务的模型 ref）；
+  `tool_use` 的 input 是解析后的参数对象；
+- system 消息在文件里没有逐消息位置（客户端自带自己的 system 提示），所以像
+  opencode 写出器一样丢弃；assistant 图片在 Anthropic assistant content 中无位置，
+  丢弃；无签名 thinking 不写入（Claude Code 读取时本身也会剥离）；
+- 这样写出的文件经恢复后，把 user 文本、图片、tool_use 与 tool_result 全部重放进了
+  发往上游的请求（用本地捕获端点实测）。
+
+### 4d. Codex CLI：直接写 rollout JSONL（`codex`）
+
+实测于 codex-cli 0.166.0（2026-12-30，Windows）。Codex 把会话存为
+`~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<本地 YYYY-MM-DDTHH-MM-SS>-<uuid>.jsonl`
+（目录与时间戳均为**本地时间**，`:` → `-`），`codex exec resume <id>` /
+`resume --last` **仅凭 rollout 文件**即可发现——无需 `state_*.sqlite` 的
+`threads` 行，也无需 `session_index.jsonl` 条目（已实测）。每行是
+`{timestamp, type, payload}`：
+
+- `session_meta` 携带 `{id, timestamp, cwd, originator:'codex-tui', cli_version,
+  source:'cli', thread_source:'user', model_provider}`——缺省这些元数据字段会导致
+  恢复失败/挂起，且 `model_provider` 决定恢复时选用哪个 provider，因此它从用户
+  `<codexHome>/config.toml` 顶层 `model_provider` 读取（默认 `openai`），
+  `cli_version` 取自 `codex --version`（取不到时回退到实测常量）。不写
+  `base_instructions`——Codex 自带默认提示词；
+- `response_item` 行携带模型可见的历史：user 消息（`input_text` / `input_image`
+  data URL）、assistant 消息（`output_text`，`phase` 在随后有工具调用时为
+  `commentary`，否则 `final_answer`）、`function_call`（`call_id` = 中立调用的 id，
+  `arguments` 为 JSON 字符串）、`function_call_output`（`call_id`，`output` 为
+  字符串或 `input_text` / `input_image` 块数组），以及作为 `role:'developer'` 消息
+  写入的 system 提示；
+- `event_msg` 行（`user_message`、`agent_message`）只为 TUI 转录镜像轮次，不影响
+  重放；
+- thinking 不写入（Codex `reasoning` 需要 provider 自己的加密内容）；assistant 图片
+  无表示形式，丢弃；工具结果的错误标记在 Codex 中没有字段，丢弃；
+- 这样写出的 rollout 经恢复后，重放了 user 文本、图片、assistant 文本、
+  function_call 参数、function_call_output（含图片）以及对话中的 developer 消息
+  （用本地捕获端点实测）。
+
+### 4e. Gemini CLI：直接写会话 JSONL 并登记项目（`gemini-cli`）
+
+实测于 @google/gemini-cli 0.74.1（2026-12-30，Windows）。Gemini CLI 把会话存为
+`~/.gemini/tmp/<project-slug>/chats/session-<UTC YYYY-MM-DDTHH-MM>-<shortId>.jsonl`
+（分钟取 UTC，`:` → `-`；同分钟撞名在 short id 前依次加 `-1`、`-2`…），
+`gemini --resume <sessionId>`（也接受 `latest` 或从 1 起的序号）仅凭 chats 目录即可
+发现。文件首行是元数据 `{sessionId, projectHash, startTime, lastUpdated, kind:'main'}`，
+其后每行一条消息 JSON：
+
+- 项目 slug **不是** cwd 哈希：`<GEMINI_DIR>/projects.json` 把小写化后的解析 cwd 映射到
+  slug（小写 basename 中非字母数字的连续字符折叠为一个 `-`，并去掉首尾 `-`），
+  `<GEMINI_DIR>/tmp/<slug>/.project_root` 与
+  `<GEMINI_DIR>/history/<slug>/.project_root` 携带 Gemini 复用该 slug 前校验的归属标记。
+  写出器先复用校验通过的映射/标记，否则声明新 slug（撞名加 `-1`、`-2`）并原子写入两处
+  标记与 `projects.json`。对 `projects.json` 是合并而非整体替换：无关的顶层键与未知
+  项目条目都会保留；无法解析的注册表会被拒绝（写入显式失败），而不是被覆盖；
+- `projectHash` 是保留大小写的解析 cwd 的 sha256；
+- user 行是 `{id, timestamp, type:'user', content:[…]}`，分片为 `{text}` 与
+  `{inlineData: {mimeType, data}}`；工具结果是 `user` 行，`content` 以
+  `{functionResponse: {id, name, response}}` 开头——成功时 `response` 为 `{output}`、
+  失败时为 `{error}`，工具结果里的图片作为同级 `inlineData` 分片；
+- assistant 行是 `{id, timestamp, type:'gemini', content, thoughts: [], model, toolCalls?}`；
+  工具调用是 `{id, name, args, status, timestamp, result:[{functionResponse}],
+  resultDisplay?}`，`args` 始终是对象（非对象参数包成 `{value}`）。相邻的 assistant 记录
+  合并进同一条 `gemini` 行，因为 CLI 每个模型轮次只存一行；
+- thinking 不写入（文件里的 `thoughts` 字段是 Gemini 自己的思考记录，别家推理没有可签名
+  重放的形式）；assistant 图片丢弃；system 提示在文件里没有逐消息位置（客户端自带自己的
+  system 提示），丢弃；
+- 这样写出的文件经恢复后，把用户文本、assistant 回复、`toolCall` + `functionResponse`
+  对（Gemini CLI 会为历史 `functionCall` 分片自动注入
+  `skip_thought_signature_validator`）以及追加的新提示全部重放进发往上游的请求
+  （用本地捕获端点实测；CLI 会在第一条用户消息前插入自己的 `<session_context>` 块）。
+
+### 4f. Qwen Code：按 cwd slug 直接写会话 JSONL（`qwen-code`）
+
+实测于 Qwen Code 1.0.0-preview.1（2026-12-30，Windows）。Qwen Code 把会话存为
+`~/.qwen/projects/<project-slug>/<sessionId>.jsonl`（不写旧版 0.9 的 `chats/` 布局），
+仅凭该文件即可被 `qwen --list-sessions` 发现、由 `qwen --resume <sessionId>` 恢复
+——不需要每会话目录或状态文件。`--config-dir` 可覆盖 `~/.qwen`。
+
+- 项目 slug 是解析后的工作目录，每个非字母数字字符替换为一个 `-`
+  （`D:\OpenHub\omnicell-router` → `D--OpenHub-omnicell-router`）；超过 200 字符时取前
+  200 字符再加 `-` 与 `Math.abs(djb2(resolved))` 的 36 进制（djb2：`h = h*33 ^
+  charCode`，初值 5381）。大小写保留；
+- 文件开头是 `workspace-directories`（`directories: [cwd]`）、`runtime-config`
+  （`model`、`reasoningEffort: null`、`contextWindow: null`、`generation: null`）与
+  `worktree-state`（`worktreeSession: null`）元数据记录；
+- 每条消息记录由 `parentUuid` → `uuid` 串链，并在其后追加一条 `active-leaf` 记录
+  （`leafUuid`、`explicit: false`）。人类轮次是 `type:'user'` 记录
+  （`uuid: "user:<id>"`、`origin`、`humanInput`、`promptId`、`requestSetId`、
+  `businessModelKey`），纯文本时 `message.content` 是普通字符串，带媒体时是 Anthropic
+  内容块（`text` / `image`）；
+- assistant 记录携带 Anthropic 形状的消息（`id`、`model`、`stop_reason` 在随后有工具
+  调用时为 `tool_use` 否则 `end_turn`，内容块为 `text` / `thinking` / `tool_use`）；
+  工具结果是 `type:'user'` 记录，含一个 `tool_result` 块（`tool_use_id`、字符串或块内容、
+  `is_error`）以及指向发起对应 `tool_use` 的 assistant 记录的 `sourceToolAssistantUUID`；
+- 末尾的 `last-prompt` 与 `ai-title` 记录为会话列表提供标题；system 提示在文件里没有
+  逐消息位置（客户端自带自己的 system 提示），丢弃；assistant 图片丢弃；
+- 这样写出的文件经恢复后，把每段用户文本、用户图片（对具备视觉能力的模型转为兼容
+  OpenAI 的 `image_url` data URL）、assistant 文本、`tool_use`（转为 `tool_calls`
+  条目）、`tool_result`（转为 `role:'tool'` 消息）以及追加的新提示全部重放进发往上游的
+  请求（用本地捕获端点实测；CLI 会在前面插入自己的 `<system-reminder>` 上下文块与 system
+  提示）。写入的 `thinking` 块会被 Qwen Code 读回并在纯 OpenAI 兼容 provider 下并入
+  assistant 文本；其签名留空，因为快照中没有可重放的 Qwen 原生 `reasoning_item`。
 
 ### 5. opencode：合成 export 形状，走它自己的 `session import`
 
@@ -113,9 +235,11 @@ opencode 没有 JSONL 会话格式，直接拒绝（`session import` 的 JSON �
 
 ### 6. 工作目录是**运营者**的选择
 
-网关永远看不到客户端 cwd——没有任何请求字段携带它——而 pi/omp 按该目录归档会话、
-opencode 把它记进会话行。目录错了会把对话归到错误的项目下，所以控制台显式询问
-（预填网关自己的 cwd 作为绝对路径起点），而不是猜。
+网关永远看不到客户端 cwd——没有任何请求字段携带它——而 pi/omp/claude 按该目录归档
+会话、gemini-cli 把它登记为项目 slug（`projects.json` + `.project_root` 标记）、
+codex 写入 `session_meta.cwd`、qwen-code 据此推导 `projects/` slug、opencode 把它记进
+会话行。目录错了会把对话归到
+错误的项目下，所以控制台显式询问（预填网关自己的 cwd 作为绝对路径起点），而不是猜。
 
 ### 7. 可见失败，绝不半成品
 
@@ -155,10 +279,16 @@ opencode 把它记进会话行。目录错了会把对话归到错误的项目�
 （`model`），服务端校验（compact 缺 `model` 即 400）。
 
 迁移条——目标客户端、工作目录、迁移模式菜单按钮及其下拉菜单——是**一个**共享组件
-（`HandoffBar`）。会话消息对话框把它放在页脚；会话操作栏（表格行与卡片头部共用
+（`HandoffBar`）。目标名称来自一张表（`HANDOFF_TARGET_LABELS`），镜像
+`RuntimeMetadata.label`（`Pi`、`OMP`、`OpenCode`、`Claude Code`、`Codex`、`Gemini CLI`、`Qwen Code`），使
+选择器、提示与客户端名册用同一个名字称呼每个客户端（2026-12-30 修订：`Oh My Pi`
+改为元数据标签 `OMP`）。会话消息对话框把它放在页脚；会话操作栏（表格行与卡片头部共用
 同一个 `SessionActions` 组件）新增一个迁移按钮，打开一个独立迁移对话框，承载
 完全相同的迁移条（2026-12-30 修订）。两个入口共用同一道门槛：没有快照转录（404）
-或转录不完整时无可交接，迁移条整个省略。
+或转录不完整时无可交接，迁移条整个省略。独立对话框不展示转录阅读器，因此其正文
+就是交接前的确认信息：会话的首条用户提问，加上由同一棵门槛树派生的事实（当前
+模型、轮次、消息数、工具调用、引用的媒体、最近活跃），让运营者在打开转录阅读器
+之前就知道交出去的是什么。
 
 调用走网关自己的 chat 面，沿用翻译平面的回环模式：本地端口
 `POST /v1/chat/completions`，携带一个已启用 API key，`temperature: 0`，并使用保留的
@@ -170,12 +300,22 @@ opencode 把它记进会话行。目录错了会把对话归到错误的项目�
 ## 影响
 
 - 对话在控制台可按消息级 list **或** tree 阅读，分支被标记而非压平。
-- 同一段对话可在 pi、omp、opencode 中作为**新**会话继续；三者均已在 Windows 上
-  端到端验证——经真实写出器写入、再用客户端自己的 export 读回核对。
-- pi/omp 迁移在 fork 与 trim 模式下是纯文件写入（快、离线、不耗模型 token）；
-  compact 模式先经网关发起**一次** chat 调用，计费记在
-  `ocr-internal:handoff-compact` 下。opencode 迁移会调用
-  `opencode session import`，因此需要 PATH 上有该 CLI，且（默认后台服务）daemon 可达。
+- 同一段对话可在 pi、omp、opencode、Claude Code、Codex、Gemini CLI 或 Qwen Code 中作为
+  **新**会话继续；每个目标均在 Windows 上验证——经真实写出器写入、再用客户端自己的
+  动词恢复/读回（pi/omp export、opencode `session import`、`claude --resume`、
+  `codex exec resume`、`gemini --resume`、`qwen --resume` / `--list-sessions`）。
+- 同一份转录可在不触碰任何客户端目录的前提下**下载**为
+  pi/omp/Claude Code/Codex/Gemini CLI/Qwen Code 会话 JSONL（可直接拖入：正文与文件名
+  约定同迁移写出的文件）。
+- pi/omp/claude/codex/gemini-cli/qwen-code 迁移在 fork 与 trim 模式下是纯文件写入
+  （快、离线、不耗模型 token）；compact 模式先经网关发起**一次** chat 调用，计费记在
+  `ocr-internal:handoff-compact` 下。Gemini CLI 迁移还会登记项目 slug
+  （`<GEMINI_DIR>/projects.json` 与 `.project_root` 标记；会话文件旁的元数据写入，
+  不碰 sqlite、不依赖 daemon）。Qwen Code 迁移只写
+  `<QWEN_DIR>/projects/<slug>/` 下的单个会话 JSONL；不存在项目注册表或状态文件。
+  opencode 迁移会调用 `opencode session import`，因此需要 PATH 上有该 CLI，且
+  （默认后台服务）daemon 可达。Codex 迁移另需读取用户 `config.toml` 的
+  `model_provider` 并探测 `codex --version`（缺失时均有安全回退）。
 - 消息树需要快照平面开启；没有时该区块不渲染（平面是选装，缺席是常态）。
 - 迁移是单向的。重跑会再建一个**新**会话；绝不更新此前迁移过的会话。
 - 树是纯观测——绝不是路由、预算或额度输入（ADR-0024 词汇）。
@@ -187,6 +327,23 @@ opencode 把它记进会话行。目录错了会把对话归到错误的项目�
 - **用 CLI 重放驱动 pi/omp。** 否决：不存在导入动词，且 TUI 重放耗真实 token、伪造工具结果。
 - **直接写 opencode 的 sqlite。** 否决：活动 daemon + WAL + 内部 schema 耦合；
   `session import` 才是被认可的接缝。
+- **在 rollout 之外再写 Codex 的 `state_*.sqlite` `threads` 行。** 否决：已实测仅凭
+  rollout 文件即可通过 `codex exec resume <id>` 与 `resume --last` 恢复；碰活动
+  sqlite 毫无收益且有损坏风险。
+- **写 Cursor / Antigravity / Grok Build / Kimi Code 的会话存储。** 否决：
+  Cursor 的 `~/.cursor/chats/<hash>/<uuid>/store.db` 是按内容寻址的 blob，根 blob 是
+  类 protobuf 结构；Antigravity 与 Grok 的会话状态在 sqlite（Grok 的转录还在 daemon
+  持有的库里）；Kimi 的 `wire.jsonl` 是事件日志，重放依赖 reducer 状态；且都没有导入
+  动词——写它们会把网关绑到未公开、被活动进程修改的格式上。故选 Gemini CLI 与 Qwen
+  Code：它们的会话都是纯 JSONL 文件且自带恢复动词（Qwen Code 除 cwd slug 外无需项目
+  登记）。
+- **写 Qoder CLI 的会话 JSONL。** 否决（2026-12-31）：Qoder CLI 1.2.1 确实把会话存为
+  `~/.qoder/projects/<slug>/<sessionId>.jsonl` 并可恢复，但格式无法在不触发真实云端
+  推理的前提下验证：headless/stream-json 宿主根本不初始化自定义 provider；配置了
+  自定义 provider 后 ACP（`qoder --acp`）直接拒绝创建会话（`Custom Provider access
+  is not allowed for the current account.`，ACP 配置路径把 `customProviderAccessMode`
+  设为 `disabled`）。没有本地 mock 模型，原生恢复往返会走真实账号流量，也无法证明
+  历史/工具/图片/思考映射，故不实现写出器。
 - **从请求数据推断工作目录。** 否决：它不在线上；猜会把会话静默归错项目。
 - **把压缩交接做成纯机械裁剪。** 否决（2026-12-02）：agent 客户端用**模型摘要**压缩——
   确定性截断会丢掉续接所依赖的语义状态（意图、决策、试过什么、失败在哪）。机械裁剪

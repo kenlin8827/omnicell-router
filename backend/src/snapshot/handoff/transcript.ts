@@ -4,15 +4,16 @@ import { mediaRefOf, type SnapshotTurn } from '../types.js';
 /**
  * Target-neutral handoff message list (ADR-0039).
  *
- * The three supported clients disagree on their on-disk shapes, but they agree
+ * The supported clients disagree on their on-disk shapes, but they agree
  * on the SEMANTICS: a linear transcript of user turns, assistant turns carrying
  * text/thinking/tool-calls, and tool results. This module builds that neutral
  * list once from the snapshot plane; each writer then renders it into its own
- * format. Building it once is what keeps the three targets from drifting.
+ * format. Building it once is what keeps the targets from drifting.
  *
  * The neutral parts deliberately mirror pi/omp's `content[]` vocabulary
  * (`text` / `thinking` / `toolCall` / `image`) because that is the richest of
- * the three; opencode's flatter shape is a projection of it, never the reverse.
+ * the file-backed clients; opencode's flatter shape is a projection of it,
+ * never the reverse.
  */
 
 export type HandoffPart =
@@ -156,7 +157,7 @@ function toolNamesById(input: InputItem[]): Map<string, string> {
  * Flatten the last COMPLETED record's accumulated history plus its own output
  * into a neutral transcript. That record already carries the FULL prior history
  * (the client resent it), so nothing is folded across records — this is the
- * same discipline as `resumeView`, applied to three targets.
+ * same discipline as `resumeView`, applied to every target.
  *
  * ABORTED / FAILED records are excluded as the migration ANCHOR (ADR-0040):
  * their output is a fragment the model never finished, so handing it to another

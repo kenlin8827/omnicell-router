@@ -73,7 +73,7 @@ import type { CaptureKeyIdentity } from './capture/recorder.js';
 import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
 import { buildMessageTree } from './snapshot/tree.js';
 import { sessionContextBreakdownOf, sessionContextCountsOf } from './snapshot/context-breakdown.js';
-import { HANDOFF_MODES, HANDOFF_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget } from './snapshot/handoff/index.js';
+import { HANDOFF_MODES, HANDOFF_TARGETS, JSONL_EXPORT_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget, type JsonlExportTarget } from './snapshot/handoff/index.js';
 import { summarizeHandoff } from './snapshot/handoff/summarize.js';
 import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
 import { TIER_RANK } from './types/router.js';
@@ -2308,20 +2308,20 @@ export function createServer(
   });
 
   /**
-   * JSONL export (ADR-0039): the SAME session file a pi/omp migration would
-   * write, returned as a download instead of filed under the client's home.
-   * The working directory only rides in the session header's `cwd` (the file
-   * lands wherever the operator saves it), so it defaults to the gateway's own
-   * cwd. opencode has no JSONL session format — its export is the migration's
-   * `session import` path.
+   * JSONL export (ADR-0039): the SAME session file a file-backend migration
+   * (pi/omp/claude/codex/gemini-cli/qwen-code) would write, returned as a download instead of filed
+   * under the client's home. The working directory only rides in the session
+   * header's `cwd` (the file lands wherever the operator saves it), so it
+   * defaults to the gateway's own cwd. opencode has no JSONL session format —
+   * its export is the migration's `session import` path.
    */
   app.get('/api/admin/sessions/:id/handoff/export', async (req, reply) => {
     const { id } = req.params as { id: string };
     const query = req.query as { target?: string; workingDir?: string; mode?: string; model?: string };
     const target = query.target ?? 'pi';
-    if (target !== 'pi' && target !== 'omp') {
+    if (!JSONL_EXPORT_TARGETS.includes(target as JsonlExportTarget)) {
       return reply.status(400).send({
-        error: { message: `JSONL export targets are pi and omp — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
+        error: { message: `JSONL export targets are ${JSONL_EXPORT_TARGETS.join(', ')} — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
       });
     }
     const mode = (query.mode ?? 'fork') as HandoffMode;
@@ -2331,7 +2331,7 @@ export function createServer(
     try {
       const out = await exportJsonlSession(orchestrator.getSnapshotStore(), {
         sessionId: id,
-        target,
+        target: target as JsonlExportTarget,
         mode,
         model: typeof query.model === 'string' ? query.model : undefined,
         summarize: summarizeHandoff,
@@ -2348,10 +2348,10 @@ export function createServer(
   });
 
   /**
-   * Migrate a session into another client as a NEW session (ADR-0039). pi/omp
-   * get a JSONL session file under `<agentDir>/sessions/<slug>/`; opencode goes
-   * through its own `session import`. Never mutates the gateway's state, and a
-   * failure leaves nothing half-written.
+   * Migrate a session into another client as a NEW session (ADR-0039).
+   * pi/omp/claude/codex/gemini-cli/qwen-code get a session JSONL file under each client's own
+   * layout; opencode goes through its own `session import`. Never mutates the
+   * gateway's state, and a failure leaves nothing half-written.
    */
   app.post('/api/admin/sessions/:id/handoff', async (req, reply) => {
     const { id } = req.params as { id: string };

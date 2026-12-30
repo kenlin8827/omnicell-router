@@ -14,6 +14,7 @@ import type { ComboboxOption } from '../../../../components/Combobox';
 import { positionDropdown, type DropdownPosition } from '../../../../components/dropdown';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../../../../lib/gateway-models';
 import { reconcileProjectSelection } from '../../../../components/ProjectPicker';
+import { HANDOFF_TARGET_LABELS } from '../../constants';
 
 export interface SessionHandoffController {
   target: SessionHandoffTarget;
@@ -219,7 +220,7 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
       });
       setHandoffResult(result);
       toast.success(
-        t('sessions.handoffDone', { target: handoffTarget, n: String(result.messages) })
+        t('sessions.handoffDone', { target: HANDOFF_TARGET_LABELS[handoffTarget], n: String(result.messages) })
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -233,7 +234,10 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     const result = await startDownload({
       url: api.sessionJsonlExportUrl(
         sessionId,
-        handoffTarget === 'omp' ? 'omp' : 'pi',
+        // opencode has no JSONL session format; its download falls back to Pi,
+        // matching the opencode export path in ADR-0039 §4b. Every other target
+        // (including gemini-cli and qwen-code) renders its own session JSONL.
+        handoffTarget === 'opencode' ? 'pi' : handoffTarget,
         handoffDir,
         handoffMode,
         handoffMode === 'compact' ? model : undefined

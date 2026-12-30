@@ -8,13 +8,17 @@ import { compressTranscript, type CompressionStats, type HandoffMode } from './c
 export type { HandoffMode } from './compress.js';
 import { renderHistory, type HandoffSummarizer } from './summarize.js';
 import { renderJsonlSession, writeJsonlSession, type JsonlTarget } from './jsonl-writer.js';
+import { renderClaudeSession, writeClaudeSession } from './claude-writer.js';
+import { readCodexModelProvider, renderCodexSession, writeCodexSession } from './codex-writer.js';
 import { defaultOpencodeShareDir, writeOpencodeSession } from './opencode-writer.js';
+import { renderGeminiSession, writeGeminiSession } from './gemini-writer.js';
+import { renderQwenSession, writeQwenSession } from './qwen-writer.js';
 
 /**
  * Conversation handoff service (ADR-0039) — turn a stored snapshot into a NEW
  * session in another client, without ever mutating the gateway's own state.
  *
- * Three targets share one pipeline:
+ * Every target shares one pipeline:
  *   snapshot turns → neutral transcript → mode preparation → per-client writer.
  * The only per-target differences are where the client keeps its sessions and
  * how it spells a session file, both isolated in the writers.
@@ -33,9 +37,14 @@ import { defaultOpencodeShareDir, writeOpencodeSession } from './opencode-writer
  */
 
 /** Every target the console can migrate into. */
-export type HandoffTarget = 'pi' | 'omp' | 'opencode';
+export type HandoffTarget = 'pi' | 'omp' | 'opencode' | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
 
-export const HANDOFF_TARGETS: readonly HandoffTarget[] = ['pi', 'omp', 'opencode'];
+export const HANDOFF_TARGETS: readonly HandoffTarget[] = ['pi', 'omp', 'opencode', 'claude', 'codex', 'gemini-cli', 'qwen-code'];
+
+/** Targets whose session is a JSONL file that can be rendered as a download. */
+export type JsonlExportTarget = JsonlTarget | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
+
+export const JSONL_EXPORT_TARGETS: readonly JsonlExportTarget[] = ['pi', 'omp', 'claude', 'codex', 'gemini-cli', 'qwen-code'];
 
 /** The three migration modes (ADR-0039 §8). */
 export const HANDOFF_MODES: readonly HandoffMode[] = ['fork', 'compact', 'trim'];
@@ -46,20 +55,35 @@ export type HandoffCompression =
   | { kind: 'compact'; model: string; messagesBefore: number; charsBefore: number; charsAfter: number };
 
 /** Where each client keeps its agent data (override for tests / non-default homes). */
-export function defaultAgentDir(target: JsonlTarget): string {
-  return path.join(os.homedir(), target === 'pi' ? '.pi' : '.omp', 'agent');
+export function defaultAgentDir(target: JsonlExportTarget): string {
+  switch (target) {
+    case 'pi':
+      return path.join(os.homedir(), '.pi', 'agent');
+    case 'omp':
+      return path.join(os.homedir(), '.omp', 'agent');
+    case 'claude':
+      return path.join(os.homedir(), '.claude');
+    case 'codex':
+      return path.join(os.homedir(), '.codex');
+    case 'gemini-cli':
+      return path.join(os.homedir(), '.gemini');
+    case 'qwen-code':
+      return path.join(os.homedir(), '.qwen');
+  }
 }
 
 export interface HandoffRequest {
   sessionId: string;
   target: HandoffTarget;
   /**
-   * Working directory the new session is filed under. Only used by pi/omp (they
-   * bucket sessions by cwd slug); opencode records it in the session row. The
-   * gateway never sees the client's cwd, so the operator picks it.
+   * Working directory the new session is filed under: pi/omp bucket by cwd
+   * slug, claude/codex embed it, gemini-cli registers and files it under a
+   * project slug, qwen-code files it under its cwd-derived project slug,
+   * opencode records it in the session row. The gateway never sees the
+   * client's cwd, so the operator picks it.
    */
   workingDir: string;
-  /** Override the client's agent dir (pi/omp) or share dir (opencode). */
+  /** Override the client's home/session dir (pi/omp agent dir, claude/qwen config dir, codex home, gemini dir, opencode share dir). */
   agentDir?: string;
   /** `fork` (default) keeps every part verbatim; see the mode table above. */
   mode?: HandoffMode;
@@ -204,10 +228,41 @@ export async function migrateSession(store: SessionSnapshotStore, req: HandoffRe
     return { target: 'opencode', mode, sessionId: out.sessionId, location: out.file, messages: out.messages, skippedMedia: out.skippedMedia, compression };
   }
 
-  const agentDir = req.agentDir ?? defaultAgentDir(req.target);
+  if (req.target === 'claude') {
+    const out = writeClaudeSession({
+      agentDir: req.agentDir ?? defaultAgentDir('claude'),
+      workingDir: req.workingDir,
+      transcript,
+    });
+    return { target: 'claude', mode, sessionId: out.sessionId, location: out.file, messages: out.messages, skippedMedia: out.skippedMedia, compression };
+  }
+  if (req.target === 'codex') {
+    const out = await writeCodexSession({
+      agentDir: req.agentDir ?? defaultAgentDir('codex'),
+      workingDir: req.workingDir,
+      transcript,
+    });
+    return { target: 'codex', mode, sessionId: out.sessionId, location: out.file, messages: out.messages, skippedMedia: out.skippedMedia, compression };
+  }
+  if (req.target === 'gemini-cli') {
+    const out = writeGeminiSession({
+      agentDir: req.agentDir ?? defaultAgentDir('gemini-cli'),
+      workingDir: req.workingDir,
+      transcript,
+    });
+    return { target: 'gemini-cli', mode, sessionId: out.sessionId, location: out.file, messages: out.messages, skippedMedia: out.skippedMedia, compression };
+  }
+  if (req.target === 'qwen-code') {
+    const out = writeQwenSession({
+      agentDir: req.agentDir ?? defaultAgentDir('qwen-code'),
+      workingDir: req.workingDir,
+      transcript,
+    });
+    return { target: 'qwen-code', mode, sessionId: out.sessionId, location: out.file, messages: out.messages, skippedMedia: out.skippedMedia, compression };
+  }
   const out = writeJsonlSession({
     target: req.target,
-    agentDir,
+    agentDir: req.agentDir ?? defaultAgentDir(req.target),
     workingDir: req.workingDir,
     transcript,
   });
@@ -225,7 +280,7 @@ export class HandoffError extends Error {
 
 export interface JsonlExportRequest {
   sessionId: string;
-  target: JsonlTarget;
+  target: JsonlExportTarget;
   /** Embedded as the session `cwd`; defaults to the gateway's own cwd. */
   workingDir?: string;
   /** `fork` (default) keeps every part verbatim; see the mode table above. */
@@ -245,11 +300,11 @@ export interface JsonlExportResult {
 }
 
 /**
- * Render a session as the pi/omp session JSONL a migration would write, and
- * hand the bytes back instead of filing them under the client's home. Same
- * snapshot gates (and the same mode preparation) as the migration itself — an
- * export of a truncated conversation would be a file the operator believes is
- * whole.
+ * Render a session as the target client's session JSONL a migration would
+ * write and hand the bytes back instead of filing them under the client's
+ * home. Same snapshot gates (and the same mode preparation) as the migration
+ * itself — an export of a truncated conversation would be a file the operator
+ * believes is whole.
  */
 export async function exportJsonlSession(store: SessionSnapshotStore, req: JsonlExportRequest): Promise<JsonlExportResult> {
   const mode = req.mode ?? 'fork';
@@ -257,11 +312,21 @@ export async function exportJsonlSession(store: SessionSnapshotStore, req: Jsonl
     model: req.model,
     summarize: req.summarize,
   });
-  const rendered = renderJsonlSession({
-    target: req.target,
-    workingDir: req.workingDir?.trim() || process.cwd(),
-    transcript,
-  });
+  const workingDir = req.workingDir?.trim() || process.cwd();
+  const rendered =
+    req.target === 'claude'
+      ? renderClaudeSession({ workingDir, transcript })
+      : req.target === 'codex'
+        ? await renderCodexSession({
+            workingDir,
+            transcript,
+            modelProvider: readCodexModelProvider(defaultAgentDir('codex')),
+          })
+        : req.target === 'gemini-cli'
+          ? renderGeminiSession({ workingDir, transcript })
+          : req.target === 'qwen-code'
+            ? renderQwenSession({ workingDir, transcript })
+            : renderJsonlSession({ target: req.target, workingDir, transcript });
   return {
     fileName: rendered.fileName,
     body: rendered.body,

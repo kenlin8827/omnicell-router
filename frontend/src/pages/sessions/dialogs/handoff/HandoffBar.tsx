@@ -9,7 +9,7 @@ import { DROPDOWN_PANEL_Z, dropdownOptionStyle, dropdownSurfaceStyle } from '../
 import { FONT_MONO } from '../../../../lib/fonts';
 import { ICON_SIZE } from '../../../../lib/icon-size';
 import type { SessionHandoffResult } from '../../../../lib/api';
-import { HANDOFF_MODE_ROWS } from '../../constants';
+import { HANDOFF_MODE_ROWS, HANDOFF_TARGET_LABELS } from '../../constants';
 import type { SessionHandoffController } from './useSessionHandoff';
 
 /**
@@ -32,8 +32,13 @@ export const HandoffBar: React.FC<{
   const { t } = useI18n();
   return (
     <>
-      {/* Left group: caption + target client picker. */}
-      <div style={{ marginRight: 'auto', minWidth: 0, maxWidth: '100%' }}>
+      {/* Left group: caption + target client picker. Content-sized and CAPPED:
+          the target list is seven client names (metadata labels), so the picker never
+          needs more than 150 px and must not absorb the footer's spare width
+          (measured 232 px around a "Pi" trigger at the 860 px dialog width)
+          — that width belongs to the workspace picker next door, whose
+          project names and worktree paths actually need it. */}
+      <div style={{ flex: '0 1 auto', minWidth: 0, maxWidth: '100%' }}>
         <div
           style={{
             display: 'flex',
@@ -58,23 +63,34 @@ export const HandoffBar: React.FC<{
           )}
           {/* Definite `width`, not `flex-basis`: the footer's intrinsic
               sizing honours a width but ignores a basis, so a basis-only
-              picker collapsed to its trigger text (measured: 63 px). */}
-          <div style={{ flex: '1 1 auto', width: 120, minWidth: 0, maxWidth: 160 }}>
+              picker collapsed to its trigger text (measured: 63 px). It
+              neither grows nor shrinks past 150 px: that fits the longest
+              client label ("Claude Code") with its icon and chevron, and keeps
+              the footer's spare width for the workspace picker. */}
+          <div style={{ width: 150, minWidth: 0 }}>
             <Combobox
               value={ctrl.target}
               onChange={ctrl.changeTarget}
               options={[
-                { value: 'pi', label: 'Pi', icon: <BrandIcon name="pi" size={14} /> },
-                { value: 'omp', label: 'Oh My Pi', icon: <BrandIcon name="omp" size={14} /> },
-                { value: 'opencode', label: 'OpenCode', icon: <BrandIcon name="opencode" size={14} /> },
+                { value: 'pi', label: HANDOFF_TARGET_LABELS.pi, icon: <BrandIcon name="pi" size={14} /> },
+                { value: 'omp', label: HANDOFF_TARGET_LABELS.omp, icon: <BrandIcon name="omp" size={14} /> },
+                { value: 'opencode', label: HANDOFF_TARGET_LABELS.opencode, icon: <BrandIcon name="opencode" size={14} /> },
+                { value: 'claude', label: HANDOFF_TARGET_LABELS.claude, icon: <BrandIcon name="claude" size={14} /> },
+                { value: 'codex', label: HANDOFF_TARGET_LABELS.codex, icon: <BrandIcon name="codex" size={14} /> },
+                { value: 'gemini-cli', label: HANDOFF_TARGET_LABELS['gemini-cli'], icon: <BrandIcon name="gemini-cli" size={14} /> },
+                { value: 'qwen-code', label: HANDOFF_TARGET_LABELS['qwen-code'], icon: <BrandIcon name="qwen-code" size={14} /> },
               ]}
             />
           </div>
         </div>
       </div>
       {/* Right group: workspace picker, migrate mode-menu button and the mode /
-          summarizer dropdown portals. */}
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, maxWidth: '100%' }}>
+          summarizer dropdown portals. It GROWS into the footer's leftover
+          width — pinning both groups to their content left a dead hole
+          between them (measured ~125 px at the 860 px dialog width) — and the
+          workspace picker wrapper below takes that width (up to 560 px), so
+          the bar fills the footer edge to edge. */}
+      <div style={{ flex: '1 1 auto', marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, maxWidth: '100%' }}>
         <div
           style={{
             display: 'flex',
@@ -84,16 +100,20 @@ export const HandoffBar: React.FC<{
             // pair, and an internally wrapping slot broke them onto two
             // rows inside a 282 px box while the footer had plenty of room.
             // The Dialog footer wraps this whole slot instead when space
-            // runs out. `minWidth: 0` keeps both children shrinkable: a
-            // bare `width: 340` on the picker wrapper once clipped the
-            // button past the card at a 400 px viewport, so the picker
-            // keeps a 260 px width and gives width up first.
+            // runs out. `flex: 1 1 auto` hands the right group's growth to
+            // the picker wrapper inside (measured: without it the wrapper
+            // stayed at 460 px and the bar ended 62 px short of the card
+            // edge). `minWidth: 0` keeps both children shrinkable: a bare
+            // `width: 340` on the picker wrapper once clipped the button
+            // past the card at a 400 px viewport, so the picker keeps a
+            // 260 px width and gives width up first.
+            flex: '1 1 auto',
             minWidth: 0,
             maxWidth: '100%',
           }}
         >
           {/* The working directory comes from the console's PROJECT + WORKSPACE
-              axes, never a typed path: pi/omp bucket sessions by exactly this
+              axes, never a typed path: pi/omp/claude bucket sessions by exactly this
               directory, so a typo files the conversation under a project that
               does not exist. The picker also owns "new project" / "new
               worktree", so the operator never has to leave this dialog. */}
@@ -110,7 +130,6 @@ export const HandoffBar: React.FC<{
               onChange={ctrl.changeProject}
               onProjectsChange={ctrl.changeProjects}
               placeholder={t('sessions.handoffDirPlaceholder')}
-              buttonHeight={30}
             />
           </div>
           {/* Generic action trigger, not a mode label: the button names the
@@ -318,8 +337,7 @@ export const HandoffExportButton: React.FC<{ ctrl: SessionHandoffController }> =
     <button
       ref={ctrl.exportBtnRef}
       type="button"
-      className="btn btn-sm"
-      style={{ display: 'inline-flex', alignItems: 'center' }}
+      className="btn btn-secondary btn-icon-md"
       disabled={!ctrl.dir}
       data-tip={ctrl.dir ? t('sessions.handoffExportHint') : undefined}
       title={!ctrl.dir ? t('sessions.handoffPickProjectFirst') : undefined}
