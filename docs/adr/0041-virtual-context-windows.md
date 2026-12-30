@@ -67,11 +67,18 @@ lite-lead request does not fit a lite candidate, the gateway escalates to the
 bounded escalation tier (`plus` under `COST_MODE_TIER_CEILING`) instead of
 serving a 128K window under a 200K declaration. Escalation applies only to the
 auto lite-lead path (`allowEscalate`): a concrete explicit model, a client
-`forceTier`, or `costEscalation: 'never'` is never substituted. The gateway
-attempts compression first; a lite candidate whose known window (or gateway
-context budget) cannot fit, or an upstream context-window refusal before any
-stream is committed, becomes a structural skip and the escalation tail serves
-the request. Explicit pins keep their own tier/window contract.
+`forceTier`, `costEscalation: 'never'`, or an applied tier directive (a pin, or
+a step that moved the tier) is never substituted (ADR-0011 §5 precedence). A
+tier directive also suppresses the lite-lead schema-validation cascade (5A/5B)
+and cross-tier capability walks for that turn. The gateway attempts compression
+first; a lite candidate whose known window (or gateway context budget) cannot
+fit, or an upstream context-window refusal before any stream is committed,
+becomes a structural skip and the escalation tail serves the request. The
+escalation tail and the 5B cascade pool mirror the tier-pool health fallback:
+when every model in the escalation tier is breaker-open the full pool enters the
+chain so the pool's last-candidate force-try rule still attempts the escalation
+tier instead of silently dropping it. Explicit pins keep their own tier/window
+contract.
 
 ### Four rules
 
@@ -167,8 +174,11 @@ the request. Explicit pins keep their own tier/window contract.
   min).
 - `backend/tests/pipeline/context-escalation.test.ts` — cost-mode auto keeps
   lite for a fitting request, escalates gateway/upstream context overflow to
-  plus, and leaves explicit models, `forceTier`, and `costEscalation: 'never'`
-  unsubstituted.
+  plus, leaves explicit models, bare `lite`, `forceTier`, `costEscalation:
+  'never'`, and applied tier directives (pin and moved step, smart and cost)
+  unsubstituted, suppresses the schema cascade and capability escalation past a
+  tier directive, and force-tries a breaker-open escalation target (direct tail
+  and 5B cascade).
 - `backend/tests/surfaces/gateway-catalog.test.ts` — virtual capabilities
   advertise the declared `contextWindow` (a `pro` row reports 400K, not a
   member's 1M).

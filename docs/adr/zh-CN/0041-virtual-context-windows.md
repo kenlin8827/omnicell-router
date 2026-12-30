@@ -59,10 +59,14 @@
 收费；当 `auto`/cost 的 lite 先行请求装不下某个 lite 候选时，网关升级到有界
 的升级目标（受 `COST_MODE_TIER_CEILING` 限制的 `plus`），而不是在 200K 声明
 下提供 128K 窗口。升档只作用于 auto 的 lite 先行路径（`allowEscalate`）：
-显式具体模型、客户端 `forceTier` 或 `costEscalation: 'never'` 永不被替换。
+显式具体模型、客户端 `forceTier`、`costEscalation: 'never'`，或已生效的梯队
+指令（钉住，或确实移动了梯队的步进）永不被替换（ADR-0011 §5 优先级）。梯队
+指令还会在当轮抑制 lite 先行的 Schema 校验级联（5A/5B）与跨梯队能力搜寻。
 网关先尝试压缩；已知窗口（或网关上下文预算）装不下，或流提交前上游返回
-上下文窗口拒绝时，该 lite 候选记为结构跳过，由升级尾部服务。显式钉扎保持
-自己的梯队/窗口契约。
+上下文窗口拒绝时，该 lite 候选记为结构跳过，由升级尾部服务。升级尾部与 5B
+级联池同步梯队池的健康回退：当升级梯队的所有模型都处于熔断打开状态时，完整
+池仍进入候选链，由候选池的末位强制尝试规则继续尝试升级梯队，而不是静默放弃
+升级。显式钉扎保持自己的梯队/窗口契约。
 
 ### 四条规则
 
@@ -137,8 +141,10 @@
   `lite` / `plus` / `pro` / `ultra` 的 envelope 窗口（声明值）与 combo（安全
   最小值）。
 - `backend/tests/pipeline/context-escalation.test.ts` —— cost 模式下 auto 对
-  可容纳请求留在 lite，对网关/上游上下文溢出升到 plus，且不替换显式模型、
-  `forceTier` 与 `costEscalation: 'never'`。
+  可容纳请求留在 lite，对网关/上游上下文溢出升到 plus；不替换显式模型、裸
+  `lite`、`forceTier`、`costEscalation: 'never'` 与已生效梯队指令（钉住及
+  移动后的步进，smart 与 cost）；梯队指令后的 Schema 级联与能力升档被抑制；
+  熔断打开的升级目标仍被末位强制尝试（直接尾部与 5B 级联）。
 - `backend/tests/surfaces/gateway-catalog.test.ts` —— 虚拟能力发布声明的
   `contextWindow`（`pro` 行报 400K，而不是成员的 1M）。
 - `backend/tests/opencode/jetbrains-junie.test.ts` —— 逐 entry 的

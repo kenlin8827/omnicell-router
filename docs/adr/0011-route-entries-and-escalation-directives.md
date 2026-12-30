@@ -219,6 +219,11 @@ Operator-facing syntax reference: `docs/design/directives.md`.
   adopted judge (tier, and effort above the floor) → default plus tier →
   experience table. An explicit client choice outranks a directive
   (`directive_ignored {cause: 'explicit_choice'}`).
+- A tier directive outranks every automatic tier-raiser for that turn: when it applies (any pin,
+  or a step that moved the tier) the context-overflow escalation tail, the lite-lead
+  schema-validation cascade (5A/5B), and cross-tier capability walks
+  (`findCapableModelsAcrossTiers`) stay off, so the chosen tier is served or fails honestly
+  instead of being overridden.
 - A directive-only prompt that would leave the chain with no user message at all is a loud 400.
 
 ### 6. Automatic machinery never steps down

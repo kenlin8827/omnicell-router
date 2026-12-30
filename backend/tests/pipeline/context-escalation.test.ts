@@ -4,8 +4,10 @@ import type { ProviderConfig, RouterConfig } from '../../src/config/types.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+import { applyDirectivesConfig } from '../../src/pipeline/directive-gate.js';
 import { processIR } from '../helpers/ir.js';
 import type { ChatCompletionRequest } from '../../src/types/openai.js';
+import type { TierLevel } from '../../src/types/router.js';
 
 let stopUpstream: (() => void) | null = null;
 
@@ -14,15 +16,27 @@ afterEach(() => {
   stopUpstream = null;
 });
 
+// The prefix shared by the directive gate config and the tokens this file sends.
+// Built from parts so mention/token scanners in editors and tooling leave it intact.
+const DIRECTIVE_PREFIX = '@' + 'ocr-';
+const LITE_PIN = `${DIRECTIVE_PREFIX}tier-lite`;
+const TIER_UP = `${DIRECTIVE_PREFIX}tier-up`;
+
+function enableDirectives(): void {
+  applyDirectivesConfig({ enabled: true, prefix: DIRECTIVE_PREFIX });
+}
+
 type LiteBehavior = 'ok' | 'context_error';
 
 async function startUpstream(liteBehavior: LiteBehavior): Promise<{
   base: string;
   liteCalls: () => number;
   plusCalls: () => number;
+  proCalls: () => number;
 }> {
   let liteCalls = 0;
   let plusCalls = 0;
+  let proCalls = 0;
   const started = serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -39,8 +53,10 @@ async function startUpstream(liteBehavior: LiteBehavior): Promise<{
             },
           }, { status: 400 });
         }
-      } else {
+      } else if (body.model === 'up-plus') {
         plusCalls++;
+      } else if (body.model === 'up-pro') {
+        proCalls++;
       }
       return Response.json({
         id: 'chatcmpl-context',
@@ -57,6 +73,7 @@ async function startUpstream(liteBehavior: LiteBehavior): Promise<{
     base: `http://127.0.0.1:${started.port}/v1`,
     liteCalls: () => liteCalls,
     plusCalls: () => plusCalls,
+    proCalls: () => proCalls,
   };
 }
 
@@ -66,17 +83,19 @@ function makeOrchestrator(
     mode?: 'smart' | 'cost';
     costEscalation?: 'to_fallback_tier' | 'never';
     liteWindow?: number;
+    allowedTiers?: TierLevel[];
   } = {},
 ): PipelineOrchestrator {
   const config: RouterConfig = {
     port: 3000,
     host: '127.0.0.1',
     baselineModel: 'auto',
-    ...(opts.mode || opts.costEscalation
+    ...(opts.mode || opts.costEscalation || opts.allowedTiers
       ? {
           routing: {
             ...(opts.mode ? { mode: opts.mode } : {}),
             ...(opts.costEscalation ? { costEscalation: opts.costEscalation } : {}),
+            ...(opts.allowedTiers ? { auto: { allowedTiers: opts.allowedTiers } } : {}),
           },
         }
       : {}),
@@ -97,6 +116,7 @@ function makeOrchestrator(
         isDefaultInTier: true,
         wire: 'openai-chat',
         contextWindow: opts.liteWindow ?? 128_000,
+        modalities: { input: ['text'], output: ['text'] },
         pricing: { input: 0.2, cacheRead: 0.02, output: 0.4 },
       },
       {
@@ -108,12 +128,25 @@ function makeOrchestrator(
         isDefaultInTier: true,
         wire: 'openai-chat',
         contextWindow: 200_000,
+        modalities: { input: ['text', 'image'], output: ['text'] },
         pricing: { input: 3, cacheRead: 0.3, output: 15 },
+      },
+      {
+        id: 'p/pro',
+        provider: 'p',
+        upstreamModel: 'up-pro',
+        tier: 'pro',
+        priority: 1,
+        isDefaultInTier: true,
+        wire: 'openai-chat',
+        contextWindow: 400_000,
+        pricing: { input: 15, cacheRead: 1.5, output: 60 },
       },
     ],
     tiers: {
       lite: { selection: 'priority', members: [{ pattern: 'p/lite', exact: true }] },
       plus: { selection: 'priority', members: [{ pattern: 'p/plus', exact: true }] },
+      pro: { selection: 'priority', members: [{ pattern: 'p/pro', exact: true }] },
     },
   };
   const providers: ProviderConfig[] = [
@@ -201,5 +234,108 @@ describe('auto 200K lite overflow escalation (ADR-0041 / ADR-0001)', () => {
     })).rejects.toThrow();
     expect(upstream.liteCalls()).toBe(1);
     expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('never substitutes a bare lite tier alias', async () => {
+    const upstream = await startUpstream('context_error');
+    const orchestrator = makeOrchestrator(upstream.base, { mode: 'cost' });
+    await expect(runAuto(orchestrator, { model: 'lite' })).rejects.toThrow();
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('keeps a tier-lite directive pin pinned on upstream context overflow (smart auto)', async () => {
+    enableDirectives();
+    const upstream = await startUpstream('context_error');
+    const orchestrator = makeOrchestrator(upstream.base);
+    await expect(runAuto(orchestrator, {
+      messages: [{ role: 'user', content: `${LITE_PIN} hello` }],
+    })).rejects.toThrow();
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('keeps a tier-lite directive pin pinned on upstream context overflow (cost auto)', async () => {
+    enableDirectives();
+    const upstream = await startUpstream('context_error');
+    const orchestrator = makeOrchestrator(upstream.base, { mode: 'cost' });
+    await expect(runAuto(orchestrator, {
+      messages: [{ role: 'user', content: `${LITE_PIN} hello` }],
+    })).rejects.toThrow();
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('does not run the schema-validation cascade past a tier pin', async () => {
+    enableDirectives();
+    const upstream = await startUpstream('ok');
+    const orchestrator = makeOrchestrator(upstream.base);
+    const result = await runAuto(orchestrator, {
+      messages: [{ role: 'user', content: `${LITE_PIN} hello` }],
+      response_format: { type: 'json_object' },
+    });
+    expect(result.tierUsed).toBe('lite');
+    expect(result.modelUsed).toBe('p/lite');
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('does not run the schema-validation cascade past a tier step', async () => {
+    enableDirectives();
+    const upstream = await startUpstream('ok');
+    const orchestrator = makeOrchestrator(upstream.base);
+    const result = await runAuto(orchestrator, {
+      messages: [{ role: 'user', content: `${TIER_UP} hello` }],
+      response_format: { type: 'json_object' },
+    });
+    expect(result.tierUsed).toBe('pro');
+    expect(result.modelUsed).toBe('p/pro');
+    expect(upstream.liteCalls()).toBe(0);
+    expect(upstream.plusCalls()).toBe(0);
+    expect(upstream.proCalls()).toBe(1);
+  });
+
+  it('force-tries a breaker-open escalation target when no healthy plus model remains', async () => {
+    const upstream = await startUpstream('context_error');
+    const orchestrator = makeOrchestrator(upstream.base, { mode: 'cost' });
+    orchestrator.getCircuitBreakerManager().trip('p/plus', { reason: 'test', cooldownMs: 60_000 }, 'p');
+    expect(orchestrator.getRegistry().getCandidateModelsForTier('plus', true)).toHaveLength(0);
+    const result = await runAuto(orchestrator);
+    expect(result.tierUsed).toBe('plus');
+    expect(result.modelUsed).toBe('p/plus');
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(1);
+  });
+
+  it('does not let capability escalation override a tier directive pin', async () => {
+    enableDirectives();
+    const upstream = await startUpstream('ok');
+    const orchestrator = makeOrchestrator(upstream.base);
+    const result = await runAuto(orchestrator, {
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: `${LITE_PIN} describe this` },
+          { type: 'image_url', image_url: { url: 'https://example.test/a.png' } },
+        ],
+      }],
+    });
+    expect(result.tierUsed).toBe('lite');
+    expect(result.modelUsed).toBe('p/lite');
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(0);
+  });
+
+  it('force-tries a breaker-open cascade escalation target when no healthy plus model remains', async () => {
+    const upstream = await startUpstream('ok');
+    const orchestrator = makeOrchestrator(upstream.base, { allowedTiers: ['plus'] });
+    orchestrator.getCircuitBreakerManager().trip('p/plus', { reason: 'test', cooldownMs: 60_000 }, 'p');
+    const result = await runAuto(orchestrator, {
+      response_format: { type: 'json_object' },
+    });
+    expect(result.tierUsed).toBe('plus');
+    expect(result.modelUsed).toBe('p/plus');
+    expect(upstream.liteCalls()).toBe(1);
+    expect(upstream.plusCalls()).toBe(1);
   });
 });

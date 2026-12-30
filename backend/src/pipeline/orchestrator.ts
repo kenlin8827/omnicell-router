@@ -1234,7 +1234,9 @@ export class PipelineOrchestrator {
         ? this.sessionManager.getSession(sessionId, sessionKeyId)?.requiredCapabilities
         : undefined;
     const effectiveCaps = mergeCapabilities(turnCaps, priorEpochCaps);
-    const capabilityEscalationAllowed =
+    // Cleared for a turn whose tier directive applied (below): ADR-0011 §5
+    // precedence puts a manual tier choice above automatic cross-tier walks.
+    let capabilityEscalationAllowed =
       !explicitModel &&
       !comboId &&
       !normalizedRequest.routerOptions?.forceTier &&
@@ -1700,6 +1702,7 @@ export class PipelineOrchestrator {
       });
     }
     let tierDirectiveChanged = false;
+    let tierDirectiveManual = false;
     let effortDirectiveChanged = false;
     if (directivesApplicable) {
       const tierDirective = applyTierDirectives(directiveActions, decision.targetTier);
@@ -1709,6 +1712,7 @@ export class PipelineOrchestrator {
         const token = `${directivePrefix}${suffix}`;
         decision.targetTier = tierDirective.tier;
         tierDirectiveChanged = tierDirective.changed;
+        tierDirectiveManual = tierDirective.pinned || tierDirective.changed;
         if (tierDirective.changed) {
           decision.reasonCode = tierDirective.pinned
             ? 'directive.tier_set'
@@ -1747,6 +1751,12 @@ export class PipelineOrchestrator {
         });
       }
     }
+
+    // ADR-0011 §5 precedence: an applied tier directive (a pin, or a step that
+    // moved the tier) outranks automatic routing machinery for this turn —
+    // context-overflow escalation, the schema cascade and cross-tier
+    // capability walks all stay off below.
+    if (tierDirectiveManual) capabilityEscalationAllowed = false;
 
     let actualTier = decision.targetTier;
 
@@ -2053,6 +2063,9 @@ export class PipelineOrchestrator {
       !explicitModel &&
       !comboId &&
       !normalizedRequest.routerOptions?.forceTier &&
+      // A tier directive is the user's tier choice for this turn: neither the
+      // 5A lite probe nor the 5B escalation may override it (ADR-0011 §5).
+      !tierDirectiveManual &&
       // A mode pin may gain the structured-output floor only from the lite
       // lead: quality mode is pinned to pro, and a lite-first cascade would
       // downgrade it. Smart (no modeTier) keeps the original behaviour. A
@@ -2536,7 +2549,15 @@ export class PipelineOrchestrator {
           escalateTier
         );
 
-        const plusRaw = this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder });
+        const plusHealthy = this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder });
+        // Health fallback parity with 5A and the direct pool: when every
+        // escalation-tier candidate is breaker-open the full pool enters the
+        // chain so executeCandidatePool force-tries its last candidate instead
+        // of declaring the cascade exhausted with an empty chain.
+        const plusRaw =
+          plusHealthy.length > 0
+            ? plusHealthy
+            : this.registry.getCandidateModelsForTier(escalateTier, false, { costOrder });
         const plusFiltered = filterCapableModels(plusRaw, effectiveCaps);
         const plusPreSkips: StructuralSkip[] = plusFiltered.skipped.map(({ model: m, missing }) => ({
           model: m.id,
@@ -2811,6 +2832,8 @@ export class PipelineOrchestrator {
           !normalizedRequest.routerOptions?.forceTier &&
           (modeTier === undefined || (modeTier === 'lite' && costEscalation !== 'never')) &&
           tierCrossPolicy === 'allow_escalate' &&
+          // A tier directive's manual choice never escalates (ADR-0011 §5).
+          !tierDirectiveManual &&
           actualTier === 'lite';
       }
 
@@ -3938,7 +3961,14 @@ export class PipelineOrchestrator {
       // ceiling is only the default. `accessTier` and the effort translation
       // follow the tier the model is actually being tried from.
       const tailTier = opts.escalateTier ?? COST_MODE_TIER_CEILING;
-      for (const m of this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true })) {
+      // Health fallback parity with the tier pools above: an all-tripped
+      // escalation tier still enters the chain so the loop's last-candidate
+      // force-try rule applies instead of silently dropping escalation.
+      const tailHealthy = this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true });
+      const tailPool = tailHealthy.length > 0
+        ? tailHealthy
+        : this.registry.getCandidateModelsForTier(tailTier, false, { costOrder: opts.costOrder === true });
+      for (const m of tailPool) {
         if (!candidateList.some(c => c.model.id === m.id))
           candidateList.push({ model: m, accessTier: tailTier, effortMap: this.registry.effortMapFor(m, tailTier) });
       }
@@ -4085,8 +4115,9 @@ export class PipelineOrchestrator {
       degradedMediaKinds = [];
       // A lite candidate may hand an over-window request to the escalation
       // tail (plus under the cost ceiling). Only auto/cost lite-lead chains
-      // set allowEscalate; explicit models, forceTier, and costEscalation:'never'
-      // stay pinned and never enter this path.
+      // set allowEscalate; explicit models, forceTier, costEscalation:'never'
+      // and a tier directive (pin or moved step) stay pinned and never enter
+      // this path.
       const contextEscalationAllowed =
         opts.allowEscalate &&
         opts.tier === 'lite' &&
@@ -4856,8 +4887,8 @@ export class PipelineOrchestrator {
           // routing fact (this request does not fit this tier), not upstream
           // health evidence: hand it to the escalation tail like a gateway-side
           // context skip. Never after the relay committed (no second copy) and
-          // never on an explicit/forced/costEscalation:'never' pin (their
-          // allowEscalate is false).
+          // never on an explicit/forced/costEscalation:'never'/tier-directive
+          // pin (their allowEscalate is false).
           const contextOverflowEscalation =
             contextEscalationAllowed &&
             !clientAborted &&
