@@ -40,10 +40,10 @@ function reg(byTier: Record<string, string[]>): ProviderRegistry {
 }
 
 describe('virtual context windows (ADR-0041)', () => {
-  it('declares the fixed table and derives auto as the smallest rung', () => {
+  it('declares the fixed table and derives auto as the plus rung', () => {
     expect(VIRTUAL_CONTEXT_WINDOWS).toEqual({ lite: 128_000, plus: 200_000, pro: 400_000, ultra: 1_000_000 });
-    expect(AUTO_CONTEXT_WINDOW).toBe(128_000);
-    expect(virtualContextWindow('auto')).toBe(128_000);
+    expect(AUTO_CONTEXT_WINDOW).toBe(200_000);
+    expect(virtualContextWindow('auto')).toBe(200_000);
     expect(virtualContextWindow('ultra')).toBe(1_000_000);
     expect(virtualContextWindow('some-model')).toBeUndefined();
   });
@@ -62,11 +62,11 @@ describe('virtual context windows (ADR-0041)', () => {
     }
   });
 
-  it('auto publishes the declared minimum of the rungs, not the members', async () => {
+  it('auto publishes the declared plus window, not the members', async () => {
     const registry = reg({ lite: ['p/small'], ultra: ['p/big'] });
     const env = await tierAliasEnvelope(registry, listCatalog, 'auto');
     expect(env.memberCount).toBe(2);
-    expect(env.contextWindow).toBe(128_000);
+    expect(env.contextWindow).toBe(200_000);
   });
 
   it('an EMPTY rung still publishes its declared window', async () => {

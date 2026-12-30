@@ -286,8 +286,8 @@ describe('VS Code client adapter', () => {
       expect.objectContaining({
         id: 'auto',
         name: 'Auto',
-        contextWindow: 128_000,
-        maxOutputTokens: 12_800,
+        contextWindow: 200_000,
+        maxOutputTokens: 16_000,
       }),
     ]);
   });

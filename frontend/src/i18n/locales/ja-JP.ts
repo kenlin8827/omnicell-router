@@ -2944,7 +2944,7 @@ export const jaJP: TranslationDict = {
     capAdminBytes: 'コンソール上限 (MiB)',
     bodyLimitsHint: 'デコード後のボディ上限。推論用（全プロトコル線、エージェント CLI を含む）とコンソール用の 2 つ。超過 → 413。再起動が必要。',
     autoResyncFollowCatalogs: 'モデルリストを自動同期',
-    autoResyncFollowCatalogsHint: 'オン（既定）のとき、キーの権限変更やプール再構築で follow クライアントのモデルリストと Follow キーのプラグインを書き換えます。実行中のアプリはアイドル後に反映。再起動不要。',
+    autoResyncFollowCatalogsHint: 'オン（既定）のとき、キーの権限変更、プール再構築、モデルメタデータの変更で follow クライアントのモデル一覧、他の接続済みクライアントの記録済みモデル選択（メタデータのみ更新）、Follow キーのプラグインを書き換えます。実行中のアプリはアイドル後に反映。再起動不要。',
     sysoneModelLabel: 'System One 既定モデル',
     sysoneModelUnset: '未設定',
     sysoneModelHint: 'model 未指定の /v1/systemone リクエストに応答し、judge.model が空なら ルーティング判定モデルも兼ねます。モデル・combo・ティア別名のいずれも指定可。候補を順に呼び、systemone.timeoutMs の予算内でいずれかが応答すればそこで終了し、実際に応答したモデル名が返ります。',

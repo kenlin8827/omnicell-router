@@ -1,7 +1,7 @@
 import type { ProviderRegistry } from '../../providers/registry.js';
 import type { CatalogModel, CatalogProviderRecord } from '../../opencode/catalog/types.js';
 import { modelSupportsEfforts, type ReasoningEffort } from '../../types/router.js';
-import { comboEnvelope, tierAliasEnvelope } from '../../providers/virtual-meta.js';
+import { comboEnvelope, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
 import { resolveModel } from '../../providers/model-resolution.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -31,9 +31,9 @@ export interface ClientModelMeta {
 /**
  * Gateway-side dependency seam for client-hook metadata. The server injects
  * its live registry + catalog at boot; the standalone CLI leaves it unset —
- * there the adapters fall back to static alias declarations and bare entries
- * (nothing to resolve against). Module state, last injection wins: the
- * isolated test runner gives every file its own process.
+ * there virtual aliases still carry their declared windows while concrete ids
+ * fall back to bare entries (nothing to resolve against). Module state, last
+ * injection wins: the isolated test runner gives every file its own process.
  */
 export interface GatewayMetaDeps {
   registry: ProviderRegistry;
@@ -103,6 +103,16 @@ export function piThinkingLevelMap(supported?: readonly ReasoningEffort[]): Reco
     high: has('high') ? 'high' : null,
     xhigh: has('xhigh') ? 'xhigh' : null,
     max: has('max') ? 'max' : null,
+  };
+}
+
+/** Declared metadata for a virtual alias, independent of a live registry. */
+function declaredVirtualMeta(id: string): ClientModelMeta {
+  const contextWindow = virtualContextWindow(id);
+  return {
+    ...(contextWindow ? { contextWindow } : {}),
+    reasoning: true,
+    thinkingLevelMap: piThinkingLevelMap(),
   };
 }
 
@@ -182,16 +192,21 @@ async function findCatalogModel(
  * display fields (name / context / max output / modalities) come from the
  * catalog. Combo ids resolve as dynamic targets (permissive full ladder —
  * each member is clamped per request); variant sibling ids declare
- * reasoning:false, the variant id itself pins the effort. Ids resolving to
- * nothing are absent from the result — the caller writes a bare entry.
- * Unknown/unavailable catalog never throws: metadata is best-effort display
- * data, a resolver failure must not fail the client setup.
+ * reasoning:false, the variant id itself pins the effort. Virtual aliases
+ * resolve their declared windows even without a live registry; any other id
+ * resolving to nothing is absent from the result — the caller writes a bare
+ * entry. Unknown/unavailable catalog never throws: metadata is best-effort
+ * display data, a resolver failure must not fail the client setup.
  */
 export async function resolveClientModelMeta(ids: string[]): Promise<Record<string, ClientModelMeta>> {
-  const deps = metaDepsSource?.();
   const unique = [...new Set(ids.map((id) => (id || '').trim()).filter(Boolean))];
   const out: Record<string, ClientModelMeta> = {};
-  if (!deps || unique.length === 0) return out;
+  if (unique.length === 0) return out;
+  const deps = metaDepsSource?.();
+  if (!deps) {
+    for (const id of unique) if (VIRTUAL_AUTO_IDS.has(id)) out[id] = declaredVirtualMeta(id);
+    return out;
+  }
 
   const registry = deps.registry;
   const combos = new Set(registry.getCombos().map((c) => c.id));
@@ -199,13 +214,14 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
   const catalogList = deps.catalogList;
 
   for (const id of unique) {
+    const declared = VIRTUAL_AUTO_IDS.has(id) ? declaredVirtualMeta(id) : undefined;
     try {
       if (VIRTUAL_AUTO_IDS.has(id)) {
         // Static base (name/ladder) stays in the caller (pi.ts PI_ALIAS_META);
         // the aggregated tier-member envelope rides on top when a registry is
         // live. Effort ladder stays the permissive full map — see virtual-meta.
         const env = await tierAliasEnvelope(registry, catalogList, id);
-        out[id] = { ...envToDisplayMeta(env), reasoning: true, thinkingLevelMap: piThinkingLevelMap() };
+        out[id] = { ...declared, ...envToDisplayMeta(env), reasoning: true, thinkingLevelMap: piThinkingLevelMap() };
         continue;
       }
       if (combos.has(id)) {
@@ -252,7 +268,9 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
         };
       }
     } catch {
-      // best-effort — an unresolvable id stays absent (bare entry)
+      // best-effort — an unresolvable concrete id stays absent (bare entry);
+      // a virtual alias keeps its declared window.
+      if (declared) out[id] = declared;
     }
   }
   return out;

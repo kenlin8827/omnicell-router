@@ -1537,7 +1537,9 @@ export interface ClientProfileMemoryEntry {
    *  boot migration renames it), `'follow'` derives the extra-model set from
    *  the selected API key's effective access, `'custom'` keeps the manual
    *  picker. The displayed label lives in the i18n tables under
-   *  `clients.modelMode*`. UI-only — the hook still writes a static snapshot. */
+   *  `clients.modelMode*`. The hook writes a static list snapshot; on a pool
+   *  rebuild default/custom snapshots are replayed to refresh model metadata
+   *  (list unchanged), while follow snapshots also rewrite the list. */
   modelMode?: 'default' | 'custom' | 'follow';
   /** Last-written gateway key id (apiKeys[].id). The client-hook setup ALWAYS
    *  writes the selected key (client config backups cover regrets); the form
@@ -1712,6 +1714,8 @@ export interface RouterConfig {
    * When true (default), Key `modelAccess` / model-pool mutations event-drive a
    * rewrite of every hooked follow-mode client catalog and every gateway
    * plugin with `modelListMode=follow` (disk `client.autoResyncFollowCatalogs`).
+   * A pool rebuild also refreshes model metadata in other config-hook snapshots
+   * while replaying their recorded model list unchanged.
    * Hot-readable — no restart. Not a profile write-through (ADR-0031).
    */
   autoResyncFollowCatalogs?: boolean;

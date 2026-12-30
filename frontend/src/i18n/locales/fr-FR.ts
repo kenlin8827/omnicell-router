@@ -2944,7 +2944,7 @@ export const frFR: TranslationDict = {
     capAdminBytes: 'Plafond console (MiB)',
     bodyLimitsHint: 'Plafond du corps décodé : un pour l’inférence (tous les câbles, jambe CLI agent incluse), un pour la console. Dépassement → 413. Redémarrage requis.',
     autoResyncFollowCatalogs: 'Synchroniser les listes de modèles automatiquement',
-    autoResyncFollowCatalogsHint: 'Activé (défaut) : un changement de politique de clé ou une reconstruction du pool réécrit les listes de modèles des clients en mode follow et les plugins en Follow. Les apps en cours attendent l’inactivité. À chaud.',
+    autoResyncFollowCatalogsHint: 'Activé (défaut) : un changement de politique de clé, une reconstruction du pool ou une modification des métadonnées de modèles réécrit les listes de modèles des clients en mode follow, la sélection de modèles enregistrée des autres clients connectés (métadonnées uniquement) et les plugins en Follow. Les apps en cours attendent l’inactivité. À chaud.',
     sysoneModelLabel: 'Modèle par défaut de System One',
     sysoneModelUnset: 'non défini',
     sysoneModelHint: 'Répond aux requêtes /v1/systemone sans modèle et sert de modèle de décision du juge quand judge.model est vide. Modèle, combo ou alias de palier : les candidats sont appelés dans l\'ordre jusqu\'à ce que l\'un réponde dans systemone.timeoutMs ; la réponse nomme le modèle ayant réellement répondu.',

@@ -1,11 +1,17 @@
 /**
- * Follow-catalog auto-resync — event-driven rewrite of follow-mode snapshots.
+ * Follow-catalog auto-resync — event-driven rewrite of model snapshots.
  *
  * Triggers (callers): API key `modelAccess` edits (`reason: 'key'`) and live
  * model-pool rebuilds (`reason: 'pool'`). enabled / expiry / delete do not fire
  * — they only affect auth. Debounced, not polled. Targets:
  *   - config hooks with clientProfileMemory.modelMode === 'follow' + hooked
  *   - gateway plugins with modelListMode === 'follow' + bound key
+ *   - on a pool rebuild, every other console-hooked config client (default /
+ *     custom memory) whose resolved model metadata drifted — the selected list
+ *     is replayed unchanged, only the embedded per-model metadata is refreshed
+ *
+ * Fingerprints include resolved model metadata (not only ids), so a catalog /
+ * registry metadata-only change still rewrites the config.
  *
  * Auto path never sets acknowledgeRunning — running clients land in `pending`.
  * No background retry loop: debounce coalesces bursts; open issues wait for a
@@ -18,13 +24,17 @@ import {
   DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
   FOLLOW_CATALOG_KEY_DEBOUNCE_MS,
   FOLLOW_CATALOG_POOL_DEBOUNCE_MS,
+  PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT,
 } from '../../config/defaults.js';
 import { loadConfig, saveConfig } from '../../config/index.js';
 import type { ClientProfileMemoryEntry } from '../../config/types.js';
 import { isApiKeyUsable, listApiKeys } from '../../auth/api-keys.js';
 import { allowedFollowLists, buildKeyModelsView } from '../../auth/key-models.js';
 import type { ProviderRegistry } from '../../providers/registry.js';
+import { AUTO_CONTEXT_WINDOW } from '../../providers/virtual-meta.js';
+import { VIRTUAL_AUTO_IDS } from '../types.js';
 import { getClientAdapter, getAllClientAdapters, setupClient } from './index.js';
+import { resolveClientModelMeta } from './model-meta.js';
 
 export type FollowCatalogSyncReason = 'key' | 'pool';
 
@@ -101,8 +111,63 @@ export function isFollowCatalogAutoResyncEnabled(): boolean {
   return DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS;
 }
 
-function fingerprintOf(ids: string[]): string {
-  return [...ids].sort().join('\n');
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+async function configFingerprint(input: {
+  selectionIds: string[];
+  extraIds?: string[];
+  extraModels: string[];
+  virtualModels?: string[];
+  models?: Record<string, string>;
+  agentModels?: Record<string, string>;
+  contextWindow?: number;
+}): Promise<string> {
+  const ids = [
+    ...new Set(
+      [
+        ...input.selectionIds,
+        ...(input.extraIds ?? []),
+        ...Object.values(input.models ?? {}),
+        ...Object.values(input.agentModels ?? {}),
+      ]
+        .map((id) => (id || '').trim())
+        .filter(Boolean)
+    ),
+  ].sort();
+  const meta = await resolveClientModelMeta(ids);
+  return canonicalJson({
+    ids,
+    extraModels: input.extraModels,
+    virtualModels: input.virtualModels ?? null,
+    models: input.models
+      ? Object.entries(input.models).sort(([a], [b]) => a.localeCompare(b))
+      : null,
+    agentModels: input.agentModels
+      ? Object.entries(input.agentModels).sort(([a], [b]) => a.localeCompare(b))
+      : null,
+    contextWindow: input.contextWindow ?? null,
+    metadata: ids.map((id) => [id, meta[id] ?? null]),
+  });
+}
+
+async function gatewayModelsFingerprint(models: string[]): Promise<string> {
+  const ids = [...new Set(models)].sort();
+  const meta = await resolveClientModelMeta(ids);
+  return canonicalJson({
+    models,
+    metadata: ids.map((id) => [id, meta[id] ?? null]),
+  });
 }
 
 function issueKey(kind: TargetKind, id: string): string {
@@ -280,7 +345,10 @@ async function runFollowCatalogSyncInner(opts: RunOpts): Promise<FollowCatalogSy
 
   const mem = loadConfig().clientProfileMemory || {};
   for (const [name, entry] of Object.entries(mem)) {
-    if (entry?.modelMode !== 'follow' || !entry.apiKeyId) continue;
+    if (!entry?.apiKeyId) continue;
+    // Key edits only touch follow lists; pool rebuilds also are the event
+    // that can carry model-metadata drift for default/custom snapshots.
+    if (entry.modelMode !== 'follow' && opts.reason !== 'pool') continue;
     if (opts.reason === 'key' && opts.keyId && entry.apiKeyId !== opts.keyId) continue;
     await syncConfigClient(name, entry.apiKeyId, registry, run, false);
   }
@@ -301,16 +369,37 @@ async function syncConfigClient(
   // Checked here, not only in the caller's loop: a manual retry arrives from the
   // issue map, which a leave-follow edit that bypassed the stamp never visited.
   const memEntry = (loadConfig().clientProfileMemory || {})[name];
-  if (memEntry?.modelMode !== 'follow') {
+  if (!memEntry) {
     clearIssue('client', name);
     fingerprints.delete(issueKey('client', name));
     run.skipped += 1;
     return;
   }
+  const followMode = memEntry.modelMode === 'follow';
   const adapter = getClientAdapter(name);
   if (!adapter) {
     run.skipped += 1;
     return;
+  }
+  if (!followMode) {
+    if (adapter.hookKind !== 'config' || adapter.catalogPlugin || adapter.modelMetadataSync === false) {
+      clearIssue('client', name);
+      run.skipped += 1;
+      return;
+    }
+    // Legacy memory without a mode, or a custom list whose applied selection
+    // was never recorded, cannot be replayed without wiping the operator's
+    // model list — leave it to a manual re-hook.
+    if (
+      memEntry.modelMode === undefined ||
+      (memEntry.modelMode === 'custom' &&
+        !Array.isArray(memEntry.extraModels) &&
+        !Array.isArray(memEntry.virtualModels))
+    ) {
+      clearIssue('client', name);
+      run.skipped += 1;
+      return;
+    }
   }
   let status;
   try {
@@ -330,42 +419,110 @@ async function syncConfigClient(
 
   const keys = listApiKeys(false);
   const key = keys.find((k) => k.id === apiKeyId);
-  if (!key || !isApiKeyUsable(key)) {
+  if (followMode && (!key || !isApiKeyUsable(key))) {
     run.failed += 1;
     run.errors.push({ target: name, reason: 'api_key_unusable' });
     noteIssue('client', name, 'failed', 'api_key_unusable', apiKeyId);
     return;
   }
-
-  const view = buildKeyModelsView(apiKeyId, registry);
-  if (view.status === 'error') {
-    run.failed += 1;
-    run.errors.push({ target: name, reason: view.message });
-    noteIssue('client', name, 'failed', view.message, apiKeyId);
+  if (!followMode && !key) {
+    clearIssue('client', name);
+    fingerprints.delete(issueKey('client', name));
+    run.skipped += 1;
     return;
   }
-  const { extraModels, virtualModels, allAllowedIds } = allowedFollowLists(view);
-  const fp = fingerprintOf(allAllowedIds);
+
+  let extraModels: string[];
+  let virtualModels: string[] | undefined;
+  let selectionIds: string[];
+  if (followMode) {
+    const view = buildKeyModelsView(apiKeyId, registry);
+    if (view.status === 'error') {
+      run.failed += 1;
+      run.errors.push({ target: name, reason: view.message });
+      noteIssue('client', name, 'failed', view.message, apiKeyId);
+      return;
+    }
+    const lists = allowedFollowLists(view);
+    extraModels = lists.extraModels;
+    virtualModels = lists.virtualModels;
+    selectionIds = lists.allAllowedIds;
+  } else if (memEntry.modelMode === 'custom') {
+    extraModels = Array.isArray(memEntry.extraModels) ? memEntry.extraModels : [];
+    virtualModels = Array.isArray(memEntry.virtualModels) ? memEntry.virtualModels : undefined;
+    selectionIds = [
+      ...extraModels,
+      ...(virtualModels ?? [...VIRTUAL_AUTO_IDS]),
+      ...Object.values(memEntry.models ?? {}),
+      ...Object.values(memEntry.agentModels ?? {}),
+    ];
+  } else {
+    extraModels = [];
+    virtualModels = undefined;
+    selectionIds = [
+      ...[...VIRTUAL_AUTO_IDS],
+      ...Object.values(memEntry.models ?? {}),
+      ...Object.values(memEntry.agentModels ?? {}),
+    ];
+  }
+  // Adapters may materialize metadata for ids outside the recorded selection
+  // (Codex appends routable stock rows; Claude derives its window from every
+  // live slot env). Fingerprint those too, or their drift stays invisible.
+  const extraIds: string[] = [];
+  for (const slot of status.modelSlots ?? []) {
+    const value = (slot.value || '').trim();
+    if (value) extraIds.push(value);
+  }
+  if (adapter.modelMetadataIds) {
+    try {
+      extraIds.push(...(await adapter.modelMetadataIds()));
+    } catch {
+      // Best-effort: the adapter's setup still resolves what it needs.
+    }
+  }
+  const rawContext =
+    typeof memEntry.contextWindow === 'number' && memEntry.contextWindow > 0
+      ? memEntry.contextWindow
+      : undefined;
+  const contextWindow = rawContext === PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT
+    ? AUTO_CONTEXT_WINDOW
+    : rawContext;
+  const fp = await configFingerprint({
+    selectionIds,
+    extraIds,
+    extraModels,
+    virtualModels,
+    models: memEntry.models,
+    agentModels: memEntry.agentModels,
+    contextWindow,
+  });
   if (fingerprints.get(issueKey('client', name)) === fp) {
     clearIssue('client', name);
     run.skipped += 1;
     return;
   }
-  // Cold process: adapters usually echo concrete extras only — never stamp the
-  // full (extras+virtuals) fingerprint from an extras-only match, or virtual
-  // drift would be skipped forever after the first post-restart pass.
+  // Cold process: rewrite once to catch drift that landed while the gateway
+  // was down. The metadata is part of the fingerprint, so a catalog/registry
+  // metadata-only change triggers the same rewrite even when ids are unchanged.
 
-  const result = await setupClient(name, {
-    apiKey: key.key,
-    extraModels,
-    virtualModels,
-    ...(memEntry.models ? { models: memEntry.models } : {}),
-    ...(memEntry.agentModels ? { agentModels: memEntry.agentModels } : {}),
-    ...(typeof memEntry.contextWindow === 'number' && memEntry.contextWindow > 0
-      ? { contextWindow: memEntry.contextWindow }
-      : {}),
-    ...(acknowledgeRunning ? { acknowledgeRunning: true } : {}),
-  });
+  let result: Awaited<ReturnType<typeof setupClient>>;
+  try {
+    result = await setupClient(name, {
+      apiKey: key!.key,
+      extraModels,
+      ...(virtualModels !== undefined ? { virtualModels } : {}),
+      ...(memEntry.models ? { models: memEntry.models } : {}),
+      ...(memEntry.agentModels ? { agentModels: memEntry.agentModels } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(acknowledgeRunning ? { acknowledgeRunning: true } : {}),
+    }, { autoResync: true });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    run.failed += 1;
+    run.errors.push({ target: name, reason });
+    noteIssue('client', name, 'failed', reason, apiKeyId);
+    return;
+  }
 
   if (!result.success) {
     if (result.reasonCode === 'ide_running') {
@@ -481,16 +638,16 @@ async function syncGatewayPlugin(
     return;
   }
   const models = view.models.filter((m) => m.allowed).map((m) => m.id);
-  const fp = fingerprintOf(models);
-  const current = Array.isArray(cfg.values.models)
-    ? cfg.values.models.map((id) => String(id).replace(/^ocr\//, ''))
-    : [];
-  if (fingerprints.get(issueKey('gateway', pluginId)) === fp || fingerprintOf(current) === fp) {
-    fingerprints.set(issueKey('gateway', pluginId), fp);
+  const fp = await gatewayModelsFingerprint(models);
+  if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;
     return;
   }
+  // Cold process always rewrites once: the plugin config stores ids only, so a
+  // metadata-only drift cannot be inferred from the file; refreshing the owned
+  // model surface on the first pass catches it. Subsequent passes compare the
+  // metadata-inclusive fingerprint.
   try {
     await host.applyPluginConfig(pluginId, { ...cfg.values, models });
     for (const adapter of getAllClientAdapters()) {
@@ -523,7 +680,12 @@ export function stampClientProfileMemory(
   const cfg = loadConfig();
   const mem = { ...(cfg.clientProfileMemory || {}) };
   const prev = mem[clientName] || {};
-  mem[clientName] = { ...prev, ...patch };
+  // A console setup stamps undefined for omitted fields (e.g. virtualModels
+  // back to adapter default); strip those keys so the merged entry clears
+  // them instead of carrying a stale previous-mode selection across.
+  mem[clientName] = Object.fromEntries(
+    Object.entries({ ...prev, ...patch }).filter(([, value]) => value !== undefined)
+  );
   saveConfig({ clientProfileMemory: mem });
   // Leave-follow: drop card issue + fingerprint so a prior pending/fail does not linger.
   if (patch.modelMode !== undefined && patch.modelMode !== 'follow') {

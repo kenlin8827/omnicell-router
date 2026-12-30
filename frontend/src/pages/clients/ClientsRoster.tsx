@@ -39,9 +39,15 @@ import { pluginClientText } from '../../lib/warnings';
 import { buildModelOptions } from '../../lib/gateway-models';
 import { useI18n } from '../../i18n/I18nContext';
 import { FONT_MONO } from '../../lib/fonts';
+import { DEFAULT_CLIENT_CONTEXT_WINDOW, VIRTUAL_CONTEXT_WINDOWS } from '../../lib/defaults';
 import type { ClientsCore } from './useClientsCore';
 import { clientMatchesFilter } from './shared';
 import { ICON_SIZE } from '../../lib/icon-size';
+
+/** Human-readable token count for the client context-window picker. */
+function formatContextWindow(tokens: number): string {
+  return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${tokens / 1_000}K`;
+}
 
 /**
  * ClientsRoster — the access-mode roster shared by the config and proxy tabs:
@@ -121,11 +127,23 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
   } = core;
 
   const ctxOptions = [
-    { value: '262144', label: `256K ${t('clients.ctxDefault')}` },
-    { value: '131072', label: '128K' },
-    { value: '200000', label: '200K' },
-    { value: '1048576', label: '1M' },
+    {
+      value: String(DEFAULT_CLIENT_CONTEXT_WINDOW),
+      label: `${formatContextWindow(DEFAULT_CLIENT_CONTEXT_WINDOW)} ${t('clients.ctxDefault')}`,
+    },
+    { value: String(VIRTUAL_CONTEXT_WINDOWS.lite), label: formatContextWindow(VIRTUAL_CONTEXT_WINDOWS.lite) },
+    { value: String(VIRTUAL_CONTEXT_WINDOWS.ultra), label: formatContextWindow(VIRTUAL_CONTEXT_WINDOWS.ultra) },
   ];
+  /** Keep an older explicit window visible instead of rendering a blank
+   *  Combobox for a value outside the current preset ladder. */
+  const ctxOptionsFor = (value: string) => {
+    if (ctxOptions.some((option) => option.value === value)) return ctxOptions;
+    const tokens = Number(value);
+    return [
+      ...ctxOptions,
+      { value, label: Number.isFinite(tokens) && tokens > 0 ? formatContextWindow(tokens) : value },
+    ];
+  };
   /** One slot's model picker (adapter slot layouts and the generic slot grid
    *  render the same control — only the layout differs). */
   const slotPicker = (c: ClientStatus, s: { key: string }) => (
@@ -293,8 +311,8 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
             CURRENTLY SELECTED key — the setup payload resolves its plaintext
             and resync:true re-snapshots that key's model list (follow mode)
             and re-resolves alias metadata from the gateway, while keeping the
-            remembered context-window hint instead of stamping the 262144
-            default over it. Setup is idempotent (the adapters' `_ocr_previous_*`
+            remembered context-window hint instead of stamping the default
+            context window over it. Setup is idempotent (the adapters' `_ocr_previous_*`
             guards make the second pass a pure overwrite). This is also the act
             that refreshes the activity ledger's lastSetupAt, so a re-hooked
             client floats up in the dynamic roster order. */}
@@ -913,11 +931,16 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                       {adapter?.contextWindow && (
                   <div>
                     <div className="client-label">{t('clients.contextWindow')}</div>
-                    <Combobox
-                      value={ctxSel[c.name] || '262144'}
-                      onChange={v => setCtxSel(prev => ({ ...prev, [c.name]: v }))}
-                      options={ctxOptions}
-                    />
+                    {(() => {
+                      const value = ctxSel[c.name] || String(DEFAULT_CLIENT_CONTEXT_WINDOW);
+                      return (
+                        <Combobox
+                          value={value}
+                          onChange={v => setCtxSel(prev => ({ ...prev, [c.name]: v }))}
+                          options={ctxOptionsFor(value)}
+                        />
+                      );
+                    })()}
                   </div>
                 )}
                 {supportsExtraModels(c.name) && (() => {

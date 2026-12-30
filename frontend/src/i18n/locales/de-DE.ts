@@ -2944,7 +2944,7 @@ export const deDE: TranslationDict = {
     capAdminBytes: 'Konsolen-Limit (MiB)',
     bodyLimitsHint: 'Limit für den dekodierten Body: eines für Inferenz (alle Leitungen, inkl. Agent-CLI-Seite), eines für die Konsole. Überschritten → 413. Neustart nötig.',
     autoResyncFollowCatalogs: 'Modelllisten automatisch synchronisieren',
-    autoResyncFollowCatalogsHint: 'Wenn aktiv (Standard): Key-Regeländerung oder Pool-Neuaufbau schreibt die Modelllisten der Follow-Clients und die Follow-Key-Plugins neu. Laufende Apps warten auf Leerlauf. Sofort wirksam.',
+    autoResyncFollowCatalogsHint: 'Wenn aktiv (Standard): Änderungen an der Key-Richtlinie, ein Pool-Neuaufbau oder geänderte Modell-Metadaten schreiben die Modelllisten der Follow-Clients, die gespeicherten Modellauswahlen anderer verbundener Clients (nur Metadaten) und die Follow-Key-Plugins neu. Laufende Apps warten auf Leerlauf. Sofort wirksam.',
     sysoneModelLabel: 'System-One-Standardmodell',
     sysoneModelUnset: 'nicht gesetzt',
     sysoneModelHint: 'Beantwortet /v1/systemone-Anfragen ohne Modell – und das Routing-Judge-Modell, wenn judge.model leer ist. Modell, Combo oder Tier-Alias: die Kandidaten werden der Reihe nach gewählt, bis einer innerhalb von systemone.timeoutMs antwortet; die Antwort nennt das tatsächlich geantwortete Modell.',

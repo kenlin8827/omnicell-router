@@ -313,6 +313,18 @@ export interface ClientAdapter {
    */
   launchVerbs?(): ClientLaunchVerb[];
   /**
+   * Set false when this config hook writes no per-model catalog metadata, so a
+   * pool-rebuild metadata refresh would be a no-op or disruptive (BrowserKitten's
+   * bridge state requires an extension reload). Default: true for config hooks.
+   */
+  modelMetadataSync?: boolean;
+  /**
+   * Extra model ids this hook materializes or derives metadata from beyond the
+   * console's recorded selection (e.g. appended official catalog rows,
+   * untouched config slot envs). Unioned into the auto-sync metadata fingerprint.
+   */
+  modelMetadataIds?(): Promise<string[]> | string[];
+  /**
    * Plugin id that owns this client's MODEL SURFACE, when that surface is not
    * the hook's own config (a `client-gateway` package's catalog editor).
    * Declared by the adapter, so the console never carries a client→plugin

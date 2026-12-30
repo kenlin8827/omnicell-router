@@ -50,12 +50,28 @@ request) but wrong for a tier alias:
 | `plus` | 200 000 |
 | `pro` | 400 000 |
 | `ultra` | 1 000 000 |
-| `auto` | 128 000 — the MIN of the four rungs, computed from the table |
+| `auto` | 200 000 — the `plus` rung, declared from the table |
 
 `VIRTUAL_CONTEXT_WINDOWS` in `backend/src/providers/virtual-meta.ts` is the
-only declaration. `AUTO_CONTEXT_WINDOW` is derived from it (`Math.min` over
-`TIER_LADDER`), never typed as a second literal. `virtualContextWindow(alias)`
-is the lookup every producing surface uses; no surface re-declares a number.
+only declaration. `AUTO_CONTEXT_WINDOW` is derived from it
+(`VIRTUAL_CONTEXT_WINDOWS.plus`), never typed as a second literal.
+`virtualContextWindow(alias)` is the lookup every producing surface uses; no
+surface re-declares a number.
+
+### `auto` and cost-mode lite overflow
+
+`auto`'s default smart path serves `plus`, and the judge only raises above it,
+so its declared window is the `plus` rung (200K). Cost mode still pins `auto` to
+`lite` so cheap simple requests are not overpriced; when an `auto`/cost
+lite-lead request does not fit a lite candidate, the gateway escalates to the
+bounded escalation tier (`plus` under `COST_MODE_TIER_CEILING`) instead of
+serving a 128K window under a 200K declaration. Escalation applies only to the
+auto lite-lead path (`allowEscalate`): a concrete explicit model, a client
+`forceTier`, or `costEscalation: 'never'` is never substituted. The gateway
+attempts compression first; a lite candidate whose known window (or gateway
+context budget) cannot fit, or an upstream context-window refusal before any
+stream is committed, becomes a structural skip and the escalation tail serves
+the request. Explicit pins keep their own tier/window contract.
 
 ### Four rules
 
@@ -113,6 +129,19 @@ is the lookup every producing surface uses; no surface re-declares a number.
   That is accepted deliberately (rule 2): the rung is the routing promise, the
   per-request clamp is the safety net, and a weak member is an operator
   configuration error to surface, not a number to hide behind.
+- `auto` publishes 200K while cost mode still keeps small requests on lite; an
+  over-window lite attempt becomes a structural skip to the escalation tail and
+  the trace reports the actually served model and tier.
+- The console client-setup context-window choices take their lite/plus/ultra
+  values (128K = 128000, 200K, 1M) from the frontend mirror of
+  `VIRTUAL_CONTEXT_WINDOWS`, not from re-typed binary literals; the unpicked
+  client override default is the plus rung (200K), matching `auto` so the
+  console's untouched picker cannot exceed the declared contract; a previously
+  stored 256K default (262144) is normalized to it on read and when replayed
+  by auto-resync. Virtual aliases
+  resolve their declared windows even without a live registry (standalone CLI).
+  Claude's fleet hint includes `auto`'s declared window when an auto slot is
+  explicitly configured, and caps an oversized explicit hint at that 200K.
 - The 200K DEFAULT tier is CLIENT product policy, not a gateway fact:
   `cursor-gateway` and `qoder-gateway` both publish it as the normal-mode window
   because their vendor catalogs do (Cursor's grok-4.7: 256K normal / 500K max;
@@ -136,6 +165,10 @@ is the lookup every producing surface uses; no surface re-declares a number.
 - `backend/tests/providers/virtual-context-windows.test.ts` — envelope windows
   for `auto` / `lite` / `plus` / `pro` / `ultra` (declared) and combos (safe
   min).
+- `backend/tests/pipeline/context-escalation.test.ts` — cost-mode auto keeps
+  lite for a fitting request, escalates gateway/upstream context overflow to
+  plus, and leaves explicit models, `forceTier`, and `costEscalation: 'never'`
+  unsubstituted.
 - `backend/tests/surfaces/gateway-catalog.test.ts` — virtual capabilities
   advertise the declared `contextWindow` (a `pro` row reports 400K, not a
   member's 1M).

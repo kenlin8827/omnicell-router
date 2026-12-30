@@ -283,7 +283,8 @@ export function currentLaunchVerb(verb: string): string | undefined {
 
 export async function setupClient(
   name: string,
-  options?: Parameters<ClientAdapter['setup']>[0]
+  options?: Parameters<ClientAdapter['setup']>[0],
+  meta?: { autoResync?: boolean },
 ): Promise<ClientActionResult> {
   // Plugin-contributed hooks (e.g. the packaged OpenCode proxy mode) are only
   // resolvable once the plugin host has run in this process.
@@ -323,7 +324,9 @@ export async function setupClient(
   // it has sent any traffic.
   if (result.success) {
     rosterCache.at = 0;
-    noteClientSetup(name);
+    // Background metadata resyncs must not make every hooked client look
+    // freshly set up (lastSetupAt drives roster ordering).
+    if (!meta?.autoResync) noteClientSetup(name);
   }
   return siblingNote && result.success ? { ...result, message: result.message + siblingNote } : result;
 }

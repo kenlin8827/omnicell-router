@@ -2936,7 +2936,7 @@ export const zhCN: TranslationDict = {
     capAdminBytes: '控制台面上限（MiB）',
     bodyLimitsHint: '解码后的请求体上限：推理面一条（四条协议线，含智能体 CLI 那条链路），控制台面一条。超限 413。需重启生效。',
     autoResyncFollowCatalogs: '自动同步模型列表',
-    autoResyncFollowCatalogsHint: '开启（默认）时：key 权限策略变更或模型池重建，会自动重写所有跟随模式客户端的模型列表与「跟随 Key」插件。运行中的应用等空闲后同步。热生效，无需重启。',
+    autoResyncFollowCatalogsHint: '开启（默认）时：key 权限策略变更、模型池重建或模型元数据变更，会自动重写所有跟随模式客户端的模型列表、其他已挂接客户端已记录选择中的模型元数据（列表保持不变），以及「跟随 Key」插件。运行中的应用等空闲后同步。热生效，无需重启。',
     sysoneModelLabel: 'System One 默认模型',
     sysoneModelUnset: '未设置',
     sysoneModelHint: '为未指定 model 的 /v1/systemone 请求兜底；judge.model 为空时兼作 路由判定模型。模型、combo 或梯队别名均可——按顺序逐个拨号，直到某个候选在 systemone.timeoutMs 预算内答完，回包写的是真正作答的模型。',

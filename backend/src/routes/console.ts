@@ -2645,14 +2645,37 @@ export function registerConsoleRoutes(
     const mode =
       modelMode === 'follow' || modelMode === 'custom' || modelMode === 'default' ? modelMode : undefined;
     const keyId = typeof apiKeyId === 'string' && apiKeyId.trim() ? apiKeyId.trim() : undefined;
-    if (mode || keyId || cleaned || agentModelsPayload || (Number.isFinite(cw) && cw > 0)) {
+    // A console setup carries the complete form mode: stamp the fields it
+    // applied verbatim (including undefined for fields the form omitted), so a
+    // later metadata-only resync replays the same selection — never stale
+    // extra/virtual/agent values left by a previous mode. Non-console callers
+    // keep the additive patch behavior.
+    const consoleForm = mode !== undefined;
+    if (
+      consoleForm ||
+      keyId ||
+      cleaned ||
+      agentModelsPayload ||
+      cleanedExtra !== undefined ||
+      cleanedVirtual !== undefined ||
+      (Number.isFinite(cw) && cw > 0)
+    ) {
       stampClientProfileMemory(client, {
         ...(mode ? { modelMode: mode } : {}),
         ...(keyId ? { apiKeyId: keyId } : {}),
-        ...(cleaned ? { models: cleaned } : {}),
-        ...(agentModelsPayload ? { agentModels: agentModelsPayload } : {}),
-        ...(cleanedExtra ? { extraModels: cleanedExtra } : {}),
-        ...(cleanedVirtual !== undefined ? { virtualModels: cleanedVirtual } : {}),
+        ...(consoleForm
+          ? {
+              models: cleaned,
+              agentModels: agentModelsPayload,
+              extraModels: cleanedExtra,
+              virtualModels: cleanedVirtual,
+            }
+          : {
+              ...(cleaned ? { models: cleaned } : {}),
+              ...(agentModelsPayload ? { agentModels: agentModelsPayload } : {}),
+              ...(cleanedExtra !== undefined ? { extraModels: cleanedExtra } : {}),
+              ...(cleanedVirtual !== undefined ? { virtualModels: cleanedVirtual } : {}),
+            }),
         ...(Number.isFinite(cw) && cw > 0 ? { contextWindow: Math.floor(cw) } : {}),
       });
     }
@@ -3083,6 +3106,11 @@ export function registerConsoleRoutes(
     }
     const result = saveConfig(body);
     if (!result.success) return reply.status(400).send(result);
+    // Profile-memory-only writes are the console's post-setup form snapshot,
+    // not a model/routing change: rebuilding the pool would schedule the
+    // metadata resync immediately after every manual setup.
+    const profileMemoryOnly =
+      Object.keys(body).length > 0 && Object.keys(body).every((key) => key === 'clientProfileMemory');
     // Hot-applied config sections: proxy policy (module singleton per call),
     // the capture recorder (enabled/toggles take effect immediately, no
     // gateway restart needed), custom model combos (registry re-reads the
@@ -3114,11 +3142,13 @@ export function registerConsoleRoutes(
     applyStreamingPosture(loadConfig().streaming); // streaming posture: both axes are read per request, so a save lands immediately
     orchestrator.getRegistry().applyCombos(loadConfig().combos);
     orchestrator.getRegistry().applyTierConfigNow(); // tier member lists commit immediately (no restart)
-    try {
-      await refreshDirectPool(orchestrator.getRegistry()); // provider-def sync: models/wires/chains match the defs file (no restart)
-    } catch (err) {
-      // Fail-open, but never silent: the registry keeps serving and may drift.
-      console.warn(`[console] pool resync after config save failed (registry may drift): ${(err as Error).message}`);
+    if (!profileMemoryOnly) {
+      try {
+        await refreshDirectPool(orchestrator.getRegistry()); // provider-def sync: models/wires/chains match the defs file (no restart)
+      } catch (err) {
+        // Fail-open, but never silent: the registry keeps serving and may drift.
+        console.warn(`[console] pool resync after config save failed (registry may drift): ${(err as Error).message}`);
+      }
     }
     warnOnEmptyTierPools(); // no residual tier → an empty pool is now possible
     orchestrator

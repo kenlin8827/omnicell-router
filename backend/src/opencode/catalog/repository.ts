@@ -237,21 +237,37 @@ function payloadDigest(parsed: ParsedSource): string {
 /** Facts auto tier membership reads. A price/window/capability change with no
  *  new model id must still rebuild registrations — otherwise auto pools keep
  *  ranking yesterday's catalog. */
-function catalogFactsSignature(providers: CatalogProviderRecord[] | null): string {
+export function catalogFactsSignature(providers: CatalogProviderRecord[] | null): string {
   if (!providers) return '';
   const rows: string[] = [];
   for (const rec of providers) {
     for (const model of rec.models) {
-      rows.push([
+      rows.push(JSON.stringify([
         rec.id,
         model.id,
+        model.name ?? '',
         model.cost?.input ?? '',
         model.cost?.output ?? '',
+        model.cost?.cache_read ?? '',
+        model.cost?.cache_write ?? '',
         model.limit?.context ?? '',
+        model.limit?.input ?? '',
+        model.limit?.output ?? '',
         model.tool_call ?? '',
         model.status ?? '',
         model.reasoning ?? '',
-      ].join(':'));
+        model.reasoningDisableable ?? '',
+        model.reasoningOptions ?? null,
+        model.defaultEffort ?? '',
+        model.type ?? '',
+        model.disabled ?? '',
+        model.attachment ?? '',
+        model.temperature ?? '',
+        model.modalities ?? null,
+        model.structured_output ?? '',
+        model.protocols ?? null,
+        model.variants ?? null,
+      ]));
     }
   }
   return rows.sort().join('|');

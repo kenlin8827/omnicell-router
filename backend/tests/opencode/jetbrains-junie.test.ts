@@ -566,7 +566,7 @@ d?.('Junie model profiles', () => {
     // gateway catalog capabilities), so `ultra` is written at 1M instead of
     // the blanket default. An entry without a window keeps the fallback.
     const models = [
-      { id: 'auto', maxContextLength: 128000 },
+      { id: 'auto', maxContextLength: 200000 },
       { id: 'lite' },
       { id: 'pro', maxContextLength: 400000 },
       { id: 'ultra', maxContextLength: 1000000 },
@@ -574,7 +574,7 @@ d?.('Junie model profiles', () => {
     const profiles = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test', models, 'chat');
     assert.deepEqual(
       profiles.map((p) => p.body.maxContextLength),
-      [128000, 128000, 400000, 1000000],
+      [200000, 128000, 400000, 1000000],
     );
     // `junieMaxContextLength` is an operator override, not a per-entry cap.
     const forced = buildJunieProfiles('http://127.0.0.1:4700', 'sk-ocr-test', models, 'chat', undefined, 200000);
@@ -855,7 +855,7 @@ dad?.('junie model list — declared windows', () => {
   const { junieModelList } = adapterSrc!;
   const catalog = {
     capabilities: {
-      auto: { contextWindow: 128000 },
+      auto: { contextWindow: 200000 },
       pro: { contextWindow: 400000 },
       'xiaomi/mimo-v2.6-pro': { contextWindow: 1000000 },
       'no-window': {},
@@ -874,7 +874,7 @@ dad?.('junie model list — declared windows', () => {
     assert.deepEqual(
       entries.map((entry) => [entry.id, entry.maxContextLength]),
       [
-        ['auto', 128000],
+        ['auto', 200000],
         ['pro', 400000],
         ['no-window', undefined],
         // A 0 is "not stated", never a window a profile may be written with.
@@ -905,7 +905,7 @@ dad?.('junie model list — declared windows', () => {
 
   it('the default block carries the virtual ids with their declared windows', () => {
     const byId = new Map(junieModelList({ modelListMode: 'default' }, catalog).map((entry) => [entry.id, entry.maxContextLength]));
-    assert.equal(byId.get('auto'), 128000);
+    assert.equal(byId.get('auto'), 200000);
     assert.equal(byId.get('pro'), 400000);
     // Rungs the gateway did not declare keep no window here: the profile writer
     // applies the conservative fallback, this seam never invents one.

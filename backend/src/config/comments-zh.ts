@@ -146,7 +146,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'retry.failover.tierCrossPolicy': '跨梯队策略：allow_escalate 允许向上升级',
   rateLimit: '限流策略开关（窗口本身在 apiKeys[].limits 与 credentials: 叠加层）',
   bodyLimits: '请求体准入上限，按 HTTP 面各一个，计的是解压后的体积：`maxBytes` 管推理面（chat / responses / anthropic 两条入口路径——原生监听与智能体 CLI 经前向代理 MITM 的那条，共用同一天花板），`adminMaxBytes` 管控制台面。重启网关生效——Fastify 在注册路由时读取 bodyLimit，改动随下一次受控重启落地。越界值夹到边界，非法值回退出厂默认。与捕捉旋钮不是一回事：`ops.requestCapture.maxBodyBytes` 只决定归档留存多少，从不拒请求。两个上传路由（账本导入、插件包上传）自带更大上限，不受本段约束。',
-  autoResyncFollowCatalogs: '为 true（默认）时：API Key 的 modelAccess 变更，或直播模型池重建，会事件驱动地重写所有已挂接的 follow 模式客户端目录，以及 modelListMode=follow 的网关插件配置。启用 / 过期 / 删除只影响鉴权，不重写目录。正在运行的客户端进入 pending（自动路径不带 acknowledgeRunning）。热读——无需重启。关掉则 follow 快照保持冻结直到手动重新挂接。不是方案表 write-through。',
+  autoResyncFollowCatalogs: '为 true（默认）时：API Key 的 modelAccess 变更，或直播模型池重建，会事件驱动地重写所有已挂接的 follow 模式客户端目录，以及 modelListMode=follow 的网关插件配置。模型池重建还会刷新其他已记录模型选择、可挂接的控制台配置客户端中的模型元数据：按记录原样重放模型列表（元数据纳入同步指纹）。启用 / 过期 / 删除只影响鉴权，不重写目录。正在运行的客户端进入 pending（自动路径不带 acknowledgeRunning）。热读——无需重启。关掉则快照保持冻结直到手动重新挂接。不是方案表 write-through。',
   'bodyLimits.maxBytes': '推理面上限（字节，默认 33554432 = 32 MiB；夹到 65536…536870912 = 64 KiB…512 MiB）。超过即以 413 拒收并在消息里写明该数字；声明了网关无法解码的压缩格式（gzip / x-gzip / deflate / br）在读取请求体之前即 415 + `Accept-Encoding`；边解边膨胀触顶则 413。抬高前请知悉：每个在途请求都会按此规模占用内存。',
   'bodyLimits.adminMaxBytes': '控制台面上限（字节，默认 8388608 = 8 MiB；边界同上）。覆盖所有未自报上限的 /api/admin/* 路由，其中最大的真实载荷是配置文件原始 YAML 保存（整个 config.yaml 塞进一个字符串）。需要更大的路由在注册时自报 bodyLimit，不受本上限约束。',
   'rateLimit.persist': '已触发限流事件账本的持久化：写入 traces.db（与 trace/FinOps 共库独立句柄），重启后 /rate-limit 页仍可回看上一次的触发历史；观测性写入 fail-open，永不阻塞请求路径',

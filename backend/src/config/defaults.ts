@@ -971,6 +971,13 @@ export const FOLLOW_CATALOG_POOL_DEBOUNCE_MS = 2_000;
 /** Default for `client.autoResyncFollowCatalogs` — lazy-operator default ON. */
 export const DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS = true;
 
+/**
+ * Client context-window override older console builds stamped for an untouched
+ * picker (256K default); normalized to `AUTO_CONTEXT_WINDOW` on read/replay
+ * (ADR-0041). Mirror: frontend/src/lib/defaults.ts.
+ */
+export const PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT = 262_144;
+
 
 /**
  * Anonymous public GitHub mirror sources (ADR-0048). Declared once because the

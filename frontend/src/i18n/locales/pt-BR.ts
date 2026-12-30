@@ -2944,7 +2944,7 @@ export const ptBR: TranslationDict = {
     capAdminBytes: 'Limite do console (MiB)',
     bodyLimitsHint: 'Limite do corpo decodificado: um para inferência (todos os cabos, incl. a perna do CLI de agente) e um para o console. Acima → 413. Exige reinício.',
     autoResyncFollowCatalogs: 'Sincronizar listas de modelos automaticamente',
-    autoResyncFollowCatalogsHint: 'Quando ativo (padrão), mudar a política da chave ou reconstruir o pool reescreve as listas de modelos dos clientes em modo follow e os plugins em Follow. Apps em execução esperam ficar ociosos. Em quente.',
+    autoResyncFollowCatalogsHint: 'Quando ativo (padrão), mudar a política da chave, reconstruir o pool ou alterar metadados de modelos reescreve as listas de modelos dos clientes em modo follow, a seleção de modelos registrada de outros clientes conectados (apenas metadados) e os plugins em Follow. Apps em execução esperam ficar ociosos. Em quente.',
     sysoneModelLabel: 'Modelo padrão do System One',
     sysoneModelUnset: 'não definido',
     sysoneModelHint: 'Responde a requisições /v1/systemone sem modelo e decide o roteamento quando judge.model está vazio. Modelo, combo ou alias de tier: os candidatos são chamados em ordem até algum responder dentro de systemone.timeoutMs; a resposta traz o modelo que realmente respondeu.',

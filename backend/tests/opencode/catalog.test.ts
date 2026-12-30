@@ -6,7 +6,7 @@ import { saveConfig } from '../../src/config/index.js';
 import { normalizeModelsDev, modelsDevLogoUrl } from '../../src/opencode/catalog/sources/models-dev.js';
 import { normalizeOpenRouter, OPENROUTER_PROVIDER_ID } from '../../src/opencode/catalog/sources/openrouter.js';
 import { writeProviderDefs } from '../../src/opencode/provider-defs.js';
-import { mergeModels, CatalogRepository, isCustomProvider } from '../../src/opencode/catalog/repository.js';
+import { mergeModels, CatalogRepository, isCustomProvider, catalogFactsSignature } from '../../src/opencode/catalog/repository.js';
 import { readCacheFile, writeCacheFile } from '../../src/opencode/catalog/cache.js';
 import { readOcrStore, writeOcrStore } from '../../src/opencode/catalog/ocr-store.js';
 import { readOverridesStore, upsertOverride, removeOverride } from '../../src/opencode/catalog/overrides-store.js';
@@ -1455,6 +1455,56 @@ describe('auto-pull sweep end-to-end (regression: TDZ in Phase-1)', () => {
       expect(Object.keys(getProviderModelDefs('home-lab') ?? {}).sort()).toEqual(['alpha-one', 'alpha-two']);
     } finally {
       server.stop(true);
+    }
+  });
+
+  it('catalogFactsSignature covers metadata facts beyond ids and price/context', () => {
+    const base = () => [{
+      id: 'provider-a',
+      name: 'Provider A',
+      models: [{
+        id: 'model-a',
+        name: 'Model A',
+        cost: { input: 1, output: 2, cache_read: 0.1, cache_write: 0.2 },
+        limit: { context: 128000, input: 64000, output: 8192 },
+        tool_call: true,
+        status: 'active',
+        reasoning: true,
+        reasoningDisableable: false,
+        reasoningOptions: ['low', 'high'],
+        defaultEffort: 'low',
+        type: 'llm',
+        disabled: false,
+        attachment: false,
+        temperature: true,
+        modalities: { input: ['text'], output: ['text'] },
+        structured_output: true,
+        protocols: ['openai-chat'],
+        variants: [],
+      }],
+    }] as any;
+    const baseSig = catalogFactsSignature(base());
+    const mutations: Array<(model: Record<string, any>) => void> = [
+      (m) => { m.name = 'Model A renamed'; },
+      (m) => { m.limit.output = 16384; },
+      (m) => { m.limit.input = 32000; },
+      (m) => { m.attachment = true; },
+      (m) => { m.modalities = { input: ['text', 'image'], output: ['text'] }; },
+      (m) => { m.reasoningOptions = ['low']; },
+      (m) => { m.reasoningDisableable = true; },
+      (m) => { m.cost.cache_read = 0.5; },
+      (m) => { m.cost.cache_write = 0.5; },
+      (m) => { m.defaultEffort = 'high'; },
+      (m) => { m.structured_output = false; },
+      (m) => { m.protocols = ['anthropic-messages']; },
+      (m) => { m.disabled = true; },
+      (m) => { m.temperature = false; },
+      (m) => { m.type = 'embedding'; },
+    ];
+    for (const mutate of mutations) {
+      const providers = base();
+      mutate(providers[0].models[0]);
+      expect(catalogFactsSignature(providers)).not.toBe(baseSig);
     }
   });
 

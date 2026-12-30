@@ -5,7 +5,7 @@ import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression, compressionTraceOf, type CompressionTrace } from '../compression/index.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, estimateInputTokens, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
@@ -142,6 +142,7 @@ import {
   DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
   ErrorClassifier,
   UpstreamError,
+  isContextLengthExceededError,
 } from '../resilience/index.js';
 import type { FailureAttribution } from '../resilience/index.js';
 import { retryAfterFromError } from '../utils/retry-after.js';
@@ -4082,6 +4083,15 @@ export class PipelineOrchestrator {
       if (!allowMediaDegrade && capabilitySearchIds.has(candidate.id) && failoverAttempts > 0) continue;
       degradedMediaParts = 0;
       degradedMediaKinds = [];
+      // A lite candidate may hand an over-window request to the escalation
+      // tail (plus under the cost ceiling). Only auto/cost lite-lead chains
+      // set allowEscalate; explicit models, forceTier, and costEscalation:'never'
+      // stay pinned and never enter this path.
+      const contextEscalationAllowed =
+        opts.allowEscalate &&
+        opts.tier === 'lite' &&
+        candidateAccessTier === 'lite' &&
+        TIER_RANK[opts.escalateTier ?? COST_MODE_TIER_CEILING] > TIER_RANK.lite;
 
       if (failoverAttempts >= attemptCap) {
         break;
@@ -4316,6 +4326,40 @@ export class PipelineOrchestrator {
         } catch (error) {
           if (!(error instanceof IrUnsupportedError)) throw error;
           const refusal = withDialContext(error, { modelId: candidate.id, dialWire, protocols });
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
+      // Wires outside the gateway context-budget pass (plugin wires, native
+      // Responses context management) still have a hard model window. When a
+      // lite candidate is known to be too small for the request, skip it
+      // without dialing so the escalation tail can serve it. Wires inside the
+      // pass already compacted or structurally skipped above; compression is
+      // attempted first so a fitting lite candidate stays cheap.
+      if (
+        contextEscalationAllowed &&
+        !this.registry.isMockMode &&
+        !usesGatewayContextBudget(candidateReq, dialWire) &&
+        typeof candidate.contextWindow === 'number' &&
+        candidate.contextWindow > 0
+      ) {
+        // Ignore the client's compaction threshold here: this check is the
+        // model's real window, not the client's preferred compaction point.
+        const budgetRequest = candidateReq.contextManagement
+          ? { ...candidateReq, contextManagement: undefined }
+          : candidateReq;
+        const contextBudget = crossProtocolContextBudget(budgetRequest, candidate);
+        if (estimateInputTokens(candidateReq) > contextBudget) {
+          const refusal = withDialContext(
+            new IrUnsupportedError(
+              'context_length_exceeded',
+              `The request exceeds the estimated ${contextBudget}-token input budget of model '${candidate.id}' (${candidate.contextWindow} context window).`,
+              dialWire,
+            ),
+            { modelId: candidate.id, dialWire, protocols },
+          );
           pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
           lastError ??= refusal;
           continue;
@@ -4808,6 +4852,17 @@ export class PipelineOrchestrator {
             !opts.relay?.committed &&
             statedWaitMs <= inplaceWaitBudgetMs &&
             withinBudget;
+          // An upstream context-window refusal on a lite-lead attempt is a
+          // routing fact (this request does not fit this tier), not upstream
+          // health evidence: hand it to the escalation tail like a gateway-side
+          // context skip. Never after the relay committed (no second copy) and
+          // never on an explicit/forced/costEscalation:'never' pin (their
+          // allowEscalate is false).
+          const contextOverflowEscalation =
+            contextEscalationAllowed &&
+            !clientAborted &&
+            !opts.relay?.committed &&
+            isContextLengthExceededError(err);
           // Operator-state errors are not upstream evidence (ADR-0038 §3): a
           // local run that is stopped on purpose answers `local_run_inactive`,
           // and recording it would turn a deliberate action into a breaker
@@ -4816,7 +4871,9 @@ export class PipelineOrchestrator {
           // breakerExempt flag — the `clientAborted` disjunct covers the case
           // where the signal aborted but the thrown error is not the typed one).
           const breakerExempt =
-            (err as { breakerExempt?: unknown })?.breakerExempt === true || clientAborted;
+            (err as { breakerExempt?: unknown })?.breakerExempt === true ||
+            clientAborted ||
+            contextOverflowEscalation;
           // Blast radius the breaker applied (ADR-0004) — carried into the failure
           // ledger so the console can say WHY a model or credential was cooled
           // rather than only showing the error class. Absent when the attempt
@@ -4837,7 +4894,7 @@ export class PipelineOrchestrator {
           // same reason: the attempt is a client fact, not a serving failure.
           // Only the quota class (429) reaches here — a 5xx that states a wait is
           // an outage and cools the model, not the credential that dialed it.
-          if (!clientAborted) {
+          if (!clientAborted && !contextOverflowEscalation) {
             // Only record the upstream failure / earliest wait when we are not
             // about to absorb it with an in-place retry (and always on commit).
             if (!willRetryInPlace) {
@@ -4922,6 +4979,26 @@ export class PipelineOrchestrator {
               structuralSkips,
               lastError: err,
             };
+          }
+
+          // Context-window overflow on a lite-lead attempt: treat it as a
+          // structural skip, not a failed dial, so the escalation tail is
+          // reachable even with fallback disabled and a plus success is not
+          // reported as failover noise. The skip stays in structuralSkips.
+          if (contextOverflowEscalation) {
+            const refusal = withDialContext(
+              new IrUnsupportedError(
+                'context_length_exceeded',
+                err?.message ? String(err.message) : 'The request exceeds the model context window.',
+                dialWire,
+              ),
+              { modelId: candidate.id, dialWire, protocols },
+            );
+            pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+            lastError = refusal;
+            failoverAttempts = Math.max(0, failoverAttempts - 1);
+            if (failoverPath[failoverPath.length - 1] === candidate.id) failoverPath.pop();
+            break;
           }
 
           // 1. Client error (400 Bad Request, context length exceeded) -> NEVER retriable, fail immediately

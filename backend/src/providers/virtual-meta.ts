@@ -133,8 +133,9 @@ export const TIER_LADDER: readonly TierLevel[] = ['lite', 'plus', 'pro', 'ultra'
  *
  * A member whose real window is SMALLER than its rung's declared window is an
  * operator configuration error (the console flags it on save); the gateway
- * never silently truncates or rewrites the declaration, and an upstream
- * overflow is relayed as the failure it is.
+ * never silently truncates or rewrites the declaration. An upstream overflow
+ * is relayed as the failure it is, except on the auto/cost lite-lead path,
+ * where context overflow escalates to the escalation tail (ADR-0041).
  */
 export const VIRTUAL_CONTEXT_WINDOWS: Record<TierLevel, number> = {
   lite: 128_000,
@@ -143,10 +144,13 @@ export const VIRTUAL_CONTEXT_WINDOWS: Record<TierLevel, number> = {
   ultra: 1_000_000,
 };
 
-/** `auto` may land on any rung, so its declared window is the smallest one. */
-export const AUTO_CONTEXT_WINDOW: number = Math.min(
-  ...TIER_LADDER.map((tier) => VIRTUAL_CONTEXT_WINDOWS[tier])
-);
+/**
+ * `auto` declares the plus rung. Its default smart path serves plus (the judge
+ * only raises above it), and the cost-mode lite anchor escalates an overflowing
+ * request to the escalation tier (plus under the cost ceiling) instead of
+ * leaving a 128K window under a 200K declaration.
+ */
+export const AUTO_CONTEXT_WINDOW: number = VIRTUAL_CONTEXT_WINDOWS.plus;
 
 /** Declared window for a tier alias or `auto`; undefined for any other id. */
 export function virtualContextWindow(alias: string): number | undefined {

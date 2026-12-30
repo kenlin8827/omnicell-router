@@ -16,6 +16,40 @@ import {
 } from './circuit-breaker.js';
 import { extractRetryAfterHeader, parseRetryAfterSeconds } from '../utils/retry-after.js';
 
+/**
+ * Whether an upstream/transport refusal is a context-window overflow. Providers
+ * word the same 400 differently (OpenAI's `context_length_exceeded`, Anthropic's
+ * "prompt is too long", Google's "input token count exceeds…"), so the match
+ * uses the structured code when present and otherwise only status-bounded
+ * context-length phrases. It never matches auth/quota/throttle statuses.
+ */
+export function isContextLengthExceededError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+    errorBody?: unknown;
+  };
+  if (e.code === 'context_length_exceeded') return true;
+  const status = typeof e.status === 'number'
+    ? e.status
+    : typeof e.statusCode === 'number'
+      ? e.statusCode
+      : undefined;
+  if (status !== undefined &&
+    (status < 400 || status >= 500 || status === 401 || status === 402 || status === 403 || status === 429)) {
+    return false;
+  }
+  const text = [e.message, e.errorBody]
+    .filter((part): part is string => typeof part === 'string' && part.length > 0)
+    .join('\n')
+    .toLowerCase();
+  if (!text) return false;
+  return /context[_\s-]?length|context window|context limit|maximum context|prompt (?:is )?too long|input (?:is )?too long|too many tokens|token count.{0,60}(?:exceed|limit|maximum)|exceeds?.{0,60}(?:maximum|max).{0,30}tokens/.test(text);
+}
+
 export class UpstreamError extends Error {
   public status?: number;
   public errorBody?: string;

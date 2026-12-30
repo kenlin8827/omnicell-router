@@ -210,6 +210,25 @@ export class CodexClientAdapter implements ClientAdapter {
     return path.join(os.homedir(), '.codex', 'config.toml');
   }
 
+  /** Routable stock slugs `writeCatalog` appends beyond the selected OCR ids. */
+  async modelMetadataIds(): Promise<string[]> {
+    if (!hasGatewayModelRegistry()) return [];
+    try {
+      const loaded = await this.stockCatalogLoader();
+      const stock = Array.isArray(loaded) ? loaded : loaded.models;
+      const slugs = new Set<string>();
+      for (const row of stock) {
+        const slug = typeof row?.slug === 'string' ? row.slug.trim() : '';
+        if (!slug || slugs.has(slug)) continue;
+        if (row.visibility != null && row.visibility !== 'list') continue;
+        slugs.add(slug);
+      }
+      return [...routableModelIds([...slugs])];
+    } catch {
+      return [];
+    }
+  }
+
   private authPath(): string {
     return path.join(path.dirname(this.getConfigPath()), 'auth.json');
   }
@@ -590,7 +609,16 @@ export class CodexClientAdapter implements ClientAdapter {
     // (a text-only model must not advertise image), and the effort rungs the
     // model actually takes (same filter rule as kimi's support_efforts).
     const window = m?.contextWindow ?? 262_144;
-    const image = m ? Array.isArray(m.input) && m.input.includes('image') : true;
+    // A live catalog row declares its modality; a virtual alias resolved from
+    // the static declaration carries only its window and keeps the legacy
+    // permissive image claim.
+    const image = m
+      ? m.imageInput !== undefined
+        ? m.imageInput
+        : Array.isArray(m.input)
+          ? m.input.includes('image')
+          : !hasGatewayModelRegistry() && VIRTUAL_AUTO_IDS.has(slug)
+      : true;
     const CODEX_EFFORTS = ['low', 'medium', 'high'] as const;
     const reasoning = m ? !!m.reasoning : true;
     return {

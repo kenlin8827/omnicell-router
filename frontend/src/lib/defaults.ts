@@ -79,6 +79,27 @@ export const DEFAULT_LOCAL_RUN_PORT = 4800;
  *  copy is never read again. Update both copies in the same commit. */
 export const LOCAL_CTX_LADDER = [8192, 16384, 32768, 65536, 131072] as const;
 
+/** Virtual-model declared context windows — mirrors backend `VIRTUAL_CONTEXT_WINDOWS`
+ *  (`backend/src/providers/virtual-meta.ts`, ADR-0041). Update both copies in the
+ *  same commit; client-setup pickers read this instead of re-typing the numbers. */
+export const VIRTUAL_CONTEXT_WINDOWS = {
+  lite: 128_000,
+  plus: 200_000,
+  pro: 400_000,
+  ultra: 1_000_000,
+} as const;
+
+/** Client setup's default context-window override when the operator has not picked
+ *  one: the plus rung (200K), matching `auto`'s declared window (ADR-0041). Shared
+ *  by the roster picker and the setup payload so the two cannot drift. */
+export const DEFAULT_CLIENT_CONTEXT_WINDOW = VIRTUAL_CONTEXT_WINDOWS.plus;
+
+/** Context-window value older console builds sent for the untouched picker
+ *  (`256K (default)`); normalized to the current default on read so it does not
+ *  masquerade as an explicit override (ADR-0041). Mirrors backend
+ *  `PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT` (backend/src/config/defaults.ts). */
+export const PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT = 262_144;
+
 /** Live poll cadence of the run board — mirrors backend `MACHINE_TICK_MS`
  *  (backend/src/local/machine-stats.ts), which samples the host on this beat
  *  precisely so a reading is never older than one refresh. A board that polled

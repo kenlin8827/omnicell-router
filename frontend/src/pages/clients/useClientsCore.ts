@@ -30,7 +30,11 @@ import {
 } from '../../lib/api';
 import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../../lib/gateway-models';
 import { gatewayBaseUrl } from '../../lib/gateway-url';
-import { PLUGIN_MODEL_MAPPINGS_KEY } from '../../lib/defaults';
+import {
+  DEFAULT_CLIENT_CONTEXT_WINDOW,
+  PLUGIN_MODEL_MAPPINGS_KEY,
+  PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT,
+} from '../../lib/defaults';
 import { formatMappingSpec, gatewayModeValue, gatewayVocabulary, parseGatewayCfg, type MappingRow, type GatewayCfgDraft } from '../../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../../lib/warnings';
 import { useI18n } from '../../i18n/I18nContext';
@@ -172,7 +176,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
     return () => cancelAnimationFrame(raf);
   }, [focusedClient]);
 
-  /** Per-client context window in tokens (adapter-declared picker; default 256K) */
+  /** Per-client context window in tokens (adapter-declared picker; default 200K) */
   const [ctxSel, setCtxSel] = useState<Record<string, string>>({});
   /** Adapter-owned modal (e.g. the post-setup VS Code SecretStorage guide) —
    *  the page renders whatever an adapter opens via its host API. */
@@ -679,6 +683,11 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
         setKeyModels((prev) => ({ ...prev, [picked.id]: view }));
         models = view.models.filter((model) => model.allowed).map((model) => model.id);
       }
+      // The gateway config may have changed in the Advanced drawer since this
+      // card hydrated; start from the live values so a card save (or takeover)
+      // never reverts a drawer edit that is not represented in the draft.
+      const fresh = await opencodeApi.getPluginConfig(pluginId);
+      const baseValues = fresh.values && typeof fresh.values === 'object' ? fresh.values : draft.values;
       // Only DECLARED keys are written. A gateway whose model surface is a
       // mapping table declares none of the shared catalog keys, and echoing a
       // stored one back would make the host drop it with a warning on every
@@ -695,7 +704,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
       };
       const mappingRows = mappingEdits[pluginId];
       const values: Record<string, unknown> = {
-        ...Object.fromEntries(Object.entries(draft.values).filter(([key]) => declared.has(key))),
+        ...Object.fromEntries(Object.entries(baseValues).filter(([key]) => declared.has(key))),
         // `placement: 'card'` fields are edited on this card; carry the overlay
         // through takeover-driven saves exactly like the explicit Save button.
         ...Object.fromEntries(Object.entries(cardEdits[pluginId] ?? {}).filter(([key]) => declared.has(key))),
@@ -744,28 +753,6 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
     }
   };
 
-  /** The catalog draft no longer matches the values it was parsed from — the
-   *  operator changed a mode/chip/default and expects the next takeover to
-   *  apply it, exactly like the explicit Save button would. */
-  const gatewayDraftDirty = (draft: GatewayCfgDraft | undefined, clientName: string): boolean => {
-    if (!draft) return false;
-    const base = parseGatewayCfg(draft.values ?? {}, draft);
-    const pickedId = apiKeySel[clientName] || '';
-    // Card-owned edits must dirty the card too: a takeover without this check
-    // would hook the client and leave the operator's card rows unsaved.
-    const cardPluginId = clients.find((cl) => cl.name === clientName)?.catalogPlugin ?? '';
-    return (
-      draft.model !== base.model ||
-      draft.forceModel !== base.forceModel ||
-      draft.catalogReplace !== base.catalogReplace ||
-      draft.catalogPrefix !== base.catalogPrefix ||
-      draft.modelListMode !== base.modelListMode ||
-      !sameModelSelection(draft.models, base.models) ||
-      draft.boundKeyId !== pickedId ||
-      Object.keys(cardEdits[cardPluginId] ?? {}).length > 0 ||
-      !!mappingEdits[cardPluginId]
-    );
-  };
 
   /** Seed selections once the committed form memory is in: the full snapshot
    *  the last setup applied (see rememberDraft) wins — the form restores what
@@ -832,14 +819,18 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
 
     // Context window: seed the picker from the last APPLIED value so the
     // number the form displays is the number the next setup writes — an
-    // untouched picker must not display 256K while the payload silently
+    // untouched picker must not display the default while the payload silently
     // carries the remembered window from an earlier setup.
     setCtxSel(prev => {
       const next = { ...prev };
       for (const c of clients) {
         if (next[c.name] !== undefined) continue;
         const cw = mem[c.name]?.contextWindow;
-        if (cw) next[c.name] = String(cw);
+        if (cw) {
+          next[c.name] = String(
+            cw === PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT ? DEFAULT_CLIENT_CONTEXT_WINDOW : cw,
+          );
+        }
       }
       return next;
     });
@@ -868,30 +859,37 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
    *  the link-table toggle. Written into the ACTIVE environment's config.yaml
    *  (book-set scoped — switching envs switches the memory too). memRef keeps
    *  two rapid commits from clobbering each other via a stale snapshot. */
-  const rememberDraft = (clientName: string, appliedContextWindow?: number) => {
-    const ms = modelSel[clientName] || {};
-    const ds = bindSel[clientName] || {};
-    const adapter = getClientUiAdapter(clientName);
-    const agentRows = !!adapter?.agentBindings;
-    const roleTable = !!adapter?.roleTable;
+  const rememberDraft = (
+    clientName: string,
+    appliedContextWindow: number | undefined,
+    applied: {
+      models: Record<string, string>;
+      agentModels?: Record<string, string>;
+      extraModels: string[];
+      virtualModels?: string[];
+      modelMode: 'default' | 'custom' | 'follow';
+      apiKeyId?: string;
+    },
+  ) => {
     const entry: ClientProfileMemoryEntry = {
-      // The raw manual refs verbatim (native pins included) — the snapshot
-      // must reproduce the rows exactly as the form showed them.
-      agentModels: agentRows
-        ? Object.fromEntries(Object.entries(ds).filter(([, v]) => v && v !== 'auto'))
-        : undefined,
-      models: agentRows && !roleTable
-        ? undefined
-        : roleTable
-          ? { main: ms.main || 'auto' }
-          : ms,
-      modelMode: modeSel[clientName] ?? 'default',
-      apiKeyId: apiKeySel[clientName] || '',
+      // Store the payload this setup actually applied (not the raw draft):
+      // links-off must leave agentModels absent, and opencode's recorded
+      // `models` must survive a metadata-only replay. Normalization mirrors
+      // the backend setup route's cleaned fields.
+      ...(applied.agentModels !== undefined ? { agentModels: applied.agentModels } : {}),
+      models: applied.models,
+      modelMode: applied.modelMode,
+      apiKeyId: applied.apiKeyId || '',
       // The window this setup actually applied; when the payload omitted it
       // (resync with no prior memory), the previous value stays on file and
       // the memory carries it forward.
       contextWindow: appliedContextWindow ?? (memRef.current || mem || {})[clientName]?.contextWindow,
       linksOn: linksOn[clientName],
+      // Keep the applied model-list selection with the memory: a metadata-only
+      // resync replays these exact arrays, and an omitted virtualModels field
+      // (adapter default block) must not resurrect an older custom subset.
+      extraModels: [...applied.extraModels],
+      ...(applied.virtualModels !== undefined ? { virtualModels: [...applied.virtualModels] } : {}),
     };
     // Pure updater required: computing `next` (and firing the POST) inside the
     // setMem updater would double-invoke under StrictMode / concurrent render.
@@ -1025,8 +1023,12 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
           flagKeyError();
           return;
         }
-        if (gatewayDraftDirty(gatewayCfg[gatewayPluginId], clientName)) {
-          if (!(await saveGatewayCfg(gatewayPluginId))) { revealCard(); return; }
+        // Always persist on a takeover: this re-reads a follow key and
+        // re-materializes the model surfaces the plugin owns, so a repeated
+        // setup picks up catalog metadata drift even when the draft is clean.
+        if (gatewayCfg[gatewayPluginId] && !(await saveGatewayCfg(gatewayPluginId))) {
+          revealCard();
+          return;
         }
       }
       let extras = extraSel[clientName] || [];
@@ -1049,11 +1051,10 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
             revealCard();
             return;
           }
-          const view = opts.resync || !keyModels[k.id] ? await api.getKeyModels(k.id) : keyModels[k.id];
-          // A forced resync must always overwrite the cache: the follow
-          // preview chips on the card show the snapshot that was just
-          // written, never the stale one the page loaded with.
-          setKeyModels(prev => (opts.resync || !prev[k.id] ? { ...prev, [k.id]: view } : prev));
+          // Always re-read on setup: a repeated hook must apply the key's
+          // current allowed list, never a snapshot cached before an edit.
+          const view = await api.getKeyModels(k.id);
+          setKeyModels(prev => ({ ...prev, [k.id]: view }));
           extras = view.models.filter(m => !m.virtual && m.allowed).map(m => m.id);
           virtuals = view.models.filter(m => m.virtual && m.allowed).map(m => m.id);
         } else {
@@ -1109,21 +1110,51 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
       // Adapter-owned payload fields (agent bindings / role-table main pick).
       // Undeclared fields fall back to the generic draft payload.
       const payloadPatch = actionCtx ? adapter?.buildSetupPayload?.(actionCtx) : undefined;
+      // Normalize once and use these exact values for BOTH the wire payload
+      // and the remembered snapshot: memory must describe what was applied,
+      // or a metadata-only replay rewrites a different config.
+      const appliedModels = Object.fromEntries(
+        Object.entries(payloadPatch?.models ?? drafts.models).map(([key, value]) => [
+          key,
+          String(value ?? 'auto').trim() || 'auto',
+        ]),
+      );
+      const appliedAgentModels = payloadPatch?.agentModels !== undefined
+        ? Object.fromEntries(
+            Object.entries(payloadPatch.agentModels)
+              .map(([agent, value]) => [agent, String(value ?? '').trim()] as const)
+              .filter(([, value]) => value && value !== 'auto'),
+          )
+        : undefined;
+      const appliedExtras = extras.map((value) => String(value ?? '').trim()).filter(Boolean);
+      const appliedVirtuals = virtuals !== undefined
+        ? VIRTUAL_MODEL_IDS.filter((id) => virtuals.map((value) => String(value ?? '').trim()).includes(id))
+        : undefined;
+      const selectedContext = ctxSel[clientName] ? Number(ctxSel[clientName]) : undefined;
+      const rememberedContext = (memRef.current || mem || {})[clientName]?.contextWindow;
+      const fallbackContext = rememberedContext === PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT
+        ? DEFAULT_CLIENT_CONTEXT_WINDOW
+        : rememberedContext;
+      const rawContextWindow = selectedContext !== undefined
+        ? selectedContext
+        : fallbackContext ?? (opts.resync ? undefined : DEFAULT_CLIENT_CONTEXT_WINDOW);
+      const appliedContextWindow = rawContextWindow !== undefined && Number.isFinite(rawContextWindow) && rawContextWindow > 0
+        ? Math.floor(rawContextWindow)
+        : undefined;
+      const appliedMode = modeSel[clientName] ?? 'default';
       // Consent only ever rides the SECOND call: the first one must be able to
       // come back with `ide_running` and let the dialog below ask.
       const acknowledge = opts.acknowledgeRunning === true ? { acknowledgeRunning: true } : {};
       const res = await api.toggleClient(clientName, action, action === 'setup' ? {
-        models: payloadPatch?.models ?? drafts.models,
+        models: appliedModels,
         ...(resolvedApiKey ? { apiKey: resolvedApiKey } : {}),
-        contextWindow: ctxSel[clientName]
-          ? Number(ctxSel[clientName])
-          : (memRef.current || mem || {})[clientName]?.contextWindow ?? (opts.resync ? undefined : 262144),
-        extraModels: extras,
-        ...(virtuals !== undefined ? { virtualModels: virtuals } : {}),
-        ...(payloadPatch?.agentModels ? { agentModels: payloadPatch.agentModels } : {}),
+        ...(appliedContextWindow !== undefined ? { contextWindow: appliedContextWindow } : {}),
+        extraModels: appliedExtras,
+        ...(appliedVirtuals !== undefined ? { virtualModels: appliedVirtuals } : {}),
+        ...(appliedAgentModels !== undefined ? { agentModels: appliedAgentModels } : {}),
         ...(product ? { product } : {}),
         // Backend stamps the authoritative follow-resync index from these.
-        modelMode: modeSel[clientName] ?? 'default',
+        modelMode: appliedMode,
         ...(apiKeySel[clientName] ? { apiKeyId: apiKeySel[clientName] } : {}),
         ...acknowledge,
       } : { ...(product ? { product } : {}), ...acknowledge });
@@ -1184,9 +1215,17 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
         // The hook's forced probe just refreshed the backend cache; mirror it so
         // the tab banner agrees with the toast immediately.
         api.getProxyCaTrust().then(setCaTrust).catch(() => {});
-        // Write-through: the memory mirrors the drafts this setup just
-        // applied — the same selections the payload was built from.
-        rememberDraft(clientName, Number(ctxSel[clientName]) || undefined);
+        // Write-through: the memory mirrors the exact payload this setup just
+        // applied, including the normalized context window and optional
+        // agent/extra/virtual selections.
+        rememberDraft(clientName, appliedContextWindow, {
+          models: appliedModels,
+          agentModels: appliedAgentModels,
+          extraModels: appliedExtras,
+          virtualModels: appliedVirtuals,
+          modelMode: appliedMode,
+          apiKeyId: apiKeySel[clientName] || undefined,
+        });
       }
       // Drop the agent-link draft after an apply so the adapter's agent
       // table re-seeds from the committed config echo.

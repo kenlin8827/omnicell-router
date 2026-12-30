@@ -52,6 +52,7 @@ describe('omp client adapter — hook, roles, teardown', () => {
     expect(entry.api).toBe('openai-completions');
     expect(entry.apiKey).toBe('ocr-key-1');
     expect(entry.models[0].id).toBe('auto');
+    expect(entry.models[0].contextWindow).toBe(200000);
     // The explicit bare role ref rides along in the models list.
     expect(entry.models.some((m: any) => m.id === 'qwen-max')).toBe(true);
 

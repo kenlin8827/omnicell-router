@@ -169,6 +169,8 @@ describe('Pi client adapter — model metadata', () => {
       });
       expect(typeof e.name).toBe('string');
     }
+    expect(entryOf(cfg, 'auto').contextWindow).toBe(200000);
+    expect(entryOf(cfg, 'pro').contextWindow).toBe(400000);
   });
 
   it('concrete registered models resolve effort support, pricing and catalog display fields', async () => {
@@ -288,7 +290,7 @@ describe('Pi client adapter — model metadata', () => {
     expect(lite.cost.input).toBe(1); // lite leader pricing
     expect(lite.reasoning).toBe(true); // ladder stays permissive
     const auto = entryOf(cfg, 'auto');
-    expect(auto.contextWindow).toBe(128000); // declared min of the four rungs
+    expect(auto.contextWindow).toBe(200000); // declared plus window (ADR-0041)
     // The pro row declares the RUNG window (400K), not the smallest member's
     // 200K — member sizes are a catalog fact, the rung is a contract.
     expect(entryOf(cfg, 'pro').contextWindow).toBe(400000);

@@ -45,12 +45,24 @@
 | `plus` | 200 000 |
 | `pro` | 400 000 |
 | `ultra` | 1 000 000 |
-| `auto` | 128 000——四个阶梯中的最小值，由表计算得出 |
+| `auto` | 200 000——`plus` 阶梯，直接由表声明 |
 
 `backend/src/providers/virtual-meta.ts` 中的 `VIRTUAL_CONTEXT_WINDOWS` 是唯一
-声明。`AUTO_CONTEXT_WINDOW` 由它派生（对 `TIER_LADDER` 取 `Math.min`），绝不
+声明。`AUTO_CONTEXT_WINDOW` 由它派生（`VIRTUAL_CONTEXT_WINDOWS.plus`），绝不
 再手写第二个字面量。`virtualContextWindow(alias)` 是所有生产表面使用的查表；
 任何表面都不得重新声明数字。
+
+### `auto` 与 cost 模式 lite 溢出
+
+`auto` 的默认 smart 路径服务 `plus`，judge 只会向上提升，因此声明窗口取
+`plus` 阶梯（200K）。cost 模式仍将 `auto` 钉到 `lite`，避免简单请求被过度
+收费；当 `auto`/cost 的 lite 先行请求装不下某个 lite 候选时，网关升级到有界
+的升级目标（受 `COST_MODE_TIER_CEILING` 限制的 `plus`），而不是在 200K 声明
+下提供 128K 窗口。升档只作用于 auto 的 lite 先行路径（`allowEscalate`）：
+显式具体模型、客户端 `forceTier` 或 `costEscalation: 'never'` 永不被替换。
+网关先尝试压缩；已知窗口（或网关上下文预算）装不下，或流提交前上游返回
+上下文窗口拒绝时，该 lite 候选记为结构跳过，由升级尾部服务。显式钉扎保持
+自己的梯队/窗口契约。
 
 ### 四条规则
 
@@ -95,6 +107,15 @@
 - 声明窗口可能高估当前成员集能服务的量。这是有意接受的（规则 2）：阶梯是路由
   承诺，按请求钳制是安全网，弱成员是要暴露的操作者配置错误，不是用来掩盖的
   数字。
+- `auto` 发布 200K 的同时，cost 模式仍让小请求留在 lite；超窗的 lite 尝试会
+  记为结构跳过并转到升级尾部，trace 报告实际服务的模型与阶梯。
+- 控制台客户端 setup 的上下文窗口选项取 lite/plus/ultra 声明值（128K =
+  128000、200K、1M），来自 `VIRTUAL_CONTEXT_WINDOWS` 的前端镜像，而不是重写
+  的二进制字面量；未选择时的客户端覆盖默认值取 plus 档（200K），与 `auto`
+  对齐，使控制台未改动的选择器不会超过声明契约；此前保存的 256K 默认值
+  （262144）在读取与自动同步重放时会归一为该默认值。虚拟别名即使没有实时 registry
+  （独立 CLI）也解析其声明窗口；Claude 的 fleet 提示在显式配置 auto 槽位时
+  会把 `auto` 的声明窗口计入最小值，并把更大的显式提示钳到该 200K。
 - 200K **默认档**是客户端产品策略，不是网关事实：`cursor-gateway` 与
   `qoder-gateway` 都把它作为普通模式窗口发布，因为厂商自己的目录就是这么做的
   （Cursor 的 grok-4.7：256K 普通 / 500K Max；Qoder：1M 模型默认仍是 200K）。
@@ -115,6 +136,9 @@
 - `backend/tests/providers/virtual-context-windows.test.ts` —— `auto` /
   `lite` / `plus` / `pro` / `ultra` 的 envelope 窗口（声明值）与 combo（安全
   最小值）。
+- `backend/tests/pipeline/context-escalation.test.ts` —— cost 模式下 auto 对
+  可容纳请求留在 lite，对网关/上游上下文溢出升到 plus，且不替换显式模型、
+  `forceTier` 与 `costEscalation: 'never'`。
 - `backend/tests/surfaces/gateway-catalog.test.ts` —— 虚拟能力发布声明的
   `contextWindow`（`pro` 行报 400K，而不是成员的 1M）。
 - `backend/tests/opencode/jetbrains-junie.test.ts` —— 逐 entry 的

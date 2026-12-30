@@ -2944,7 +2944,7 @@ export const koKR: TranslationDict = {
     capAdminBytes: '콘솔 상한 (MiB)',
     bodyLimitsHint: '디코딩 후 본문 상한: 추론용(모든 프로토콜선, 에이전트 CLI 포함)과 콘솔용 하나씩. 초과 → 413. 재시작 필요.',
     autoResyncFollowCatalogs: '모델 목록 자동 동기화',
-    autoResyncFollowCatalogsHint: '켜짐(기본)일 때 키 정책 변경이나 풀 재구축 시 follow 클라이언트의 모델 목록과 Follow 키 플러그인을 다시 씁니다. 실행 중 앱은 유휴 상태가 되면 반영됩니다. 재시작 불필요.',
+    autoResyncFollowCatalogsHint: '켜짐(기본)일 때 키 정책 변경, 풀 재구축 또는 모델 메타데이터 변경 시 follow 클라이언트의 모델 목록, 다른 연결된 클라이언트의 기록된 모델 선택(메타데이터만 갱신), Follow 키 플러그인을 다시 씁니다. 실행 중 앱은 유휴 상태가 되면 반영됩니다. 재시작 불필요.',
     sysoneModelLabel: 'System One 기본 모델',
     sysoneModelUnset: '미설정',
     sysoneModelHint: 'model 없이 보낸 /v1/systemone 요청에 응답하고, judge.model 이 비면 라우팅 판정 모델을 겸합니다. 모델·combo·티어 별칭 모두 쓸 수 있습니다 — 후보를 순서대로 시도해 systemone.timeoutMs 예산 안에서 응답한 모델이 결과에 기록됩니다.',

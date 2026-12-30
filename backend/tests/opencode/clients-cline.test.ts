@@ -110,6 +110,7 @@ describe('Cline client adapter', () => {
     expect(keys).not.toContain('omnicell-router-auto');
     // The key is a registry key only — the sent id is the entry's `id` field.
     expect(models.providers['omnicell-router'].models?.['omnicell-router-main']?.id).toBe('auto');
+    expect(models.providers['omnicell-router'].models?.['omnicell-router-main']?.contextWindow).toBe(200000);
     // The card the vendor UI renders follows the takeover (stale baseUrl
     // there would read as "nothing happened").
     expect(models.providers['omnicell-router']?.provider).toEqual({

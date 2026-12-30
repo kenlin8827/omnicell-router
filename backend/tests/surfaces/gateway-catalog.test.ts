@@ -148,6 +148,7 @@ describe('gateway catalog capabilities', () => {
     // Declared window, NOT the 1M site of the single member.
     expect(caps?.pro).toMatchObject({ contextWindow: 400_000, vision: true, thinking: true });
     expect(caps?.pro?.supportedEfforts).toContain('max');
+    expect(caps?.auto).toMatchObject({ contextWindow: 200_000 });
     // An empty tier is absent — no invented envelope.
     expect(caps?.lite).toBeUndefined();
   });

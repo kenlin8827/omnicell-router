@@ -3504,7 +3504,7 @@ export const enUS: TranslationDict = {
     capAdminBytes: 'Console cap (MiB)',
     bodyLimitsHint: 'Decoded body cap: one for inference (all wires, incl. the agent-CLI side), one for the console. Over cap → 413. Needs a restart.',
     autoResyncFollowCatalogs: 'Auto-sync model lists',
-    autoResyncFollowCatalogsHint: 'When on (default), a key policy change or a pool rebuild rewrites every follow-mode client model list and every Follow-key plugin. Running apps wait until idle. Hot — no restart.',
+    autoResyncFollowCatalogsHint: 'When on (default), a key policy change, a pool rebuild, or a model-metadata change rewrites every follow-mode client model list, every other hooked client’s recorded model selection (metadata refreshed, list unchanged), and every Follow-key plugin. Running apps wait until idle. Hot — no restart.',
     sysoneModelLabel: 'System One default model',
     sysoneModelUnset: 'not set',
     sysoneModelHint: 'Answers /v1/systemone requests without a model, and the routing judge when judge.model is empty. A model, a combo or a tier alias all work — candidates are dialled in order until one answers within systemone.timeoutMs, and the reply names the model that actually answered.',
