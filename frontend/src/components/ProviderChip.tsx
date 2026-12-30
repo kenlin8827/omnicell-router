@@ -20,6 +20,10 @@ import { FONT_MONO } from '../lib/fonts';
  * The text is an identifier, not UI copy: `ns` is the provider id verbatim,
  * and no i18n key belongs to it. `title` carries context (e.g. the shared
  * prefix legend) and is left to the caller.
+ *
+ * `plain` drops the pill chrome (background, border, padding) and reads as a
+ * muted caption line for cards that stack the provider under the model name
+ * instead of trailing it after the name in a table row.
  */
 const PROVIDER_CHIP_STYLE: React.CSSProperties = {
   fontFamily: FONT_MONO,
@@ -36,8 +40,17 @@ const PROVIDER_CHIP_STYLE: React.CSSProperties = {
   flexShrink: 0,
 };
 
-export const ProviderChip: React.FC<{ ns: string; title?: string; prefix?: boolean }> = ({ ns, title, prefix }) => (
-  <span title={title} style={PROVIDER_CHIP_STYLE}>
+const PLAIN_PROVIDER_CHIP_STYLE: React.CSSProperties = {
+  ...PROVIDER_CHIP_STYLE,
+  background: 'transparent',
+  border: 'none',
+  padding: 0,
+  fontSize: 'var(--text-xs)',
+  fontWeight: 'var(--font-regular)',
+};
+
+export const ProviderChip: React.FC<{ ns: string; title?: string; prefix?: boolean; plain?: boolean }> = ({ ns, title, prefix, plain }) => (
+  <span title={title} style={plain ? PLAIN_PROVIDER_CHIP_STYLE : PROVIDER_CHIP_STYLE}>
     {prefix ? `${ns}/` : ns}
   </span>
 );

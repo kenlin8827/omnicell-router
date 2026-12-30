@@ -1,17 +1,19 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { isTakenDown } from '../lib/guardrails-matrix';
-import { ShieldAlert, RefreshCw, RotateCcw, Ban, Zap, Loader2, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, RefreshCw, RotateCcw, Ban, Zap, Loader2, AlertTriangle, KeyRound } from 'lucide-react';
 import { api, opencodeApi, type GatewayStatusResponse, type BreakerInfo, type BreakerTripScope, type CredentialHealth } from '../lib/api';
 import { useModelTest, type ModelTestTarget } from '../lib/useModelTest';
 import { buildModelCredentialCards, effectiveState, effectiveCooldown, isModelWideTrip, type ModelCredentialCard } from '../lib/guardrails-matrix';
+import { TIER_BADGE, TIER_LABEL, isBoardTier } from '../lib/tier-board';
 import { formatReason } from '../lib/reason';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
-import { modelDisplayName } from '../lib/model-options';
+import { modelDisplayName, modelMark, modelRefParts } from '../lib/model-options';
+import { ProviderChip } from '../components/ProviderChip';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 
@@ -212,30 +214,34 @@ export const GuardrailsPage: React.FC = () => {
   }, [allItems, providerFilter, modelNameById, t]);
 
   // Drill-down selector: every store credential that has at least one card,
-  // cascaded by the provider pick. Owners and the masked key ride in `meta` —
-  // Combobox filtering matches meta too, so a 'sk-…abcd' fragment search
-  // still works here. The raw key never reaches the browser, so it cannot be
-  // a search term by design.
+  // cascaded by the provider pick. The credential NAME leads, with a key glyph
+  // and the hash prefix riding the hover tip (the option value keeps the prefix,
+  // so prefix search still works). Owners and the masked key ride in `meta` —
+  // Combobox filtering matches meta too, so a 'sk-…abcd' fragment search still
+  // works here. The raw key never reaches the browser, so it cannot be a search
+  // term by design.
   const credentialFilterOptions = useMemo(() => {
     const seen = new Map<string, { label: string; providers: Set<string>; maskedKey?: string }>();
     for (const c of allItems) {
       if (c.synthetic || !c.prefix) continue;
       let e = seen.get(c.prefix);
       if (!e) {
-        e = { label: `${c.label} #${c.prefix}`, providers: new Set(), maskedKey: c.maskedKey };
+        e = { label: c.label, providers: new Set(), maskedKey: c.maskedKey };
         seen.set(c.prefix, e);
       }
       e.providers.add(c.provider);
     }
     return [...seen]
       .filter(([, v]) => providerFilter === '' || v.providers.has(providerFilter))
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a, av], [b, bv]) => av.label.localeCompare(bv.label) || a.localeCompare(b))
       .map(([value, v]) => ({
         value,
         label: v.label,
+        icon: <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />,
+        tip: t('guardrails.keyHashBadge', { prefix: value }),
         meta: [[...v.providers].sort().join('/'), v.maskedKey].filter(Boolean).join(' · '),
       }));
-  }, [allItems, providerFilter]);
+  }, [allItems, providerFilter, t]);
 
   // Reconcile drill-downs against live data (status re-polls every ~3s): a
   // vanished provider/model/credential must not linger as an invisible active
@@ -368,7 +374,7 @@ export const GuardrailsPage: React.FC = () => {
         title:
           scope === 'provider'
             ? t('guardrails.resetProviderConfirmTitle', { provider: c.provider })
-            : t('guardrails.resetProviderCredentialConfirmTitle', { credential: c.prefix }),
+            : t('guardrails.resetProviderCredentialConfirmTitle', { credential: c.label }),
         description:
           scope === 'provider'
             ? t('guardrails.resetProviderConfirmDesc', {
@@ -429,7 +435,7 @@ export const GuardrailsPage: React.FC = () => {
         toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
       } else {
         const res = await api.resetBreakersScoped('model_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
-        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetModelCredentialSuccess', { model: c.modelId, credential: c.prefix }));
+        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetModelCredentialSuccess', { model: c.modelId, credential: c.label }));
         else toast.info(t('guardrails.resetScopeNone'));
       }
       loadStoreCredentials(true); // takedown badges / roster refresh
@@ -489,20 +495,6 @@ export const GuardrailsPage: React.FC = () => {
     { key: 'TAKEDOWN', label: `${t('op.credentialDisabled')} (${allItems.filter(isTakenDown).length})` },
   ];
 
-  // Key-hash chip follows the outline-badge convention (index.css .badge-*):
-  // transparent fill + theme-accent text/border. Hardcoded dark-theme blues
-  // (rgba fill + #8fb8f5 text) failed contrast on light themes.
-  const hashBadgeStyle: React.CSSProperties = {
-    fontFamily: FONT_MONO,
-    fontSize: 'var(--text-2xs)',
-    padding: '1px 6px',
-    borderRadius: '8px',
-    background: 'transparent',
-    color: 'var(--accent)',
-    border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)',
-    whiteSpace: 'nowrap',
-  };
-
   /** The one card shape: a (model × credential) entry, label up front. */
   const renderModelCredentialCard = (c: ModelCredentialCard) => {
     const state = effectiveState(c);
@@ -531,6 +523,12 @@ export const GuardrailsPage: React.FC = () => {
     // the derived model fold never leaks counts/cooldowns onto this card.
     const statSnap = c.snap;
     const cooldown = effectiveCooldown(c);
+    const tier = c.modelSnap?.tier;
+    const boardTier = isBoardTier(tier) ? tier : null;
+    const modelParts = modelRefParts(c.modelId);
+    const modelName = modelNameById[c.modelId];
+    const displayName = modelDisplayName(c.modelId, modelName);
+    const provider = c.provider || modelParts.provider;
     return (
       <div
         key={c.key}
@@ -545,23 +543,30 @@ export const GuardrailsPage: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
-            <span
-              style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', fontFamily: FONT_MONO, overflowWrap: 'anywhere' }}
-              // Name leads like every other catalog row; the id — the breaker's storage
-              // key and the handle every toast/reset call quotes — stays one hover away.
-              title={modelDisplayName(c.modelId, modelNameById[c.modelId]) ? `${c.modelId} · ${modelNameById[c.modelId]}` : c.modelId}
-            >
-              {modelDisplayName(c.modelId, modelNameById[c.modelId]) ?? c.modelId}
-            </span>
-            {res && (
-              <span
-                style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', color: res.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}
-                title={res.ok ? `${res.latencyMs} ms` : res.error}
-              >
-                {res.ok ? `✓${fmtLatency(res.latencyMs ?? NaN)}` : '✗'}
-              </span>
-            )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 auto' }}>
+            {modelMark(c.modelId, modelName ?? '', 36)}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
+                <span
+                  style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', fontFamily: FONT_MONO, overflowWrap: 'anywhere' }}
+                  // Name leads like every other catalog row — the model segment or its def
+                  // name, never the provider prefix; the provider stacks beneath it in its
+                  // own row and the full id (the breaker's storage key) stays one hover away.
+                  title={displayName ? `${c.modelId} · ${displayName}` : c.modelId}
+                >
+                  {displayName ?? modelParts.model}
+                </span>
+                {res && (
+                  <span
+                    style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', color: res.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}
+                    title={res.ok ? `${res.latencyMs} ms` : res.error}
+                  >
+                    {res.ok ? `✓${fmtLatency(res.latencyMs ?? NaN)}` : '✗'}
+                  </span>
+                )}
+              </div>
+              {provider && <ProviderChip ns={provider} plain />}
+            </div>
           </div>
           <span
             className={`badge ${c.disabled || c.suspect ? 'badge-danger' : isClosed ? 'badge-success' : isOpen ? 'badge-danger' : 'badge-warning'}`}
@@ -580,8 +585,29 @@ export const GuardrailsPage: React.FC = () => {
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }} title={c.unmatched ? t('guardrails.unmatchedHint') : undefined}>
-            {c.label}
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              minWidth: 0,
+              fontWeight: 'var(--font-semibold)',
+              color: 'var(--text-main)',
+            }}
+            // The row prints the credential NAME; its key hash prefix and masked
+            // key stay one hover away (the raw key never leaves the password-gated
+            // reveal route). An unmatched prefix has no name — the orphan contract
+            // falls back to `#prefix` and explains itself on hover.
+            title={
+              c.unmatched
+                ? t('guardrails.unmatchedHint')
+                : c.synthetic
+                  ? c.maskedKey
+                  : t('guardrails.keyHashBadge', { prefix: c.prefix }) + (c.maskedKey ? ` · ${c.maskedKey}` : '')
+            }
+          >
+            <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
           </span>
           {singlePoint && c.snap?.state !== 'OPEN' && (
             // Model-level heads-up: after excluding THIS card's own tuple, the
@@ -590,19 +616,6 @@ export const GuardrailsPage: React.FC = () => {
             // routes and is exactly the danger window the badge exists for).
             <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap' }} title={t('guardrails.singlePointTip')}>
               {t('guardrails.singlePoint')}
-            </span>
-          )}
-          {c.synthetic ? (
-            c.maskedKey ? <span style={hashBadgeStyle}>{c.maskedKey}</span> : null
-          ) : (
-            // Hover reveals the MASKED key only — the raw key never leaves
-            // the password-gated reveal route.
-            <span
-              style={hashBadgeStyle}
-              // maskedKey is display-safe data — appended outside the translated template.
-              title={t('guardrails.keyHashBadge', { prefix: c.prefix }) + (c.maskedKey ? ` · ${c.maskedKey}` : '')}
-            >
-              #{c.prefix}
             </span>
           )}
           {c.suspect && (
@@ -736,18 +749,30 @@ export const GuardrailsPage: React.FC = () => {
           </div>
         ) : (
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px', minHeight: '26px', flexWrap: 'wrap', marginTop: 'auto' }}>
-            {c.modelSnap?.tier && (
+            {tier && (
               // Pool-membership tag (ADR-0003): which `auto`/effort pool this
               // model serves — bottom-left corner of the card, in the footer
               // row, opposite the action buttons (`marginRight: auto` anchors
               // it left). Fixed slot: the trip category now lives on the
-              // reason row, so this corner never swaps content.
-              <span
-                style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', marginRight: 'auto' }}
-                title={t('guardrails.tierBadge')}
-              >
-                {c.modelSnap.tier}
-              </span>
+              // reason row, so this corner never swaps content. A known tier
+              // uses the shared colored tier micro-badge (the Sessions badge
+              // convention); an unexpected tier string still prints verbatim.
+              boardTier ? (
+                <span
+                  className={`badge ${TIER_BADGE[boardTier]}`}
+                  style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', marginRight: 'auto' }}
+                  title={t('guardrails.tierBadge')}
+                >
+                  {t(TIER_LABEL[boardTier])}
+                </span>
+              ) : (
+                <span
+                  style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', marginRight: 'auto' }}
+                  title={t('guardrails.tierBadge')}
+                >
+                  {tier}
+                </span>
+              )
             )}
             {pTest && (
               <button

@@ -1490,7 +1490,7 @@ export const enUS: TranslationDict = {
     resetScope: 'Reset scope',
     resetScopeSuccess: '{n} breaker(s) reset',
     resetScopeNone: 'No breakers to reset in that scope',
-    resetProviderCredentialConfirmTitle: 'Reset breakers for provider credential #{credential}?',
+    resetProviderCredentialConfirmTitle: 'Reset breakers for provider credential {credential}?',
     resetProviderCredentialConfirmDesc:
       'Recovers this provider credential\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
     resetProviderConfirmTitle: 'Reset all breakers for provider {provider}?',
@@ -1499,7 +1499,7 @@ export const enUS: TranslationDict = {
     /** The (model × credential) matrix grid. */
     singlePoint: 'single point',
     singlePointTip: 'Only 1 usable credential remains for this model — one more trip leaves no fallback layer',
-    resetModelCredentialSuccess: 'Model × credential breaker for {model} on #{credential} recovered!',
+    resetModelCredentialSuccess: 'Model × credential breaker for {model} on {credential} recovered!',
     modelCredentialSplit: 'Models {m} · model×credential {p}',
     modelCredentialTrippedSub: 'Tripped model×credential: {n}',
     providerFilter: 'Filter provider',

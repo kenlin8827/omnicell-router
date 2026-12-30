@@ -15,29 +15,30 @@ const MODEL_MARK_SIZE = 16;
  * something that is not a brand. Same plate and same 16px gutter, so the row
  * still lines up with the model marks around it.
  */
-function routeMark(): ReactNode {
+function routeMark(size = MODEL_MARK_SIZE): ReactNode {
   return createElement(
     'span',
     {
       'aria-hidden': true,
-      style: { ...logoPlateStyle(MODEL_MARK_SIZE), background: 'transparent', color: 'var(--text-dim)' },
+      style: { ...logoPlateStyle(size), background: 'transparent', color: 'var(--text-dim)' },
     },
-    createElement(Route, { size: 13 })
+    createElement(Route, { size: Math.round(size * 0.8) })
   );
 }
 
 /**
- * Mark for ONE picker row: family glyph → the serving provider's mark → the
- * identity's initial. It is ALWAYS returned (never omitted for an unmatched
- * id) because the icon is also the row's left gutter: a mix of marked and
- * unmarked rows in one panel reads as two lists. The provider is the id's
- * leading segment (`providerId/modelId`), the only spelling pickers list.
+ * Mark for ONE model row (a picker option or any other model surface): family
+ * glyph → the serving provider's mark → the identity's initial. It is ALWAYS
+ * returned (never omitted for an unmatched id) because the icon is also the
+ * row's left gutter: a mix of marked and unmarked rows in one panel reads as
+ * two lists. The provider is the id's leading segment (`providerId/modelId`),
+ * the only spelling pickers list.
  *
  * A slash-less id is not provider-addressed. It still keeps a family mark when
  * its name names a full model (`Qwen3 32B` behind the handle `gmodel`), and is
  * otherwise a virtual routing entry.
  */
-function modelMark(id: string, name: string): ReactNode {
+export function modelMark(id: string, name: string, size = MODEL_MARK_SIZE): ReactNode {
   const providerId = id.includes('/') ? id.split('/')[0] : undefined;
   // The MODEL segment decides the family. Many hosts are themselves family keywords
   // (`cerebras`, `minimax`, `cohere`, `stepfun`), and `modelFamily` takes the EARLIEST
@@ -48,14 +49,14 @@ function modelMark(id: string, name: string): ReactNode {
   const facts = { name: name || modelId, repo: modelId, filename: modelId };
   if (!providerId) {
     return modelFamily(facts)
-      ? createElement(ModelFamilyLogo, { ...facts, fallbackName: name || modelId, size: MODEL_MARK_SIZE })
-      : routeMark();
+      ? createElement(ModelFamilyLogo, { ...facts, fallbackName: name || modelId, size })
+      : routeMark(size);
   }
   return createElement(ModelFamilyLogo, {
     ...facts,
     fallbackName: name || modelId,
     providerId,
-    size: MODEL_MARK_SIZE,
+    size,
   });
 }
 

@@ -6,7 +6,7 @@ import { Combobox } from '../../../components/Combobox';
 import { InfoTip } from '../../../components/InfoTip';
 import { RefreshControl } from '../../../components/RefreshControl';
 import { SegGroup } from '../../../components/SegGroup';
-import { TIER_LABEL } from '../constants';
+import { TIER_LABEL } from '../../../lib/tier-board';
 import type { SessionFilters } from '../hooks/useSessionFilters';
 import { ICON_SIZE } from '../../../lib/icon-size';
 import { FONT_MONO } from '../../../lib/fonts';

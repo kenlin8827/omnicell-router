@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import type { SessionRecord } from '../../../../lib/api';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
-import { TIER_BADGE, TIER_LABEL } from '../../constants';
+import { TIER_BADGE, TIER_LABEL } from '../../../../lib/tier-board';
 import { SWITCH_BADGE, SWITCH_DOT, SWITCH_LABEL, commonProviderOf, type SwitchEvent } from '../../domain';
 import { ProviderNsChip } from '../../components/cells';
 import { DecisionModeIcon } from '../../components/SessionChips';

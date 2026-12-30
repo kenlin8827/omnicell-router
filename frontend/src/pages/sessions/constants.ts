@@ -1,5 +1,4 @@
 import { GitFork, Package, Scissors } from 'lucide-react';
-import type { SessionRecord } from '../../lib/api';
 
 export const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
@@ -30,28 +29,6 @@ export const BRANCH_RAIL_BASE = 14 + 6 - 1;
  * `—` inside a title still reads correctly there.
  */
 export const NO_VALUE = '\u00A0';
-
-/** Tier display: show the tier's own name (Lite / Plus / Pro / Ultra), not opaque numbers. */
-export const TIER_LABEL: Record<SessionRecord['maxTier'], string> = {
-  lite: 'sessions.tierNameLite',
-  plus: 'sessions.tierNamePlus',
-  pro: 'sessions.tierNamePro',
-  ultra: 'sessions.tierNameUltra',
-};
-export const TIER_BADGE: Record<SessionRecord['maxTier'], string> = {
-  lite: 'badge-success',
-  plus: 'badge-info',
-  pro: 'badge-warning',
-  ultra: 'badge-amber',
-};
-// Hover tooltip restores the descriptor dropped from the compact badge
-// (reuses the tier-policy page's own vocabulary — one source per tier name).
-export const TIER_FULL_LABEL: Record<SessionRecord['maxTier'], string> = {
-  lite: 'tierPolicy.tierLite',
-  plus: 'tierPolicy.tierPlus',
-  pro: 'tierPolicy.tierPro',
-  ultra: 'tierPolicy.tierUltra',
-};
 
 /** Handoff modes as menu rows (ADR-0039 §8): the migrate button carries its own
  *  mode dropdown — the mode verb is the button label, the hint explains it in

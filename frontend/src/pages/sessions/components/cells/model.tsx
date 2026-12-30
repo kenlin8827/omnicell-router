@@ -3,7 +3,8 @@ import { User, Waypoints } from 'lucide-react';
 import type { SessionRecord, TraceRecord } from '../../../../lib/api';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
-import { NO_VALUE, TIER_BADGE, TIER_FULL_LABEL, TIER_LABEL } from '../../constants';
+import { NO_VALUE } from '../../constants';
+import { TIER_BADGE, TIER_FULL_LABEL, TIER_LABEL } from '../../../../lib/tier-board';
 import { effortSourceKey, lastEffortTip, modelFullRef } from '../../domain';
 import { ICON_SIZE } from '../../../../lib/icon-size';
 
