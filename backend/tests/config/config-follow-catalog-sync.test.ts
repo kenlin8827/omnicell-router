@@ -23,6 +23,7 @@ import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { createApiKey, deleteApiKey } from '../../src/auth/api-keys.js';
 import { setGatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
+import { setGatewayChatServices } from '../../src/surfaces/gateway-chat.js';
 import { getClientAdapter, setupClient } from '../../src/cli/clients/index.js';
 import { clientActivitySnapshot, noteClientSetup, resetClientActivity } from '../../src/cli/clients/activity.js';
 import { readJsonc, ROUTER_PROVIDER_ID } from '../../src/opencode/user-config.js';
@@ -96,6 +97,7 @@ function installRefreshableGatewayPlugin(
   pluginId: string,
   refreshFile: string,
   hookFile?: string,
+  extra?: { metadataIds?: string[] },
 ): void {
   installPluginPackage(
     zipSync({
@@ -147,6 +149,9 @@ function installRefreshableGatewayPlugin(
           '      },',
           '      async setup() { return { success: true, message: "ok" }; },',
           '      async teardown() { return { success: true, message: "ok" }; },',
+          ...(extra?.metadataIds
+            ? [`      async modelMetadataIds() { return ${JSON.stringify(extra.metadataIds)}; },`]
+            : []),
           '      async refreshModelSurface() {',
           `        fs.appendFileSync(${JSON.stringify(refreshFile)}, '1');`,
           '        return { success: true, message: "refreshed" };',
@@ -652,6 +657,54 @@ describe('follow-catalog-sync module', () => {
     }
   });
 
+  it('refreshes a gateway surface when a linked adapter metadata id drifts outside selection', async () => {
+    const pluginId = 'test-gw-adapter-extra-meta';
+    const refreshFile = path.join(sandbox, 'gw-adapter-extra-meta-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile, undefined, {
+      metadataIds: ['test-model', 'extra-model'],
+    });
+    const registry = metadataRegistry();
+    let extraContext = 5000;
+    setGatewayMetaDeps(() => ({
+      registry,
+      catalogList: async () =>
+        metadataCatalog(1000, [{ id: 'extra-model', context: extraContext }]),
+    }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      await applyPluginConfig(pluginId, {
+        modelListMode: 'custom',
+        models: ['test-model'],
+      });
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(1);
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(1);
+
+      extraContext = 6500;
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(2);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(0);
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
   it('rewrites a follow client when model metadata changes with identical ids', async () => {
     const prevAuto = loadConfig().autoResyncFollowCatalogs;
     saveConfig({ autoResyncFollowCatalogs: true });
@@ -938,6 +991,46 @@ describe('follow-catalog-sync module', () => {
       saveConfig({ autoResyncFollowCatalogs: prevAuto });
       fs.rmSync(configPath, { force: true });
       fs.rmSync(`${configPath}.bak.ocr`, { force: true });
+    }
+  });
+
+  it('reports a gateway catalog projection failure and does not materialize a stale surface', async () => {
+    const pluginId = 'test-gw-catalog-failure';
+    const refreshFile = path.join(sandbox, 'gw-catalog-failure-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile);
+    const registry = metadataRegistry();
+    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(1000) }));
+    setFollowCatalogSyncRegistry(registry);
+    setGatewayChatServices({
+      refreshCatalog: async () => {
+        throw new Error('catalog projection: source unavailable');
+      },
+    } as never);
+    try {
+      await loadInstalledPlugins();
+      const applied = await applyPluginConfig(pluginId, {
+        modelListMode: 'custom',
+        models: ['test-model'],
+      });
+      expect(applied.warnings.some((w) => w.includes('catalog projection'))).toBe(true);
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.existsSync(refreshFile)).toBe(false);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(1);
+      expect(getFollowCatalogIssue(pluginId)?.reason).toContain('catalog projection refresh failed');
+    } finally {
+      setGatewayChatServices(undefined);
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
     }
   });
 });

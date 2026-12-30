@@ -417,10 +417,30 @@ function normalizeModalities(
       if (output.length > 0) out.output = [...new Set(output)];
     }
   }
-  if (!out.input && fallbackAttachment === true) {
-    out.input = ['text', 'image'];
+  if (fallbackAttachment === true) {
+    // models.dev `attachment:true` is an image-input claim alongside the
+    // textual modality list, not a fallback only when input is missing.
+    if (!out.input) out.input = ['text', 'image'];
+    else if (!out.input.includes('image')) out.input = [...out.input, 'image'];
   }
   return out.input || out.output ? out : undefined;
+}
+
+function withoutImageInput(
+  modalities: import('../config/types.js').ModelModalities | undefined
+): import('../config/types.js').ModelModalities | undefined {
+  if (!modalities?.input?.includes('image')) return modalities;
+  const input = modalities.input.filter((value) => value !== 'image');
+  const next: import('../config/types.js').ModelModalities = {
+    ...modalities,
+    ...(input.length > 0 ? { input } : {}),
+  };
+  if (input.length === 0) delete next.input;
+  return next.input || next.output ? next : undefined;
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 export async function buildDirectPool(): Promise<DirectBootResult> {
@@ -642,12 +662,16 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       wires.add(wire);
       wireBases.set(wire, baseForWire(wire, baseURL));
 
-      const isReasoning = catModel?.reasoning === true || d?.capabilities?.reasoning === true;
+      const isReasoning =
+        catModel?.reasoning === true ||
+        d?.capabilities?.reasoning === true ||
+        (d as any)?.reasoning === true;
       // No pricing fallback: a model whose price is unknown keeps `undefined`
       // (a fabricated number is indistinguishable from a real quote downstream
       // and erases the per-model differences the cost surfaces exist to show).
-      // The one cost→pricing rule is shared with the combo envelope.
-      const pricing = pricingFromCost(catModel?.cost);
+      // The one cost→pricing rule is shared with the combo envelope; a
+      // provider-def cost is the fallback when the aggregate lacks one.
+      const pricing = pricingFromCost(catModel?.cost) ?? pricingFromCost((d as any)?.cost);
 
       // The defs-file model definition may declare an EXPLICIT tier — an operator
       // pin that the member lists can never move (no `autoTier` stamp below).
@@ -673,19 +697,53 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // it is a thinking-on floor, not an on/off fact (ADR-0035 §3b). ONE value
       // feeds both the boot ladder and the registration so `none` is withheld
       // at every resolution, not only on the published table (ADR-0035 rule 2).
-      const disableable = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
+      const defReasoningDisableable =
+        typeof (d as any)?.reasoningDisableable === 'boolean' ? (d as any).reasoningDisableable : undefined;
+      const disableable =
+        catModel?.reasoningDisableable ?? catalogDisableable(catModel) ?? defReasoningDisableable;
 
       // Catalog wins; the provider def's own limit is the fallback for
-      // definitions outside the aggregated catalog.
-      const maxOutputTokens = catModel?.limit?.output ?? (d as any)?.limit?.output;
+      // definitions outside the aggregated catalog. Both limits are positive
+      // finite only — a malformed catalog value must not hide a valid def one.
+      const contextWindow =
+        positiveNumber(catModel?.limit?.context) ?? positiveNumber((d as any)?.limit?.context);
+      const maxOutputTokens =
+        positiveNumber(catModel?.limit?.output) ?? positiveNumber((d as any)?.limit?.output);
       const upstreamModel = (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid);
-      const declaredModalities =
-        normalizeModalities((d as any)?.modalities) ??
-        normalizeModalities(catModel?.modalities, catModel?.attachment);
-      const declaredToolCall =
-        typeof d?.capabilities?.tools === 'boolean' ? d.capabilities.tools : catModel?.tool_call;
-      const declaredStructuredOutput =
-        typeof d?.capabilities?.structuredOutput === 'boolean' ? d.capabilities.structuredOutput : catModel?.structured_output;
+      const defAttachment = (d as any)?.attachment;
+      const defModalities = normalizeModalities((d as any)?.modalities, defAttachment === true);
+      // A def-level `attachment:false` is an explicit image-input denial; it
+      // suppresses the catalog's attachment-derived image when the def states
+      // no input modalities of its own, while preserving other catalog axes.
+      const catModalities =
+        defAttachment === false && !defModalities?.input
+          ? withoutImageInput(normalizeModalities(catModel?.modalities, catModel?.attachment))
+          : normalizeModalities(catModel?.modalities, catModel?.attachment);
+      const declaredModalities = (() => {
+        const input = defModalities?.input ?? catModalities?.input;
+        const output = defModalities?.output ?? catModalities?.output;
+        if (!input && !output) return undefined;
+        return {
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+        };
+      })();
+      const defToolCall =
+        typeof d?.capabilities?.tools === 'boolean'
+          ? d.capabilities.tools
+          : typeof (d as any)?.tool_call === 'boolean'
+            ? (d as any).tool_call
+            : undefined;
+      const declaredToolCall = defToolCall ?? catModel?.tool_call;
+      const defStructuredOutput =
+        typeof d?.capabilities?.structuredOutput === 'boolean'
+          ? d.capabilities.structuredOutput
+          : typeof (d as any)?.structuredOutput === 'boolean'
+            ? (d as any).structuredOutput
+            : typeof (d as any)?.structured_output === 'boolean'
+              ? (d as any).structured_output
+              : undefined;
+      const declaredStructuredOutput = defStructuredOutput ?? catModel?.structured_output;
       const compat = normalizeCompatibility(d?.compatibility);
       const effectiveCompat = (() => {
         const speaksGemini = wire === 'google-gemini' || modelProtocols.includes('google-gemini');
@@ -695,12 +753,32 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         }
         return compat;
       })();
+      const defReasoningOptions = (d as any)?.reasoningOptions;
+      const ladderSource: CatalogModel | undefined = catModel
+        ? {
+            ...catModel,
+            reasoningDisableable: disableable,
+            ...(catModel.reasoningOptions === undefined && Array.isArray(defReasoningOptions)
+              ? { reasoningOptions: defReasoningOptions }
+              : {}),
+          }
+        : Array.isArray(defReasoningOptions) || defReasoningDisableable !== undefined
+          ? ({
+              id: mid,
+              ...(defReasoningDisableable !== undefined
+                ? { reasoningDisableable: defReasoningDisableable }
+                : {}),
+              ...(Array.isArray(defReasoningOptions)
+                ? { reasoningOptions: defReasoningOptions }
+                : {}),
+            } as CatalogModel)
+          : undefined;
       models.push({
         id: `${rec.id}/${mid}`,
         provider: rec.id,
         upstreamModel,
-        contextWindow: catModel?.limit?.context,
-        ...(typeof maxOutputTokens === 'number' && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+        contextWindow,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(declaredModalities ? { modalities: declaredModalities } : {}),
         ...(declaredToolCall !== undefined ? { toolCall: declaredToolCall } : {}),
         ...(declaredStructuredOutput !== undefined ? { structuredOutput: declaredStructuredOutput } : {}),
@@ -712,17 +790,18 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         // The legacy `supportsReasoningEffort` boolean is intentionally NOT set:
         // `supportedReasoningEfforts` is always resolved here, and the legacy
         // true-branch would resurrect a full-ladder claim for [] (toggle) models.
-        supportedReasoningEfforts: effortLadderFor(
-          catModel ? { ...catModel, reasoningDisableable: disableable } : undefined,
-          isReasoning
-        ),
+        supportedReasoningEfforts: effortLadderFor(ladderSource, isReasoning),
         // The vendor's on/off fact rides the registration so EVERY routing
         // resolution (modelSupportsEfforts) withholds `none` for an always-think
         // model — not only the boot ladder above (ADR-0035 rule 2).
         ...(disableable === false ? { reasoningDisableable: false } : {}),
         // Tri-state sampling-parameter capability flag — the provider layer
-        // strips params for temperature:false models.
-        temperature: catModel?.temperature,
+        // strips params for temperature:false models. The aggregate catalog
+        // row usually carries the def value already; the direct def fallback
+        // covers a definition outside the catalog.
+        temperature:
+          catModel?.temperature ??
+          (typeof (d as any)?.temperature === 'boolean' ? (d as any).temperature : undefined),
         // Per-model request-shape hooks. The console writes `body` /
         // `compatibility` onto the MODEL def (`bodyToModelDef`), so they must be
         // read HERE, off `d`, to become wire behaviour — reading them off the

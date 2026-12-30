@@ -2875,12 +2875,29 @@ export async function applyPluginConfig(
     setGatewayOperatorCapture(id, operatorCaptureChoice(result.values));
   }
   const target = gateway ?? [...registry.values()].find((r) => r.view.id === id)?.plugin;
+  let catalogWarning: string | undefined;
   try {
     // A hook that materializes a model surface reads `host.catalog()`
     // synchronously; make sure the capability snapshot matches the live pool.
-    await getGatewayChatServices()?.refreshCatalog?.();
+    const services = getGatewayChatServices();
+    if (services?.refreshCatalog) {
+      try {
+        await services.refreshCatalog();
+      } catch (err) {
+        catalogWarning =
+          `catalog projection refresh failed; plugin model surface was not updated: ` +
+          `${err instanceof Error ? err.message : String(err)}`;
+        console.warn(`[OCR] plugin ${id}:`, catalogWarning);
+      }
+    }
   } catch {
-    // Best effort — catalog projection failures must not fail a save.
+    // No live gateway chat seam (e.g. isolated tests): the hook still runs.
+  }
+  if (catalogWarning) {
+    // The save is already persisted; report the failed refresh next to the
+    // values and DO NOT run the hot-apply hook against a stale catalog().
+    if (Array.isArray(result.warnings)) result.warnings.push(catalogWarning);
+    return result;
   }
   try {
     await target?.onConfigChange?.(result.values);

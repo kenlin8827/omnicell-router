@@ -246,6 +246,49 @@ describe('Pi client adapter — model metadata', () => {
     expect(e.reasoning).toBe(true);
   });
 
+  it('empty modality arrays fall back to the catalog while explicit registration input overrides attachment', async () => {
+    injectDeps({
+      models: {
+        'prov/empty': {
+          id: 'prov/empty', provider: 'prov', upstreamModel: 'empty', tier: 'pro',
+          modalities: { input: [], output: [] },
+          supportedReasoningEfforts: ['low'],
+        },
+        'prov/text': {
+          id: 'prov/text', provider: 'prov', upstreamModel: 'text', tier: 'pro',
+          modalities: { input: ['text'], output: ['text'] },
+          supportedReasoningEfforts: ['low'],
+        },
+      },
+      catalog: [
+        rec('prov', {
+          id: 'empty', name: 'Empty',
+          attachment: true,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          limit: { context: 64000, output: 8000 },
+        }),
+        rec('prov', {
+          id: 'text', name: 'Text',
+          attachment: true,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          limit: { context: 128000, output: 16000 },
+        }),
+      ],
+    });
+    await adapter.setup({
+      port: 4000,
+      models: { main: 'auto' },
+      extraModels: ['prov/empty', 'prov/text'],
+    });
+    const cfg = readJson(configPath);
+    const empty = entryOf(cfg, 'prov/empty');
+    expect(empty.contextWindow).toBe(64000);
+    expect(empty.input).toEqual(['text', 'image']);
+    const text = entryOf(cfg, 'prov/text');
+    expect(text.input).toBeUndefined();
+    expect(text.contextWindow).toBe(128000);
+  });
+
   it('variant entries inherit base display metadata while pinning reasoning off', async () => {
     injectDeps({
       models: {

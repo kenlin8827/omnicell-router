@@ -254,12 +254,25 @@ function gatewayBoundKeyId(cfg: {
 async function refreshGatewayModelSurfaces(pluginId: string): Promise<string[]> {
   const failures: string[] = [];
   // The plugin reads `host.catalog()` synchronously; wait for the projection
-  // to pick up the metadata change before asking it to write entries.
+  // to pick up the metadata change before asking it to write entries. A live
+  // projection rejecting (catalog source unavailable / stale) MUST fail the
+  // refresh instead of letting adapters materialize a stale snapshot. Absence
+  // of a live gateway seam (isolated tests) keeps the old adapter-only path.
+  let refreshCatalog: (() => Promise<void>) | undefined;
   try {
     const { getGatewayChatServices } = await import('../../surfaces/gateway-chat.js');
-    await getGatewayChatServices()?.refreshCatalog?.();
+    refreshCatalog = getGatewayChatServices()?.refreshCatalog;
   } catch {
-    // No live gateway chat seam (e.g. isolated tests) — adapters still refresh.
+    refreshCatalog = undefined;
+  }
+  if (refreshCatalog) {
+    try {
+      await refreshCatalog();
+    } catch (err) {
+      const message = `catalog projection refresh failed: ${err instanceof Error ? err.message : String(err)}`;
+      console.warn(`[follow-catalog] ${pluginId}:`, message);
+      return [message];
+    }
   }
   for (const adapter of getAllClientAdapters()) {
     if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
@@ -739,7 +752,19 @@ async function syncGatewaySurfaceMetadata(
     return;
   }
   const mappingTargets = parseModelMappings(cfg.values.modelMappings).map((m) => m.target);
-  const fp = await gatewayModelsFingerprint(gatewaySurfaceModelIds(cfg.values), mappingTargets);
+  const extraIds: string[] = [];
+  for (const adapter of linkedAdapters) {
+    if (!adapter.modelMetadataIds) continue;
+    try {
+      extraIds.push(...(await adapter.modelMetadataIds()));
+    } catch {
+      // Best-effort: the adapter's refresh still resolves what it needs.
+    }
+  }
+  const fp = await gatewayModelsFingerprint(gatewaySurfaceModelIds(cfg.values), [
+    ...mappingTargets,
+    ...extraIds,
+  ]);
   if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;
@@ -819,7 +844,16 @@ async function syncGatewayPlugin(
   }
   const models = view.models.filter((m) => m.allowed).map((m) => m.id);
   const mappingTargets = parseModelMappings(cfg.values.modelMappings).map((m) => m.target);
-  const fp = await gatewayModelsFingerprint(models, mappingTargets);
+  const extraIds: string[] = [];
+  for (const adapter of linkedAdapters) {
+    if (!adapter.modelMetadataIds) continue;
+    try {
+      extraIds.push(...(await adapter.modelMetadataIds()));
+    } catch {
+      // Best-effort: the adapter's refresh still resolves what it needs.
+    }
+  }
+  const fp = await gatewayModelsFingerprint(models, [...mappingTargets, ...extraIds]);
   if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;

@@ -6614,11 +6614,34 @@ export function registerConsoleRoutes(
       pluginId: string,
     ): Promise<Array<{ client: string; ok: boolean; message: string }>> => {
       const { getAllClientAdapters } = await import('../cli/clients/index.js');
+      const adapters = getAllClientAdapters().filter(
+        (adapter) => adapter.catalogPlugin === pluginId && !!adapter.refreshModelSurface,
+      );
       const rows: Array<{ client: string; ok: boolean; message: string }> = [];
-      for (const adapter of getAllClientAdapters()) {
-        if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
+      let catalogFailure: string | undefined;
+      try {
+        const { getGatewayChatServices } = await import('../surfaces/gateway-chat.js');
+        const services = getGatewayChatServices();
+        if (services?.refreshCatalog) {
+          try {
+            await services.refreshCatalog();
+          } catch (err) {
+            catalogFailure = err instanceof Error ? err.message : String(err);
+          }
+        }
+      } catch {
+        // No live gateway chat seam: adapter refresh remains usable.
+      }
+      if (catalogFailure) {
+        return adapters.map((adapter) => ({
+          client: adapter.name,
+          ok: false,
+          message: `catalog projection unavailable: ${catalogFailure}`,
+        }));
+      }
+      for (const adapter of adapters) {
         try {
-          const result = await adapter.refreshModelSurface();
+          const result = await adapter.refreshModelSurface!();
           rows.push({ client: adapter.name, ok: result.success, message: result.message });
         } catch (err) {
           rows.push({ client: adapter.name, ok: false, message: err instanceof Error ? err.message : String(err) });
@@ -6706,8 +6729,15 @@ export function registerConsoleRoutes(
         const { getGatewayClientModels } = await import('../plugins/gateways.js');
         const result = await applyPluginConfig(id, body.values as Record<string, unknown>);
         const surfaces = await refreshOwnedModelSurfaces(id);
+        const warnings = [...result.warnings];
+        if (
+          surfaces.some((row) => !row.ok && row.message.startsWith('catalog projection unavailable:')) &&
+          !warnings.some((w) => w.includes('catalog projection'))
+        ) {
+          warnings.push('catalog projection unavailable; client model surfaces were not rewritten');
+        }
         const clientModels = await getGatewayClientModels(id);
-        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces, clientModels };
+        return { status: 'ok', values: result.values, warnings, surfaces, clientModels };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Unknown/unloaded plugin = 404 (same as GET); schema/value problems = 400.

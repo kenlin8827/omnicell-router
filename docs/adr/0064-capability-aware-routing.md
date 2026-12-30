@@ -76,7 +76,7 @@ Switch suggestions require wire admission of the full request. After structural 
 
 ### 8. Scoped Union Envelopes in `virtual-meta.ts`
 
-Because pre-pool capability routing now protects mixed pools, `virtual-meta.ts` publishes the **union** of `inputModalities`, `outputModalities`, `imageInput`, `toolCall`, and `structuredOutput` across accessible members (scoped by `modelAccess` when serving `/v1/models` and `/v1/catalog.json`, and filtered by `routing.auto.allowedTiers ∪ {'plus'}` for the `auto` row). `temperature` stays conservative (intersection), `contextWindow` stays declared/min per ADR-0041, and `maxTokens` stays safe `min`.
+Because pre-pool capability routing now protects mixed pools, `virtual-meta.ts` publishes the **union** of `inputModalities`, `outputModalities`, `imageInput`, `toolCall`, and `structuredOutput` across accessible members (scoped by `modelAccess` when serving `/v1/models` and `/v1/catalog.json`, and filtered by `routing.auto.allowedTiers ∪ {'plus'}` for the `auto` row). `temperature` stays conservative (intersection, requiring every member to declare it explicitly), `contextWindow` stays declared/min per ADR-0041, and `maxTokens` stays safe `min`; leader pricing and display name follow the first member's identity. Each member's facts resolve registration-first with catalog fallback through the shared resolver (client metadata, `/v1/models`, `/v1/catalog.json` and gateway capabilities): explicit positive registration limits, modalities, tool/structured/temperature flags and pricing win over catalog values, and an explicit registration input suppresses catalog `attachment`.
 
 ### 8b. Judge Media Markers, Local Projector Vision & Console Controls
 

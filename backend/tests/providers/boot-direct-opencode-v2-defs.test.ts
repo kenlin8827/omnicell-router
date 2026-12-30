@@ -218,4 +218,41 @@ describe('boot-direct — mixed valid / retired-shape nodes in the defs file (re
     expect(ids).not.toContain('v1prov/m4'); // retired shape — never enters the pool
     expect(ids).not.toContain('v2unknown/m3');
   });
+
+  it('uses def attachment as an image claim and lets an explicit denial suppress catalog attachment', async () => {
+    writeProviderDefs({
+      attprov: {
+        name: 'Att Provider',
+        protocols: ['openai-chat'],
+        settings: { baseURL: 'https://att.example.test/v1', apiKey: 'sk-att' },
+        models: {
+          'def-attach': { attachment: true },
+          'def-deny': { attachment: false },
+          'def-input': { modalities: { input: ['text'] } },
+          'cat-attach': {},
+        },
+      },
+    });
+    resetCredentialStoreForTests(resolveDefaultPaths(), async () => 'v1.4.6', undefined, { env: {} });
+    catalogRecs = [{
+      id: 'attprov',
+      name: 'Att Provider',
+      custom: true,
+      connected: true,
+      api: 'https://att.example.test/v1',
+      models: [
+        { id: 'def-attach' },
+        { id: 'def-deny', attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } },
+        { id: 'def-input', attachment: true, modalities: { input: ['text', 'image'], output: ['text'] } },
+        { id: 'cat-attach', attachment: true },
+      ],
+    }];
+
+    const res = await buildDirectPool();
+    const byId = new Map(res.models.map((m) => [m.id, m]));
+    expect(byId.get('attprov/def-attach')?.modalities?.input).toEqual(['text', 'image']);
+    expect(byId.get('attprov/def-deny')?.modalities).toEqual({ input: ['text'], output: ['text'] });
+    expect(byId.get('attprov/def-input')?.modalities?.input).toEqual(['text']);
+    expect(byId.get('attprov/cat-attach')?.modalities?.input).toEqual(['text', 'image']);
+  });
 });

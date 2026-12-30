@@ -74,7 +74,7 @@
 
 ### 8. `virtual-meta.ts` 按权限收敛的并集包络
 
-池前能力路由就绪后，`virtual-meta.ts` 对 `inputModalities`、`outputModalities`、`imageInput`、`toolCall`、`structuredOutput` 改为发布可访问成员的**并集**（在 `/v1/models` 与 `/v1/catalog.json` 中按 `modelAccess` 过滤成员，且 `auto` 行额外受 `routing.auto.allowedTiers ∪ {'plus'}` 收敛）。`temperature` 保持交集保守策略，`contextWindow` 按 ADR-0041 保持声明值/最小值，`maxTokens` 保持安全最小值。
+池前能力路由就绪后，`virtual-meta.ts` 对 `inputModalities`、`outputModalities`、`imageInput`、`toolCall`、`structuredOutput` 改为发布可访问成员的**并集**（在 `/v1/models` 与 `/v1/catalog.json` 中按 `modelAccess` 过滤成员，且 `auto` 行额外受 `routing.auto.allowedTiers ∪ {'plus'}` 收敛）。`temperature` 保持交集保守策略（要求每个成员都显式声明支持），`contextWindow` 按 ADR-0041 保持声明值/最小值，`maxTokens` 保持安全最小值；价格与展示名跟随首个成员的身份。每个成员的事实通过共享解析器按注册项优先、目录回退解析（客户端元数据、`/v1/models`、`/v1/catalog.json` 与网关能力共用）：显式的正注册限额、模态、工具/结构化输出/温度标志与价格优先于目录值，显式注册输入会压制目录 `attachment`。
 
 ### 8b. 判官全媒体标记、本地投影仪视觉能力与控制台开关
 

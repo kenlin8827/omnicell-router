@@ -2,7 +2,7 @@ import type { ProviderRegistry } from '../../providers/registry.js';
 import type { ModelRegistration } from '../../config/types.js';
 import type { CatalogModel, CatalogProviderRecord } from '../../opencode/catalog/types.js';
 import { modelSupportsEfforts, type ReasoningEffort } from '../../types/router.js';
-import { comboEnvelope, pricingFromCost, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
+import { comboEnvelope, resolveModelFacts, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
 import { resolveModel } from '../../providers/model-resolution.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -155,39 +155,19 @@ function piCost(pricing: { input?: number; output?: number; cacheRead?: number; 
   };
 }
 
-/** Catalog price block in the client-cost shape (cacheWrite defaults to 0). */
-function catalogCost(cat: CatalogModel): ClientModelMeta['cost'] {
-  return piCost(pricingFromCost(cat.cost));
-}
-
 /** Display fields shared by registry-hit and catalog-only resolution. */
 function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
-  const declaredInput = Array.isArray(cat.modalities?.input) ? cat.modalities!.input! : undefined;
-  // Same image-input rule as the gateway catalog envelopes: `attachment`
-  // and an image modality are OR-ed; an explicit false/absent observation is
-  // preserved as the tri-state (no false claim from a missing field).
-  const hasImage =
-    cat.attachment === true
-      ? true
-      : declaredInput !== undefined
-        ? declaredInput.includes('image')
-        : cat.attachment === false
-          ? false
-          : undefined;
-  const cost = catalogCost(cat);
+  const facts = resolveModelFacts(undefined, cat);
+  const cost = piCost(facts.pricing);
   return {
     ...(cat.name ? { name: cat.name } : {}),
-    ...(cat.tool_call !== undefined ? { toolCall: cat.tool_call } : {}),
-    ...(cat.limit?.context ? { contextWindow: cat.limit.context } : {}),
-    ...(cat.limit?.output ? { maxTokens: cat.limit.output } : {}),
-    ...(hasImage ? { input: ['text', 'image'] } : {}),
-    ...(hasImage !== undefined ? { imageInput: hasImage } : {}),
+    ...(facts.toolCall !== undefined ? { toolCall: facts.toolCall } : {}),
+    ...(facts.contextWindow !== undefined ? { contextWindow: facts.contextWindow } : {}),
+    ...(facts.maxOutputTokens !== undefined ? { maxTokens: facts.maxOutputTokens } : {}),
+    ...(facts.imageInput ? { input: ['text', 'image'] } : {}),
+    ...(facts.imageInput !== undefined ? { imageInput: facts.imageInput } : {}),
     ...(cost ? { cost } : {}),
   };
-}
-
-function positive(value: unknown): number | undefined {
-  return typeof value === 'number' && value > 0 ? value : undefined;
 }
 
 /** Registration facts fill anything the catalog leaves undeclared; catalog
@@ -197,32 +177,27 @@ async function registrationMeta(
   catalogList: () => Promise<CatalogProviderRecord[]>
 ): Promise<ClientModelMeta> {
   const cat = await findCatalogModel(reg.id, catalogList);
-  const base = cat ? displayMeta(cat) : {};
+  const facts = resolveModelFacts(reg, cat);
+  const base: Omit<ClientModelMeta, 'reasoning'> = {
+    ...(cat?.name ? { name: cat.name } : {}),
+  };
   const supported = modelSupportsEfforts(
     reg.supportedReasoningEfforts,
     reg.supportsReasoningEffort,
     reg.reasoningDisableable
   );
-  const regImage = Array.isArray(reg.modalities?.input)
-    ? reg.modalities!.input!.includes('image')
-    : undefined;
-  const imageInput = regImage !== undefined ? regImage : base.imageInput;
-  const cost = piCost(reg.pricing) ?? base.cost;
-  const contextWindow = positive(reg.contextWindow) ?? base.contextWindow;
-  const maxTokens = positive(reg.maxOutputTokens) ?? base.maxTokens;
-  const toolCall = reg.toolCall !== undefined ? reg.toolCall : base.toolCall;
+  const cost = piCost(facts.pricing);
   const meta: ClientModelMeta = {
     ...base,
     reasoning: !!supported,
     ...(supported ? { thinkingLevelMap: piThinkingLevelMap(supported) } : {}),
   };
-  if (contextWindow !== undefined) meta.contextWindow = contextWindow;
-  if (maxTokens !== undefined) meta.maxTokens = maxTokens;
-  if (toolCall !== undefined) meta.toolCall = toolCall;
-  if (imageInput !== undefined) {
-    meta.imageInput = imageInput;
-    if (imageInput) meta.input = ['text', 'image'];
-    else delete meta.input;
+  if (facts.contextWindow !== undefined) meta.contextWindow = facts.contextWindow;
+  if (facts.maxOutputTokens !== undefined) meta.maxTokens = facts.maxOutputTokens;
+  if (facts.toolCall !== undefined) meta.toolCall = facts.toolCall;
+  if (facts.imageInput !== undefined) {
+    meta.imageInput = facts.imageInput;
+    if (facts.imageInput) meta.input = ['text', 'image'];
   }
   if (cost) meta.cost = cost;
   return meta;

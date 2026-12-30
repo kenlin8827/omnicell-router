@@ -51,12 +51,11 @@ import { noteClientActivityFromUserAgent } from './cli/clients/activity.js';
 import {
   comboEnvelope,
   findMemberCatalogRecords,
-  modelsDevBlock,
+  registrationModelsDevBlock,
   tierAliasEnvelope,
   virtualModelsDevBlock,
   type VirtualEnvelope,
 } from './providers/virtual-meta.js';
-import { modelSupportsEfforts } from './types/router.js';
 import { isInternalSessionId, isUtilitySessionId, type ClientConversationRef } from './session/session-manager.js';
 import {
   currentModelOf,
@@ -1350,12 +1349,14 @@ export function createServer(
   // Consumers that want provider-grouped capability data (opencode-style
   // clients) read this instead. OCR routing plugins (kind/tier/selection/
   // members/parent/variant) live under each model's `ocr` key:
-  //  - concrete models: verbatim passthrough of the catalog record's
-  //    capability fields;
+  //  - concrete models: registration facts overlaid on the catalog fallback
+  //    (limits, modalities/attachment, tool/structured/temperature, reasoning
+  //    ladder, pricing) through the shared registration block;
   //  - virtual refs (auto*/combos): the member envelope — tier aliases and
   //    `auto` publish their DECLARED rung window (ADR-0041), combos the safe-min
-  //    limits; intersection capability flags, leader cost, full effort ladder (the
-  //    gateway clamps per request and reports truth via X-OCR-Thinking-*).
+  //    limits; union media/tool/structured-output flags, conservative
+  //    temperature, leader cost/name, full effort ladder (the gateway clamps
+  //    per request and reports truth via X-OCR-Thinking-*).
   app.get('/v1/models', async (req) => {
     const policy = getModelAccessPolicy((req as any).authInfo?.keyConfig);
     const providers = await catalogProviders(policy);
@@ -1474,23 +1475,10 @@ export function createServer(
       const key = provider.models[m.upstreamModel] === undefined ? m.upstreamModel : m.id;
       provider.models[key] = {
         id: key,
-        ...(cat
-          ? modelsDevBlock(cat)
-          : {
-            reasoning: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable),
-            // A model without a catalog record (a local run model, whose
-            // registration carries the SERVED context window from its launch
-            // form) still publishes the one limit the registration knows.
-            // Output/modality/tool facts are not on the registration, so no
-            // number is invented for them.
-            ...(m.contextWindow ? { limit: { context: m.contextWindow } } : {}),
-            // Omit `cost` entirely when the price is unknown — an absent block
-            // makes the emitted catalog say "no price", whereas a synthesized
-            // one would be indistinguishable from a real quote.
-            ...(m.pricing
-              ? { cost: { input: m.pricing.input, output: m.pricing.output, cache_read: m.pricing.cacheRead, ...(m.pricing.cacheWrite !== undefined ? { cache_write: m.pricing.cacheWrite } : {}) } }
-              : {}),
-          }),
+        // Registration facts are live truth; the catalog row is the fallback.
+        // The SAME projection feeds concrete and variant rows (no second
+        // capability matrix drifting from `/v1/models`' siblings).
+        ...registrationModelsDevBlock(m, cat),
         ocr: { tier: m.tier, model: m.id },
       };
     }
@@ -1511,7 +1499,7 @@ export function createServer(
           : `${base.id}-${variant.id}`;
       provider.models[vKey] = {
         id: vKey,
-        ...(cat ? modelsDevBlock(cat) : {}),
+        ...registrationModelsDevBlock(base, cat),
         reasoning: false,
         reasoning_options: [{ type: 'effort', values: [variant.reasoningEffort] }],
         ocr: {
