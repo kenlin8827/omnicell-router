@@ -1655,6 +1655,7 @@ export const jaJP: TranslationDict = {
     handoffRunFork: 'そのまま移行',
     handoffRunCompact: '圧縮して移行',
     handoffRunTrim: 'トリムして移行',
+    handoffMigrate: '移行…',
     handoffModeMenuTip: '移行モードを選択',
     handoffRunning: '移行中…',
     handoffDone: '{n} 件のメッセージを {target} へ移行しました',

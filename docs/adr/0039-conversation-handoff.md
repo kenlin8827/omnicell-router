@@ -207,11 +207,14 @@ the model can still mine detail out of a long result that a target client
 would merely re-read). The compression that matters in `compact` is the
 model's summary.
 
-The mode is chosen ON the action: the migrate button is a split control — its
-main half runs the migration in the mode the button names (verbatim /
-compacted / trimmed), its dropdown lists the three modes with their
-explanations. The header export follows the same selection, so a downloaded
-file always matches what a migration would write.
+The mode is chosen ON the action: the migrate button is a generic trigger
+(`Migrate…`) that opens the menu of the three modes with their explanations;
+each menu row is an execution choice — picking a mode runs the migration in
+that mode, and a single click on the trigger never writes. The header export
+follows the last mode picked (verbatim until the first pick), so a downloaded
+file always matches what a migration would write (amended 2026-12-30: the
+split control's main half ran the default verbatim migration on a single
+click; a mode-labelled single button carried the mode in its caption).
 
 The summarizer is an EXPLICIT operator pick, asked AT ACTION TIME: compact has
 no standing picker in the footer — clicking the migrate button (or the header
@@ -219,6 +222,15 @@ export) opens a model menu anchored to that control, and picking a model
 starts that action with it immediately, so a compact run can never happen
 without the pick that confirms its cost. The chosen model is carried per
 request (`model`), validated on the server (compact without `model` is 400).
+
+The handoff bar — target client, working directory, the migrate mode-menu button
+and its dropdowns — is ONE shared component (`HandoffBar`). The transcript
+dialog keeps it in its footer; the session action bar (one `SessionActions`
+component rendered by both the table row and the card header) carries a
+handoff button that opens a standalone handoff dialog hosting the very same
+bar (amended 2026-12-30). Both entries sit behind the same gate: no snapshot
+transcript (404) or an incomplete one leaves nothing to hand off, so the bar
+is omitted.
 
 The call goes through the gateway's own chat surface, following the
 translation plane's loopback pattern: `POST /v1/chat/completions` on the

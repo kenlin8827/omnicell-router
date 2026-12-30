@@ -1655,6 +1655,7 @@ export const frFR: TranslationDict = {
     handoffRunFork: 'Migrer tel quel',
     handoffRunCompact: 'Migrer compressé',
     handoffRunTrim: 'Migrer tronqué',
+    handoffMigrate: 'Migrer…',
     handoffModeMenuTip: 'Choisir le mode de migration',
     handoffRunning: 'Migration…',
     handoffDone: '{n} messages migrés vers {target}',

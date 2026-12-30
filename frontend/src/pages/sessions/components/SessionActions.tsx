@@ -1,5 +1,5 @@
 import React from 'react';
-import { Archive, BarChart3, Eye, Gauge, MessagesSquare, Trash2 } from 'lucide-react';
+import { Archive, ArrowRightLeft, BarChart3, Eye, Gauge, MessagesSquare, Trash2 } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { useI18n } from '../../../i18n/I18nContext';
 import type { SessionRowActions } from '../types';
@@ -81,6 +81,19 @@ export const SessionActions: React.FC<{
         onClick={() => actions.onOpenMessages(s)}
       >
         <MessagesSquare size={size} />
+      </button>
+      {/* Standalone entry to the handoff pipeline (ADR-0039): the SAME shared
+          HandoffBar the transcript dialog keeps in its footer, opened without
+          the transcript scroll in front of it. The action bar is shared by
+          the table row and the card header, so both views get it at once. */}
+      <button
+        type="button"
+        className="session-row-action"
+        aria-label={t('sessions.handoffTitle')}
+        title={t('sessions.handoffTitle')}
+        onClick={() => actions.onOpenHandoff(s)}
+      >
+        <ArrowRightLeft size={size} />
       </button>
     </span>
   );

@@ -1655,6 +1655,7 @@ export const koKR: TranslationDict = {
     handoffRunFork: '원본 그대로 이전',
     handoffRunCompact: '압축 이전',
     handoffRunTrim: '트리밍 이전',
+    handoffMigrate: '이전…',
     handoffModeMenuTip: '이전 모드 선택',
     handoffRunning: '이전 중…',
     handoffDone: '{n}개 메시지를 {target}(으)로 이전했습니다',

@@ -27,6 +27,7 @@ export interface SessionRowActions {
   onViewUsage: (s: SessionRecord) => void;
   onJumpCapture: (s: SessionRecord) => void;
   onOpenMessages: (s: SessionRecord) => void;
+  onOpenHandoff: (s: SessionRecord) => void;
   onOpenContext: (s: SessionRecord) => void;
   onDelete: (s: SessionRecord) => void;
 }
@@ -83,6 +84,7 @@ export const pickRowActions = (src: SessionRowActions): SessionRowActions => ({
   onViewUsage: src.onViewUsage,
   onJumpCapture: src.onJumpCapture,
   onOpenMessages: src.onOpenMessages,
+  onOpenHandoff: src.onOpenHandoff,
   onOpenContext: src.onOpenContext,
   onDelete: src.onDelete,
 });

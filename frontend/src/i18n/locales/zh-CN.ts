@@ -1647,6 +1647,7 @@ export const zhCN: TranslationDict = {
     handoffRunFork: '原样迁移',
     handoffRunCompact: '压缩迁移',
     handoffRunTrim: '裁剪迁移',
+    handoffMigrate: '迁移…',
     handoffModeMenuTip: '选择迁移模式',
     handoffRunning: '迁移中…',
     handoffDone: '已迁移 {n} 条消息到 {target}',

@@ -1655,6 +1655,7 @@ export const deDE: TranslationDict = {
     handoffRunFork: 'Unverändert migrieren',
     handoffRunCompact: 'Komprimiert migrieren',
     handoffRunTrim: 'Gekürzt migrieren',
+    handoffMigrate: 'Migrieren…',
     handoffModeMenuTip: 'Migrationsmodus wählen',
     handoffRunning: 'Migriere…',
     handoffDone: '{n} Nachrichten nach {target} migriert',

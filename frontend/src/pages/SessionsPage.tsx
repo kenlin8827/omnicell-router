@@ -9,6 +9,7 @@ import { useSplitterWidth, VSplitter } from '../components/Splitter';
 import {
   AUTO_REFRESH_KEY,
   ContextDialog,
+  HandoffDialog,
   MessagesDialog,
   PAGE_SIZES,
   RAIL_DEFAULT_WIDTH,
@@ -159,6 +160,9 @@ export const SessionsPage: React.FC = () => {
    * and stacking them produced a scroller inside a scroller.
    */
   const [messagesFor, setMessagesFor] = useState<SessionRecord | null>(null);
+  /** Standalone handoff dialog target: the action-bar entry to the same
+   *  handoff pipeline the transcript dialog keeps in its footer. */
+  const [handoffFor, setHandoffFor] = useState<SessionRecord | null>(null);
   /** Context breakdown dialog target: the structural sections of the latest stored request. */
   const [contextFor, setContextFor] = useState<SessionRecord | null>(null);
   // Branches the operator folded in the current page. Keyed by parent id;
@@ -276,9 +280,11 @@ export const SessionsPage: React.FC = () => {
     [navigate],
   );
   const openMessages = useCallback((s: SessionRecord) => setMessagesFor(s), []);
+  const openHandoff = useCallback((s: SessionRecord) => setHandoffFor(s), []);
   const openContext = useCallback((s: SessionRecord) => setContextFor(s), []);
   const closeTimeline = useCallback(() => setTimeline(null), []);
   const closeMessages = useCallback(() => setMessagesFor(null), []);
+  const closeHandoff = useCallback(() => setHandoffFor(null), []);
   const closeContext = useCallback(() => setContextFor(null), []);
 
   const empty = filter
@@ -305,6 +311,7 @@ export const SessionsPage: React.FC = () => {
     onViewUsage: openUsage,
     onJumpCapture: jumpCapture,
     onOpenMessages: openMessages,
+    onOpenHandoff: openHandoff,
     onOpenContext: openContext,
     onDelete: deleteOne,
   };
@@ -421,6 +428,9 @@ export const SessionsPage: React.FC = () => {
       )}
       {messagesFor && (
         <MessagesDialog key={messagesFor.id} session={messagesFor} onClose={closeMessages} />
+      )}
+      {handoffFor && (
+        <HandoffDialog key={handoffFor.id} session={handoffFor} onClose={closeHandoff} />
       )}
       {contextFor && (
         <ContextDialog key={contextFor.id} session={contextFor} onClose={closeContext} />

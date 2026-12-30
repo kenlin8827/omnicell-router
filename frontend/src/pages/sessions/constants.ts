@@ -99,7 +99,11 @@ export const COL_W = {
   // widest honest date line (a cross-year `11/21/2026` in text-2xs mono) must
   // fit whole rather than ellipsize — the date is the message there.
   active: 84,
-  actions: 128,
+  // 188 (was 128): the shared action bar now carries the handoff entry beside
+  // the transcript one. Seven 13px icons at the bar's 12px gap plus the 24px
+  // cell padding measure 187 (`7*13 + 6*12 + 24`); 128 left the last button
+  // clipped past the sticky column's right edge.
+  actions: 188,
 } as const;
 export const colMinWidth =
   COL_W.session + COL_W.apps + COL_W.model + COL_W.switches + COL_W.turns +

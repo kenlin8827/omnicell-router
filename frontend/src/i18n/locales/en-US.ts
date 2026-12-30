@@ -2033,6 +2033,7 @@ export const enUS: TranslationDict = {
     handoffRunFork: 'Migrate verbatim',
     handoffRunCompact: 'Migrate compacted',
     handoffRunTrim: 'Migrate trimmed',
+    handoffMigrate: 'Migrate…',
     handoffModeMenuTip: 'Choose migration mode',
     handoffRunning: 'Migrating…',
     handoffDone: 'Migrated {n} messages to {target}',

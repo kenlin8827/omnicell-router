@@ -1952,6 +1952,7 @@ export interface TranslationDict {
     handoffRunFork: string;
     handoffRunCompact: string;
     handoffRunTrim: string;
+    handoffMigrate: string;
     handoffModeMenuTip: string;
     handoffRunning: string;
     handoffDone: string;

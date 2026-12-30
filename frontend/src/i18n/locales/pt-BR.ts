@@ -1655,6 +1655,7 @@ export const ptBR: TranslationDict = {
     handoffRunFork: 'Migrar como está',
     handoffRunCompact: 'Migrar compactado',
     handoffRunTrim: 'Migrar aparado',
+    handoffMigrate: 'Migrar…',
     handoffModeMenuTip: 'Escolher modo de migração',
     handoffRunning: 'Migrando…',
     handoffDone: '{n} mensagens migradas para {target}',
