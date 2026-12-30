@@ -1,6 +1,6 @@
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { ModelRegistration, ModelVariant } from '../config/types.js';
-import type { CatalogModel, CatalogProviderRecord } from '../opencode/catalog/types.js';
+import type { CatalogProviderRecord } from '../opencode/catalog/types.js';
 import type { GatewayCatalog, GatewayCatalogCapabilities } from '../plugins/types.js';
 import {
   comboEnvelope,
@@ -11,7 +11,8 @@ import {
   type ResolvedModelFacts,
   type VirtualEnvelope,
 } from '../providers/virtual-meta.js';
-import { EFFORT_LADDER, modelSupportsEfforts } from '../types/router.js';
+import { EFFORT_LADDER } from '../types/router.js';
+import { resolveModelReasoning, type ResolvedModelReasoning } from '../providers/reasoning-ladder.js';
 
 /**
  * The capability half of the gateway catalog handed to client-gateway plugins
@@ -28,11 +29,14 @@ import { EFFORT_LADDER, modelSupportsEfforts } from '../types/router.js';
  * Shape rules (they are what keeps the advertisement honest):
  *  - a concrete id reports what its registration will actually serve;
  *  - a virtual id (`auto` / tier alias / combo) reports the member-set
- *    envelope for LIMITS (declared rung window for tier aliases and `auto`
- *    per ADR-0041, safe-min context for combos, union media/tool capabilities) and the
- *    permissive full ladder for EFFORT — the gateway clamps per request and
- *    reports the served level on `X-OCR-Thinking-*`, the same contract
- *    `/v1/models` already publishes for virtual refs (see virtual-meta.ts);
+ *    envelope for the capabilities this record carries (declared rung window
+ *    for tier aliases and `auto` per ADR-0041, safe-min context for combos,
+ *    union image input) and the permissive full ladder for EFFORT — the
+ *    gateway clamps per request and reports the served level on
+ *    `X-OCR-Thinking-*`, the same contract `/v1/models` already publishes for
+ *    virtual refs (see virtual-meta.ts). The wider envelope (tool,
+ *    structured-output, temperature, pricing, leader name) stays on the
+ *    `/v1/models` block;
  *  - an id whose facts are unknown is ABSENT from the map, never defaulted.
  */
 
@@ -44,10 +48,9 @@ function virtualCapabilities(env: VirtualEnvelope): GatewayCatalogCapabilities {
     ...(env.imageInput ? { vision: true } : {}),
     // Virtual refs resolve their member per request; the gateway clamps to
     // what the member can serve, so the ladder is advertised permissively —
-    // exactly the claim `virtualModelsDevBlock` already makes for
-    // `/v1/models` (reasoning: true + the full ladder). Keeping the two
-    // surfaces identical matters more than a per-pool intersection the
-    // client cannot act on.
+    // exactly the claim `virtualModelsDevBlock` makes for a non-empty
+    // `/v1/models` alias (reasoning: true + the full ladder). An empty alias
+    // has no member to route and makes no thinking claim.
     ...(env.memberCount > 0
       ? { thinking: true, supportedEfforts: [...EFFORT_LADDER] }
       : {}),
@@ -56,34 +59,30 @@ function virtualCapabilities(env: VirtualEnvelope): GatewayCatalogCapabilities {
 
 function concreteCapabilities(
   facts: ResolvedModelFacts,
-  cat: CatalogModel | undefined,
-  supported: readonly string[] | undefined,
-  defaultEffort: string | undefined,
-  alwaysThinks: boolean
+  reasoning: ResolvedModelReasoning,
+  defaultEffort: string | undefined
 ): GatewayCatalogCapabilities {
   // Registration declaration first, catalog fallback — the ONE resolver shared
   // with client metadata and `/v1/models`. An explicit registration input
   // denial suppresses a catalog `attachment:true`.
   const maxOutputTokens = facts.maxOutputTokens;
   const contextWindow = facts.contextWindow;
-  const vision = facts.imageInput === true;
-  // Tri-state: a declared `reasoning: false` is the catalog SAYING it does not
-  // reason; an absent field is "not stated" and must not be turned into a
-  // claim either way. A resolved ladder implies reasoning.
-  const reasoningDeclared = cat?.reasoning === false ? false : cat?.reasoning === true ? true : undefined;
-  const thinks =
-    reasoningDeclared ??
-    (supported && supported.length > 0 ? true : alwaysThinks ? true : undefined);
+  const supported = reasoning.supported;
   // A pin the ladder cannot serve is not a fact this id can state — the
   // pipeline would clamp the ask away, so advertising it would pre-select a
   // level the request never sends. Publish it only where it survives.
-  const pinned = defaultEffort && supported?.includes(defaultEffort) ? defaultEffort : undefined;
+  const pinned =
+    defaultEffort && reasoning.picker && (supported as readonly string[] | undefined)?.includes(defaultEffort)
+      ? (defaultEffort as GatewayCatalogCapabilities['defaultEffort'])
+      : undefined;
   return {
     ...(contextWindow ? { contextWindow } : {}),
     ...(maxOutputTokens ? { maxOutputTokens } : {}),
-    ...(vision ? { vision: true } : {}),
-    ...(thinks !== undefined ? { thinking: thinks } : {}),
-    ...(supported && supported.length > 0 ? { supportedEfforts: [...supported] } : {}),
+    // Tri-state: undefined = unstated (omitted), false = an explicit denial
+    // that a gateway must honour rather than treat as "no fact".
+    ...(facts.imageInput !== undefined ? { vision: facts.imageInput } : {}),
+    ...(reasoning.thinking !== undefined ? { thinking: reasoning.thinking } : {}),
+    ...(reasoning.picker && supported ? { supportedEfforts: [...supported] } : {}),
     ...(pinned ? { defaultEffort: pinned } : {}),
   };
 }
@@ -123,6 +122,14 @@ function registrySignature(registry: ProviderRegistry): string {
         .join(',')}`
     );
   }
+  const projectionRegistry = registry as {
+    getTierPolicies?: () => unknown;
+    getAutoAllowedTiers?: () => unknown;
+    getAutoDecision?: () => { fingerprint?: string } | null;
+  };
+  parts.push(`tiers:${JSON.stringify(projectionRegistry.getTierPolicies?.() ?? null)}`);
+  parts.push(`autoAllowed:${JSON.stringify(projectionRegistry.getAutoAllowedTiers?.() ?? null)}`);
+  parts.push(`autoDecision:${projectionRegistry.getAutoDecision?.()?.fingerprint ?? ''}`);
   parts.push(`cat:${catalogRevision}`);
   return parts.join('\u0002');
 }
@@ -152,6 +159,12 @@ function baseCatalog(registry: ProviderRegistry): GatewayCatalog {
   for (const combo of combos) {
     if (combo.disabled === true) continue;
     if (Array.isArray(combo.models) && combo.models.length === 0) continue;
+    if (
+      typeof (registry as { resolveCombo?: (id: string) => unknown[] }).resolveCombo === 'function' &&
+      registry.resolveCombo(combo.id).length === 0
+    ) {
+      continue;
+    }
     if (seen.has(combo.id)) continue;
     seen.add(combo.id);
     models.push({ id: combo.id, label: combo.id });
@@ -220,23 +233,13 @@ export async function projectGatewayCatalog(
   }
   for (const model of models) {
     const cat = byId.get(model.id);
-    const supported = modelSupportsEfforts(
-      model.supportedReasoningEfforts,
-      model.supportsReasoningEffort,
-      model.reasoningDisableable
-    );
+    const reasoning = resolveModelReasoning(model, cat);
     const variants = (model.variants ?? []).map((v) => ({
       id: `${model.id}-${v.id}`,
       effort: v.reasoningEffort,
     }));
     capabilities[model.id] = {
-      ...concreteCapabilities(
-        resolveModelFacts(model, cat),
-        cat,
-        supported,
-        model.defaultEffort,
-        model.reasoningDisableable === false
-      ),
+      ...concreteCapabilities(resolveModelFacts(model, cat), reasoning, model.defaultEffort),
       ...(variants.length > 0 ? { variants } : {}),
     };
   }
@@ -247,17 +250,10 @@ export async function projectGatewayCatalog(
   for (const exposure of exposures) {
     if (onlyIds && !onlyIds.has(exposure.id)) continue;
     const baseCat = byId.get(exposure.base.id);
-    const baseSupported = modelSupportsEfforts(
-      exposure.base.supportedReasoningEfforts,
-      exposure.base.supportsReasoningEffort,
-      exposure.base.reasoningDisableable
-    );
     const baseCaps = concreteCapabilities(
       resolveModelFacts(exposure.base, baseCat),
-      baseCat,
-      baseSupported,
-      undefined,
-      exposure.base.reasoningDisableable === false
+      resolveModelReasoning(exposure.base, baseCat),
+      undefined
     );
     const variantCaps: GatewayCatalogCapabilities = { ...baseCaps };
     delete variantCaps.supportedEfforts;
@@ -271,18 +267,23 @@ export async function projectGatewayCatalog(
   for (const alias of ['auto', ...TIER_LADDER]) {
     if (onlyIds && !onlyIds.has(alias)) continue;
     const env = await tierAliasEnvelope(registry, listOnce, alias);
-    if (env.memberCount === 0) continue;
-    capabilities[alias] = virtualCapabilities(env);
+    const caps = virtualCapabilities(env);
+    // An empty rung still publishes its DECLARED window (ADR-0041); only a
+    // ref with no stated facts at all stays absent.
+    if (Object.keys(caps).length > 0) capabilities[alias] = caps;
+    if (env.leaderName) names.set(alias, env.leaderName);
   }
   for (const combo of registry.getCombos()) {
     if (onlyIds && !onlyIds.has(combo.id)) continue;
     if (combo.disabled === true) continue;
     const env = await comboEnvelope(registry, listOnce, combo);
-    if (env.memberCount === 0) {
+    if (env.leaderName) names.set(combo.id, env.leaderName);
+    const caps = virtualCapabilities(env);
+    if (Object.keys(caps).length === 0) {
       catalog.models = catalog.models.filter((m) => m.id !== combo.id);
       continue;
     }
-    capabilities[combo.id] = virtualCapabilities(env);
+    capabilities[combo.id] = caps;
   }
 
   return { catalog: { ...catalog, capabilities }, names, catalogFetchFailed };

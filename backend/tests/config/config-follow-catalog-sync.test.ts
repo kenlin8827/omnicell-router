@@ -97,7 +97,7 @@ function installRefreshableGatewayPlugin(
   pluginId: string,
   refreshFile: string,
   hookFile?: string,
-  extra?: { metadataIds?: string[] },
+  extra?: { metadataIds?: string[]; omitModelsSchema?: boolean; includeApiKeyField?: boolean },
 ): void {
   installPluginPackage(
     zipSync({
@@ -116,12 +116,26 @@ function installRefreshableGatewayPlugin(
               default: 'custom',
               title: 'Mode',
             },
-            {
-              key: 'models',
-              type: 'string[]',
-              default: [],
-              title: 'Models',
-            },
+            ...(extra?.omitModelsSchema
+              ? []
+              : [
+                  {
+                    key: 'models',
+                    type: 'string[]',
+                    default: [],
+                    title: 'Models',
+                  },
+                ]),
+            ...(extra?.includeApiKeyField
+              ? [
+                  {
+                    key: 'apiKey',
+                    type: 'string',
+                    control: 'apiKey',
+                    title: 'Key',
+                  },
+                ]
+              : []),
             {
               key: 'modelMappings',
               type: 'string[]',
@@ -329,6 +343,12 @@ describe('follow-catalog-sync module', () => {
                 title: 'Mode',
               },
               {
+                key: 'models',
+                type: 'string[]',
+                default: [],
+                title: 'Models',
+              },
+              {
                 key: 'apiKey',
                 type: 'string',
                 control: 'apiKey',
@@ -417,6 +437,12 @@ describe('follow-catalog-sync module', () => {
                 values: ['default', 'follow'],
                 default: 'default',
                 title: 'Mode',
+              },
+              {
+                key: 'models',
+                type: 'string[]',
+                default: [],
+                title: 'Models',
               },
               {
                 key: 'apiKey',
@@ -716,7 +742,14 @@ describe('follow-catalog-sync module', () => {
     const key = created.data!;
     const registry = metadataRegistry();
     let context = 1000;
-    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(context) }));
+    let catalogFails = false;
+    setGatewayMetaDeps(() => ({
+      registry,
+      catalogList: async () => {
+        if (catalogFails) throw new Error('catalog offline');
+        return metadataCatalog(context);
+      },
+    }));
     setFollowCatalogSyncRegistry(registry);
     try {
       const setup = await setupClient('opencode', {
@@ -748,6 +781,14 @@ describe('follow-catalog-sync module', () => {
       await Bun.sleep(FOLLOW_CATALOG_KEY_DEBOUNCE_MS + 150);
       expect(configContext()).toBe(1234);
       expect(getFollowCatalogSyncState().lastRun?.synced).toBe(1);
+
+      catalogFails = true;
+      context = 9999;
+      requestFollowCatalogSync({ reason: 'key', keyId: key.id });
+      await Bun.sleep(FOLLOW_CATALOG_KEY_DEBOUNCE_MS + 150);
+      expect(configContext()).toBe(1234);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(1);
+      expect(getFollowCatalogIssue('opencode')?.reason).toContain('catalog offline');
     } finally {
       setGatewayMetaDeps(undefined);
       setFollowCatalogSyncRegistry(undefined);
@@ -1026,6 +1067,47 @@ describe('follow-catalog-sync module', () => {
       setGatewayChatServices(undefined);
       setGatewayMetaDeps(undefined);
       setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
+  it('fails a follow gateway sync before refreshing when plugin config write warns', async () => {
+    const pluginId = 'test-gw-follow-warn';
+    const refreshFile = path.join(sandbox, 'gw-follow-warn-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    const created = createApiKey({ name: 'gw-follow-warn' });
+    expect(created.success).toBe(true);
+    const key = created.data!;
+    installRefreshableGatewayPlugin(pluginId, refreshFile, undefined, {
+      omitModelsSchema: true,
+      includeApiKeyField: true,
+    });
+    const registry = metadataRegistry();
+    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(1000) }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      const applied = await applyPluginConfig(pluginId, {
+        modelListMode: 'follow',
+        apiKey: key.id,
+      });
+      expect(applied.warnings).toEqual([]);
+
+      requestFollowCatalogSync({ reason: 'key', keyId: key.id });
+      await Bun.sleep(FOLLOW_CATALOG_KEY_DEBOUNCE_MS + 150);
+      expect(fs.existsSync(refreshFile)).toBe(false);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(1);
+      expect(getFollowCatalogIssue(pluginId)?.reason).toContain("unknown key 'models'");
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      deleteApiKey(key.id);
       saveConfig({ autoResyncFollowCatalogs: prevAuto });
       fs.rmSync(refreshFile, { force: true });
       fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });

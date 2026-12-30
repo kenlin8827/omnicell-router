@@ -1263,6 +1263,57 @@ describe('every connected provider is model-manageable — the defs node is the 
     expect(Object.keys(list.json().models)).toEqual(['glm-manual']);
   });
 
+  it('add and update persist capability, limit and reasoning declarations', async () => {
+    const p = credPaths();
+    seedOcr(p, { zedprov: [{ id: 'c1', key: 'sk-managed-key' }] });
+    writeJsonc(p, { providers: { zedprov: { package: '@opencode-ai/provider/openai-compatible' } } });
+    bindStore(p);
+    const payload = {
+      id: 'cap-model',
+      name: 'Cap Model',
+      capabilities: {
+        tools: true,
+        reasoning: true,
+        structuredOutput: true,
+        input: ['text', 'image'],
+        output: ['text'],
+      },
+      inputLimit: 64000,
+      reasoningDisableable: false,
+      attachment: true,
+      structured_output: true,
+      interleaved: { field: 'reasoning_content' },
+      defaultEffort: 'high',
+    };
+    const add = await app.inject({
+      method: 'POST',
+      url: '/api/admin/providers/zedprov/models',
+      payload,
+    });
+    expect(add.statusCode).toBe(200);
+    let node = readJsoncProviders(p).zedprov;
+    let model = node.models['cap-model'];
+    expect(model.capabilities).toEqual(payload.capabilities);
+    expect(model.limit).toEqual({ input: 64000 });
+    expect(model.reasoningDisableable).toBe(false);
+    expect(model.attachment).toBe(true);
+    expect(model.structured_output).toBe(true);
+    expect(model.interleaved).toEqual({ field: 'reasoning_content' });
+    expect(model.defaultEffort).toBe('high');
+
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/providers/zedprov/models/cap-model',
+      payload: { reasoningDisableable: true, defaultEffort: 'low', inputLimit: 32000 },
+    });
+    expect(patch.statusCode).toBe(200);
+    node = readJsoncProviders(p).zedprov;
+    model = node.models['cap-model'];
+    expect(model.reasoningDisableable).toBe(true);
+    expect(model.defaultEffort).toBe('low');
+    expect(model.limit).toEqual({ input: 32000 });
+  });
+
   it('PATCH model preserves an operator-authored suppressReasoningEffort', async () => {
     // The edit dialog manages ONLY `reasoningField` but always submits the
     // compatibility block, and the route's "presence = full replace" would

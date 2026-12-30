@@ -231,8 +231,8 @@ describe('gateway catalog capabilities', () => {
     expect(caps?.pro).toMatchObject({ contextWindow: 400_000, vision: true, thinking: true });
     expect(caps?.pro?.supportedEfforts).toContain('max');
     expect(caps?.auto).toMatchObject({ contextWindow: 200_000 });
-    // An empty tier is absent — no invented envelope.
-    expect(caps?.lite).toBeUndefined();
+    // An empty tier publishes only its DECLARED window; no invented envelope.
+    expect(caps?.lite).toEqual({ contextWindow: 128_000 });
   });
 
   it('the ids-only shape is the pre-projection contract (first call)', () => {
@@ -299,7 +299,7 @@ describe('gateway catalog capabilities', () => {
     await settle(proj);
     const caps = proj.get().capabilities;
     expect(caps?.['p/m']?.contextWindow).toBe(64_000);
-    expect(caps?.['p/m']?.vision).toBeUndefined();
+    expect(caps?.['p/m']?.vision).toBe(false);
     expect(caps?.['p/text-only']).toEqual({
       contextWindow: 200_000,
       vision: true,
@@ -344,6 +344,55 @@ describe('gateway catalog capabilities', () => {
       thinking: true,
     });
     expect(proj.nameOf('p/m-high')).toBe('GLM 4.7');
+    expect(proj.nameOf('combo-x')).toBe('GLM 4.7');
+    expect(proj.nameOf('pro')).toBe('GLM 4.7');
+  });
+
+  it('omits a combo whose live member resolution is empty', async () => {
+    const reg = {
+      getAllModels: () => [model({ id: 'p/m', tier: 'pro' })],
+      getVariantExposures: () => [],
+      getCombos: () => [{ id: 'dead-combo', models: ['ghost/model'] }],
+      getModel: (id: string) => (id === 'p/m' ? model({ id: 'p/m', tier: 'pro' }) : undefined),
+      getCandidateModelsForTier: () => [],
+      resolveCombo: () => [],
+    } as unknown as ProviderRegistry;
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    const catalogNow = proj.get();
+    expect(catalogNow.models.some((m) => m.id === 'dead-combo')).toBe(false);
+    expect(catalogNow.capabilities?.['dead-combo']).toBeUndefined();
+  });
+
+  it('rebuilds when tier policies, allowed auto tiers or the auto decision change', async () => {
+    let tierPolicies: unknown = { plus: { mode: 'auto' } };
+    let autoAllowed = ['plus'];
+    let autoDecision: { fingerprint?: string } | null = { fingerprint: 'decision-a' };
+    let calls = 0;
+    const reg = {
+      getAllModels: () => [model({ id: 'p/m', tier: 'pro' })],
+      getVariantExposures: () => [],
+      getCombos: () => [],
+      getCandidateModelsForTier: () => [],
+      getTierPolicies: () => tierPolicies,
+      getAutoAllowedTiers: () => autoAllowed,
+      getAutoDecision: () => autoDecision,
+    } as unknown as ProviderRegistry;
+    const proj = new GatewayCatalogProjection(reg, async () => {
+      calls += 1;
+      return catalog;
+    });
+    await settle(proj);
+    expect(calls).toBe(1);
+    tierPolicies = { plus: { mode: 'manual' } };
+    await settle(proj);
+    expect(calls).toBe(2);
+    autoAllowed = ['plus', 'pro'];
+    await settle(proj);
+    expect(calls).toBe(3);
+    autoDecision = { fingerprint: 'decision-b' };
+    await settle(proj);
+    expect(calls).toBe(4);
   });
 
   it('rejects catalog-source failures while direct projection keeps registration facts', async () => {

@@ -109,6 +109,21 @@ describe('Model variants: def normalization (boot-direct ingestion)', () => {
     ]);
   });
 
+  it('accepts keyed-record variant declarations', () => {
+    assert.deepEqual(
+      routableVariants({
+        fast: { reasoningEffort: 'low' },
+        deep: { settings: { effort: 'high' } },
+        nested: { settings: { reasoningEffort: 'medium' } },
+      } as any),
+      [
+        { id: 'fast', reasoningEffort: 'low' },
+        { id: 'deep', reasoningEffort: 'high' },
+        { id: 'nested', reasoningEffort: 'medium' },
+      ]
+    );
+  });
+
   it('returns undefined for non-arrays and empty arrays', () => {
     assert.equal(routableVariants(undefined), undefined);
     assert.equal(routableVariants([]), undefined);

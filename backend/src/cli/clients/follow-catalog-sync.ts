@@ -134,6 +134,8 @@ async function configFingerprint(input: {
   models?: Record<string, string>;
   agentModels?: Record<string, string>;
   contextWindow?: number;
+  /** False for an adapter whose bridge carries no catalog metadata. */
+  includeMetadata?: boolean;
 }): Promise<string> {
   // Hook model lists materialize an implicit `auto` when no main slot was
   // recorded; it must be fingerprinted even if the recorded list is empty.
@@ -151,7 +153,8 @@ async function configFingerprint(input: {
         .filter(Boolean)
     ),
   ].sort();
-  const meta = await resolveClientModelMeta(ids);
+  const includeMetadata = input.includeMetadata !== false;
+  const meta = includeMetadata ? await resolveClientModelMeta(ids, { strictCatalog: true }) : {};
   return canonicalJson({
     ids,
     extraModels: input.extraModels,
@@ -163,7 +166,7 @@ async function configFingerprint(input: {
       ? Object.entries(input.agentModels).sort(([a], [b]) => a.localeCompare(b))
       : null,
     contextWindow: input.contextWindow ?? null,
-    metadata: ids.map((id) => [id, meta[id] ?? null]),
+    metadata: includeMetadata ? ids.map((id) => [id, meta[id] ?? null]) : null,
   });
 }
 
@@ -202,24 +205,22 @@ async function gatewayCapabilityFingerprint(
 } | undefined> {
   const deps = getGatewayMetaDeps();
   if (!deps) return undefined;
-  try {
-    const projected = await projectGatewayCatalog(deps.registry, deps.catalogList, new Set(ids));
-    const labels = new Map(projected.catalog.models.map((m) => [m.id, m.label ?? null]));
-    const variantFacts = new Map(
-      deps.registry
-        .getVariantExposures()
-        .filter((v) => ids.includes(v.id))
-        .map((v) => [v.id, { base: v.base?.id ?? null, effort: v.variant?.reasoningEffort ?? null }])
-    );
-    return {
-      capabilities: ids.map((id) => [id, projected.catalog.capabilities?.[id] ?? null]),
-      labels: ids.map((id) => [id, labels.get(id) ?? null]),
-      variants: ids.map((id) => [id, variantFacts.get(id) ?? null]),
-    };
-  } catch {
-    // Best effort: projection failures must not make a gateway unrefreshable.
-    return undefined;
+  const projected = await projectGatewayCatalog(deps.registry, deps.catalogList, new Set(ids));
+  if (projected.catalogFetchFailed) {
+    throw new Error('gateway catalog projection: catalog source unavailable');
   }
+  const labels = new Map(projected.catalog.models.map((m) => [m.id, m.label ?? null]));
+  const variantFacts = new Map(
+    deps.registry
+      .getVariantExposures()
+      .filter((v) => ids.includes(v.id))
+      .map((v) => [v.id, { base: v.base?.id ?? null, effort: v.variant?.reasoningEffort ?? null }])
+  );
+  return {
+    capabilities: ids.map((id) => [id, projected.catalog.capabilities?.[id] ?? null]),
+    labels: ids.map((id) => [id, labels.get(id) ?? null]),
+    variants: ids.map((id) => [id, variantFacts.get(id) ?? null]),
+  };
 }
 
 async function gatewayModelsFingerprint(models: string[], extraIds: string[] = []): Promise<string> {
@@ -600,8 +601,12 @@ async function syncConfigClient(
   if (adapter.modelMetadataIds) {
     try {
       extraIds.push(...(await adapter.modelMetadataIds()));
-    } catch {
-      // Best-effort: the adapter's setup still resolves what it needs.
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      run.failed += 1;
+      run.errors.push({ target: name, reason });
+      noteIssue('client', name, 'failed', reason, apiKeyId);
+      return;
     }
   }
   const rawContext =
@@ -611,15 +616,25 @@ async function syncConfigClient(
   const contextWindow = rawContext === PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT
     ? AUTO_CONTEXT_WINDOW
     : rawContext;
-  const fp = await configFingerprint({
-    selectionIds,
-    extraIds,
-    extraModels,
-    virtualModels,
-    models: memEntry.models,
-    agentModels: memEntry.agentModels,
-    contextWindow,
-  });
+  let fp: string;
+  try {
+    fp = await configFingerprint({
+      selectionIds,
+      extraIds,
+      extraModels,
+      virtualModels,
+      models: memEntry.models,
+      agentModels: memEntry.agentModels,
+      contextWindow,
+      includeMetadata: adapter.modelMetadataSync !== false,
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    run.failed += 1;
+    run.errors.push({ target: name, reason });
+    noteIssue('client', name, 'failed', reason, apiKeyId);
+    return;
+  }
   if (fingerprints.get(issueKey('client', name)) === fp) {
     clearIssue('client', name);
     run.skipped += 1;
@@ -757,14 +772,27 @@ async function syncGatewaySurfaceMetadata(
     if (!adapter.modelMetadataIds) continue;
     try {
       extraIds.push(...(await adapter.modelMetadataIds()));
-    } catch {
-      // Best-effort: the adapter's refresh still resolves what it needs.
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      run.failed += 1;
+      run.errors.push({ target: pluginId, reason });
+      noteIssue('gateway', pluginId, 'failed', reason, boundKey);
+      return;
     }
   }
-  const fp = await gatewayModelsFingerprint(gatewaySurfaceModelIds(cfg.values), [
-    ...mappingTargets,
-    ...extraIds,
-  ]);
+  let fp: string;
+  try {
+    fp = await gatewayModelsFingerprint(gatewaySurfaceModelIds(cfg.values), [
+      ...mappingTargets,
+      ...extraIds,
+    ]);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    run.failed += 1;
+    run.errors.push({ target: pluginId, reason });
+    noteIssue('gateway', pluginId, 'failed', reason, boundKey);
+    return;
+  }
   if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;
@@ -849,11 +877,24 @@ async function syncGatewayPlugin(
     if (!adapter.modelMetadataIds) continue;
     try {
       extraIds.push(...(await adapter.modelMetadataIds()));
-    } catch {
-      // Best-effort: the adapter's refresh still resolves what it needs.
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      run.failed += 1;
+      run.errors.push({ target: pluginId, reason });
+      noteIssue('gateway', pluginId, 'failed', reason, apiKeyId);
+      return;
     }
   }
-  const fp = await gatewayModelsFingerprint(models, [...mappingTargets, ...extraIds]);
+  let fp: string;
+  try {
+    fp = await gatewayModelsFingerprint(models, [...mappingTargets, ...extraIds]);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    run.failed += 1;
+    run.errors.push({ target: pluginId, reason });
+    noteIssue('gateway', pluginId, 'failed', reason, apiKeyId);
+    return;
+  }
   if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;
@@ -864,7 +905,10 @@ async function syncGatewayPlugin(
   // model surface on the first pass catches it. Subsequent passes compare the
   // metadata-inclusive fingerprint.
   try {
-    await host.applyPluginConfig(pluginId, { ...cfg.values, models });
+    const applied = await host.applyPluginConfig(pluginId, { ...cfg.values, models });
+    if (Array.isArray(applied?.warnings) && applied.warnings.length > 0) {
+      throw new Error(applied.warnings.join('; '));
+    }
     const failures = await refreshGatewayModelSurfaces(pluginId);
     if (failures.length > 0) throw new Error(failures.join('; '));
     fingerprints.set(issueKey('gateway', pluginId), fp);

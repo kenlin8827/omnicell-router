@@ -1560,10 +1560,14 @@ export function createServer(
     // resolution the request path applies, so a client validating a variant
     // id it got from the list (or typed) keeps working.
     const variantRef = specific ? null : registry.resolveVariantRef(model);
-    const found = specific ||
-      variantRef ||
-      ['auto', 'lite', 'plus', 'pro', 'ultra'].includes(model) ||
-      (registry.isCombo(model) && !registry.isComboDisabled(model));
+    const isVirtual = ['auto', 'lite', 'plus', 'pro', 'ultra'].includes(model);
+    const comboConfig = registry.isCombo(model) && !registry.isComboDisabled(model)
+      ? registry.getCombos().find((c) => c.id === model)
+      : undefined;
+    // A combo whose members resolve to nothing is not routable — never invent a
+    // `200` for an id `/v1/models` deliberately omits.
+    const liveCombo = !!comboConfig && registry.resolveCombo(model).length > 0;
+    const found = specific || variantRef || isVirtual || liveCombo;
 
     if (!found) {
       return reply.status(404).send({
@@ -1576,9 +1580,8 @@ export function createServer(
     // their base model's verdict; combos pass only when EVERY member does;
     // virtual auto* ids honor the same runtime viability as the listing.
     if (policy) {
-      const isVirtual = model === 'auto' || ['lite', 'plus', 'pro', 'ultra'].includes(model);
       const tierAllowed = (t: string) => all.some((m) => m.tier === t && isModelAllowed(m.id, policy, m.tier));
-      const allowed = registry.isCombo(model)
+      const allowed = liveCombo
         ? registry.resolveCombo(model).every((mem) => isModelAllowed(mem.id, policy, mem.tier))
         : variantRef
           ? isModelAllowed(variantRef.base.id, policy, variantRef.base.tier)
@@ -1592,19 +1595,45 @@ export function createServer(
       }
     }
 
+    // The single-model answer carries the same capability block the list
+    // exposes (concrete / variant / virtual alias / combo). One catalog
+    // snapshot per request keeps every shape on the same generation.
+    const { catalogRepository } = await import('./opencode/catalog/repository.js');
+    const catalogOnce = await catalogRepository.list();
+    const listCatalogOnce = async () => catalogOnce;
+    let metadata: Record<string, unknown>;
+    if (variantRef) {
+      const { byId } = await findMemberCatalogRecords([variantRef.base.id], listCatalogOnce);
+      metadata = {
+        ...registrationModelsDevBlock(variantRef.base, byId.get(variantRef.base.id)),
+        reasoning: false,
+        reasoning_options: [{ type: 'effort', values: [variantRef.variant.reasoningEffort] }],
+        parent: variantRef.base.id,
+        variant: { id: variantRef.variant.id, reasoningEffort: variantRef.variant.reasoningEffort },
+      };
+    } else if (specific) {
+      const { byId } = await findMemberCatalogRecords([specific.id], listCatalogOnce);
+      metadata = { ...registrationModelsDevBlock(specific, byId.get(specific.id)) };
+    } else if (isVirtual) {
+      const env = await tierAliasEnvelope(registry, listCatalogOnce, model, policy);
+      metadata = {
+        ...(env.memberCount > 0 ? { memberCount: env.memberCount } : {}),
+        ...virtualModelsDevBlock(env),
+      };
+    } else {
+      const env = await comboEnvelope(registry, listCatalogOnce, comboConfig!, policy);
+      metadata = {
+        ...(env.memberCount > 0 ? { memberCount: env.memberCount } : {}),
+        ...virtualModelsDevBlock(env),
+      };
+    }
+
     return {
       id: model,
       object: 'model',
       created: 1700000000,
       owned_by: specific ? specific.provider : variantRef ? variantRef.base.provider : 'omnicell-router',
-      ...(variantRef
-        ? {
-          metadata: {
-            parent: variantRef.base.id,
-            variant: { id: variantRef.variant.id, reasoningEffort: variantRef.variant.reasoningEffort },
-          },
-        }
-        : {}),
+      metadata,
     };
   };
   app.get('/v1/models/:model', singleModel);

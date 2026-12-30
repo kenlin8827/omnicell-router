@@ -234,6 +234,86 @@ function payloadDigest(parsed: ParsedSource): string {
   return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
 }
 
+function positiveNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+/**
+ * Fill-missing catalog facts from one candidate row (shared by cross-provider
+ * bare-id inheritance and live-pull enrichment). Own values always win; a
+ * `variants` declaration is never inherited, and an input-only limit survives
+ * because cleanup only drops a limit with no key left.
+ */
+export function inheritCatalogModelFacts(target: CatalogModel, hit: CatalogModel): void {
+  const costKeys: Array<'input' | 'output' | 'cache_read' | 'cache_write'> = [];
+  for (const key of ['input', 'output', 'cache_read', 'cache_write'] as const) {
+    if (positiveNumber(target.cost?.[key]) === undefined && positiveNumber(hit.cost?.[key]) !== undefined) {
+      costKeys.push(key);
+    }
+  }
+  if (costKeys.length > 0) {
+    const cost = { ...(target.cost ?? {}) };
+    for (const key of costKeys) cost[key] = positiveNumber(hit.cost?.[key]);
+    target.cost = cost;
+  }
+  const limitKeys: Array<'context' | 'input' | 'output'> = [];
+  for (const key of ['context', 'input', 'output'] as const) {
+    if (positiveNumber(target.limit?.[key]) === undefined && positiveNumber(hit.limit?.[key]) !== undefined) {
+      limitKeys.push(key);
+    }
+  }
+  if (limitKeys.length > 0) {
+    const limit = { ...(target.limit ?? {}) };
+    for (const key of limitKeys) limit[key] = positiveNumber(hit.limit?.[key]);
+    target.limit = limit;
+  }
+  const fillInput = !target.modalities?.input?.length && hit.modalities?.input?.length;
+  const fillOutput = !target.modalities?.output?.length && hit.modalities?.output?.length;
+  if (fillInput || fillOutput) {
+    target.modalities = {
+      ...(target.modalities ?? {}),
+      ...(fillInput ? { input: [...hit.modalities!.input!] } : {}),
+      ...(fillOutput ? { output: [...hit.modalities!.output!] } : {}),
+    };
+  }
+  if (target.tool_call === undefined && hit.tool_call !== undefined) target.tool_call = hit.tool_call;
+  if (target.reasoning === undefined && hit.reasoning !== undefined) target.reasoning = hit.reasoning;
+  if (target.attachment === undefined && hit.attachment !== undefined) target.attachment = hit.attachment;
+  if (target.temperature === undefined && hit.temperature !== undefined) target.temperature = hit.temperature;
+  if (target.structured_output === undefined && hit.structured_output !== undefined) {
+    target.structured_output = hit.structured_output;
+  }
+  if (target.reasoningDisableable === undefined && hit.reasoningDisableable !== undefined) {
+    target.reasoningDisableable = hit.reasoningDisableable;
+  }
+  if (target.reasoningOptions === undefined && hit.reasoningOptions !== undefined) {
+    target.reasoningOptions = hit.reasoningOptions.map((row) => ({
+      ...row,
+      ...(Array.isArray((row as { values?: unknown[] }).values)
+        ? { values: [...(row as { values: unknown[] }).values] }
+        : {}),
+    })) as CatalogModel['reasoningOptions'];
+  }
+  if (target.defaultEffort === undefined && hit.defaultEffort !== undefined) target.defaultEffort = hit.defaultEffort;
+  if (target.interleaved === undefined && hit.interleaved !== undefined) target.interleaved = { ...hit.interleaved };
+  if (target.status === undefined && hit.status !== undefined) target.status = hit.status;
+  if (!target.name && hit.name) target.name = hit.name;
+  if (target.type === undefined && hit.type !== undefined) target.type = hit.type;
+}
+
+/** Drop empty cost/limit ledgers after fill-missing inheritance. */
+export function pruneEmptyCatalogFacts(model: CatalogModel): void {
+  if (model.cost && !Object.values(model.cost).some((value) => value !== undefined)) delete model.cost;
+  if (
+    model.limit &&
+    model.limit.context === undefined &&
+    model.limit.input === undefined &&
+    model.limit.output === undefined
+  ) {
+    delete model.limit;
+  }
+}
+
 /** Facts auto tier membership reads. A price/window/capability change with no
  *  new model id must still rebuild registrations — otherwise auto pools keep
  *  ranking yesterday's catalog. */
@@ -241,6 +321,7 @@ export function catalogFactsSignature(providers: CatalogProviderRecord[] | null)
   if (!providers) return '';
   const rows: string[] = [];
   for (const rec of providers) {
+    rows.push(JSON.stringify(['provider', rec.id, rec.api ?? '', rec.baseURL ?? '', rec.protocols ?? null]));
     for (const model of rec.models) {
       rows.push(JSON.stringify([
         rec.id,
@@ -265,6 +346,7 @@ export function catalogFactsSignature(providers: CatalogProviderRecord[] | null)
         model.temperature ?? '',
         model.modalities ?? null,
         model.structured_output ?? '',
+        model.interleaved ?? null,
         model.protocols ?? null,
         model.variants ?? null,
       ]));
@@ -881,7 +963,24 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
       return {
         ...def,
         tool_call: def.tool_call ?? (typeof caps.tools === 'boolean' ? caps.tools : undefined),
-        reasoning: def.reasoning ?? (caps.reasoning === true || undefined),
+        reasoning:
+          def.reasoning !== undefined
+            ? def.reasoning
+            : typeof caps.reasoning === 'boolean'
+              ? caps.reasoning
+              : undefined,
+        structured_output:
+          def.structured_output ??
+          (typeof caps.structuredOutput === 'boolean'
+            ? caps.structuredOutput
+            : typeof caps.structured_output === 'boolean'
+              ? caps.structured_output
+              : undefined),
+        attachment:
+          def.attachment ??
+          (Array.isArray(caps.input) && caps.input.length > 0
+            ? caps.input.map((x: any) => String(x)).includes('image')
+            : undefined),
         modalities:
           Object.keys(modalities).length > 0
             ? { ...modalities, ...(isPlainObject(def.modalities) ? def.modalities : {}) }
@@ -1082,8 +1181,7 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
         else byBare.set(bare, [entry]);
       }
     }
-    const posNum = (v: unknown): number | undefined =>
-      typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+    const posNum = positiveNumber;
     const infoOf = (m: CatalogModel): number => {
       let s = 0;
       if (m.name) s += 1;
@@ -1101,22 +1199,8 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
           .filter((o) => o.__pid !== rec.id)
           .sort((a, b) => infoOf(b) - infoOf(a));
         if (cands.length === 0) continue;
-        m.cost = { ...(m.cost ?? {}) };
-        m.limit = { ...(m.limit ?? {}) };
-        for (const hit of cands) {
-          for (const k of ['input', 'output', 'cache_read', 'cache_write'] as const) {
-            if (posNum(m.cost[k]) === undefined && posNum(hit.cost?.[k]) !== undefined) m.cost[k] = posNum(hit.cost?.[k]);
-          }
-          for (const k of ['context', 'output'] as const) {
-            if (posNum(m.limit[k]) === undefined && posNum(hit.limit?.[k]) !== undefined) m.limit[k] = posNum(hit.limit?.[k]);
-          }
-          if (!m.name) m.name = hit.name;
-          if (!m.modalities?.input?.length && !m.modalities?.output?.length && hit.modalities) m.modalities = hit.modalities;
-          if (m.tool_call === undefined && hit.tool_call !== undefined) m.tool_call = hit.tool_call;
-          if (m.reasoning === undefined && hit.reasoning !== undefined) m.reasoning = hit.reasoning;
-        }
-        if (!Object.values(m.cost).some((v) => v !== undefined)) delete m.cost;
-        if (m.limit.context === undefined && m.limit.output === undefined) delete m.limit;
+        for (const hit of cands) inheritCatalogModelFacts(m, hit);
+        pruneEmptyCatalogFacts(m);
       }
     }
 

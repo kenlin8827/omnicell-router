@@ -6,7 +6,14 @@ import { saveConfig } from '../../src/config/index.js';
 import { normalizeModelsDev, modelsDevLogoUrl } from '../../src/opencode/catalog/sources/models-dev.js';
 import { normalizeOpenRouter, OPENROUTER_PROVIDER_ID } from '../../src/opencode/catalog/sources/openrouter.js';
 import { writeProviderDefs } from '../../src/opencode/provider-defs.js';
-import { mergeModels, CatalogRepository, isCustomProvider, catalogFactsSignature } from '../../src/opencode/catalog/repository.js';
+import {
+  mergeModels,
+  CatalogRepository,
+  isCustomProvider,
+  catalogFactsSignature,
+  inheritCatalogModelFacts,
+  pruneEmptyCatalogFacts,
+} from '../../src/opencode/catalog/repository.js';
 import { readCacheFile, writeCacheFile } from '../../src/opencode/catalog/cache.js';
 import { readOcrStore, writeOcrStore } from '../../src/opencode/catalog/ocr-store.js';
 import { readOverridesStore, upsertOverride, removeOverride } from '../../src/opencode/catalog/overrides-store.js';
@@ -1462,6 +1469,9 @@ describe('auto-pull sweep end-to-end (regression: TDZ in Phase-1)', () => {
     const base = () => [{
       id: 'provider-a',
       name: 'Provider A',
+      api: 'https://provider-a.example/v1',
+      baseURL: 'https://provider-a.example/v1',
+      protocols: ['openai-chat'],
       models: [{
         id: 'model-a',
         name: 'Model A',
@@ -1479,6 +1489,7 @@ describe('auto-pull sweep end-to-end (regression: TDZ in Phase-1)', () => {
         temperature: true,
         modalities: { input: ['text'], output: ['text'] },
         structured_output: true,
+        interleaved: { field: 'reasoning_content' },
         protocols: ['openai-chat'],
         variants: [],
       }],
@@ -1497,6 +1508,7 @@ describe('auto-pull sweep end-to-end (regression: TDZ in Phase-1)', () => {
       (m) => { m.defaultEffort = 'high'; },
       (m) => { m.structured_output = false; },
       (m) => { m.protocols = ['anthropic-messages']; },
+      (m) => { m.interleaved = { field: 'reasoning' }; },
       (m) => { m.disabled = true; },
       (m) => { m.temperature = false; },
       (m) => { m.type = 'embedding'; },
@@ -1506,6 +1518,76 @@ describe('auto-pull sweep end-to-end (regression: TDZ in Phase-1)', () => {
       mutate(providers[0].models[0]);
       expect(catalogFactsSignature(providers)).not.toBe(baseSig);
     }
+    const providerMutations: Array<(provider: Record<string, any>) => void> = [
+      (p) => { p.api = 'https://other.example/v1'; },
+      (p) => { p.baseURL = 'https://other.example/v1'; },
+      (p) => { p.protocols = ['anthropic-messages']; },
+    ];
+    for (const mutate of providerMutations) {
+      const providers = base();
+      mutate(providers[0]);
+      expect(catalogFactsSignature(providers)).not.toBe(baseSig);
+    }
+  });
+
+  it('inheritCatalogModelFacts fills only missing facts and pruneEmptyCatalogFacts drops empty ledgers', () => {
+    const target: CatalogModel = {
+      id: 'm',
+      cost: { input: 3 },
+      limit: { input: 64000 },
+      modalities: { input: ['text'] },
+      tool_call: false,
+      variants: [{ id: 'own', settings: { reasoningEffort: 'low' } }],
+    };
+    const hit: CatalogModel = {
+      id: 'm',
+      name: 'Hit Name',
+      status: 'active',
+      type: 'llm',
+      cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 1 },
+      limit: { context: 128000, input: 999, output: 8192 },
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      tool_call: true,
+      reasoning: true,
+      reasoningDisableable: false,
+      reasoningOptions: [{ type: 'effort', values: ['low', 'high'] }],
+      defaultEffort: 'high',
+      attachment: true,
+      temperature: false,
+      structured_output: true,
+      interleaved: { field: 'reasoning_content' },
+      variants: [{ id: 'hit', settings: { reasoningEffort: 'high' } }],
+    };
+    inheritCatalogModelFacts(target, hit);
+    expect(target.name).toBe('Hit Name');
+    expect(target.cost).toEqual({ input: 3, output: 2, cache_read: 0.5, cache_write: 1 });
+    expect(target.limit).toEqual({ context: 128000, input: 64000, output: 8192 });
+    expect(target.modalities).toEqual({ input: ['text'], output: ['text'] });
+    expect(target.tool_call).toBe(false);
+    expect(target.reasoning).toBe(true);
+    expect(target.reasoningDisableable).toBe(false);
+    expect(target.reasoningOptions).toEqual([{ type: 'effort', values: ['low', 'high'] }]);
+    expect(target.defaultEffort).toBe('high');
+    expect(target.attachment).toBe(true);
+    expect(target.temperature).toBe(false);
+    expect(target.structured_output).toBe(true);
+    expect(target.interleaved).toEqual({ field: 'reasoning_content' });
+    expect(target.status).toBe('active');
+    expect(target.type).toBe('llm');
+    expect(target.variants).toEqual([{ id: 'own', settings: { reasoningEffort: 'low' } }]);
+    // Arrays/objects copied, never aliased to the catalog hit.
+    expect(target.reasoningOptions).not.toBe(hit.reasoningOptions);
+    expect(target.reasoningOptions![0]).not.toBe(hit.reasoningOptions![0]);
+    expect(target.interleaved).not.toBe(hit.interleaved);
+    expect(target.modalities!.output).not.toBe(hit.modalities!.output);
+
+    const empty: CatalogModel = { id: 'e', cost: {}, limit: { input: undefined, context: undefined, output: undefined } };
+    pruneEmptyCatalogFacts(empty);
+    expect(empty.cost).toBeUndefined();
+    expect(empty.limit).toBeUndefined();
+    const inputOnly: CatalogModel = { id: 'i', limit: { input: 1000 } };
+    pruneEmptyCatalogFacts(inputOnly);
+    expect(inputOnly.limit).toEqual({ input: 1000 });
   });
 
   it('explicit ids narrow the live pull below the pattern (console pull-preview selection)', async () => {

@@ -208,6 +208,9 @@ function bodyToModelDef(body: any): Record<string, any> {
   const caps: Record<string, any> = {};
   if (body?.capabilities?.tools != null) caps.tools = Boolean(body.capabilities.tools);
   else if (body?.toolCall != null) caps.tools = Boolean(body.toolCall);
+  if (typeof body?.capabilities?.reasoning === 'boolean') caps.reasoning = body.capabilities.reasoning;
+  const structuredCap = body?.capabilities?.structuredOutput ?? body?.capabilities?.structured_output;
+  if (typeof structuredCap === 'boolean') caps.structuredOutput = structuredCap;
   const inList = body?.capabilities?.input ?? body?.modalities?.input;
   if (Array.isArray(inList)) {
     const vals = inList.map((x: any) => String(x)).filter(Boolean);
@@ -224,6 +227,10 @@ function bodyToModelDef(body: any): Record<string, any> {
   const limit: Record<string, number> = {};
   if (body?.contextLimit) limit.context = Number(body.contextLimit);
   if (body?.outputLimit) limit.output = Number(body.outputLimit);
+  if (body?.inputLimit != null) limit.input = Number(body.inputLimit);
+  else if (body?.limit && typeof body.limit === 'object' && body.limit.input != null) {
+    limit.input = Number(body.limit.input);
+  }
   if (Object.keys(limit).length > 0) def.limit = limit;
 
   if (body?.cost && typeof body.cost === 'object') {
@@ -257,6 +264,15 @@ function bodyToModelDef(body: any): Record<string, any> {
   if (body?.reasoning === 'true' || body?.reasoning === true) def.reasoning = true;
   else if (body?.reasoning === 'false' || body?.reasoning === false) def.reasoning = false;
   else if (body?.reasoning === null) def.reasoning = null;
+
+  if (typeof body?.reasoningDisableable === 'boolean') def.reasoningDisableable = body.reasoningDisableable;
+  if (typeof body?.attachment === 'boolean') def.attachment = body.attachment;
+  const structured = body?.structured_output ?? body?.structuredOutput;
+  if (typeof structured === 'boolean') def.structured_output = structured;
+  if (body?.interleaved && typeof body.interleaved === 'object' && !Array.isArray(body.interleaved)) {
+    def.interleaved = { ...body.interleaved };
+  }
+  if (typeof body?.defaultEffort === 'string' && body.defaultEffort) def.defaultEffort = body.defaultEffort;
 
   // supported thinking levels (def top level, models.dev `reasoningOptions`
   // shape): non-empty → effort list; empty list → NO explicit level control.
@@ -3527,6 +3543,12 @@ export function registerConsoleRoutes(
     if (!result.success) return reply.status(400).send(result);
     registry.applyCombos(loadConfig().combos);
     registry.applyTierConfigNow();
+    try {
+      await refreshDirectPool(registry);
+    } catch (err) {
+      // Fail-open, but never silent: the registry keeps serving and may drift.
+      console.warn(`[console] pool resync after tier membership-mode change failed (registry may drift): ${(err as Error).message}`);
+    }
     warnOnEmptyTierPools();
     return {
       status: 'ok',

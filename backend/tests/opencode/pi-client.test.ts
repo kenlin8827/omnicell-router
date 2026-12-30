@@ -328,7 +328,7 @@ describe('Pi client adapter — model metadata', () => {
           supportedReasoningEfforts: [],
         },
       },
-      combos: ['my-combo'],
+      combos: [{ id: 'my-combo', models: ['prov/toggle'] }],
       variants: ['prov/toggle-xhigh'],
     });
     await adapter.setup({
@@ -411,6 +411,48 @@ describe('Pi client adapter — model metadata', () => {
     // static alias names survive the aggregation
     expect(auto.name).toBe('Auto');
     expect(lite.name).toBe('Lite');
+  });
+
+  it('always-think registered models omit the off rung from pi thinking levels', async () => {
+    injectDeps({
+      models: {
+        'prov/always': {
+          id: 'prov/always',
+          provider: 'prov',
+          upstreamModel: 'always',
+          tier: 'pro',
+          supportedReasoningEfforts: ['low', 'high'],
+          reasoningDisableable: false,
+        },
+      },
+    });
+    await adapter.setup({
+      port: 4000,
+      models: { main: 'auto' },
+      extraModels: ['prov/always'],
+    });
+    const e = entryOf(readJson(configPath), 'prov/always');
+    expect(e.reasoning).toBe(true);
+    expect(e.thinkingLevelMap.off).toBeNull();
+    expect(e.thinkingLevelMap.low).toBe('low');
+    expect(e.thinkingLevelMap.high).toBe('high');
+  });
+
+  it('empty tier aliases and combos keep declared windows without advertising reasoning', async () => {
+    injectDeps({ combos: ['empty-combo'], tierPools: {} });
+    await adapter.setup({
+      port: 4000,
+      models: { main: 'lite' },
+      extraModels: ['empty-combo'],
+    });
+    const cfg = readJson(configPath);
+    const lite = entryOf(cfg, 'lite');
+    expect(lite.contextWindow).toBe(128000);
+    expect(lite.reasoning).toBe(false);
+    expect(lite.thinkingLevelMap).toBeUndefined();
+    const combo = entryOf(cfg, 'empty-combo');
+    expect(combo.reasoning).toBe(false);
+    expect(combo.thinkingLevelMap).toBeUndefined();
   });
 
   it('unresolvable ids fall back to the bare entry with the user context window', async () => {

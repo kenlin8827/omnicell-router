@@ -5,7 +5,8 @@ import type { ModalityInput, ModalityOutput } from '../plugins/catalog-def.js';
 import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
 import { isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import type { ModelAccessConfig } from '../config/types.js';
-import { EFFORT_LADDER, modelSupportsEfforts, type ModelPricing, type TierLevel } from '../types/router.js';
+import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/router.js';
+import { resolveModelReasoning } from './reasoning-ladder.js';
 
 /**
  * Capability envelope for VIRTUAL model refs (auto* aliases, tier aliases,
@@ -94,10 +95,11 @@ export function modelsDevBlock(cat: CatalogModel): Record<string, unknown> {
 
 /**
  * models.dev-shaped capability block for a VIRTUAL ref from its envelope:
- * `reasoning:true` + the full effort ladder (the gateway clamps per request —
- * X-OCR-Thinking-* reports the truth), union media/tool/structured-output
- * flags, conservative temperature, and min limits / leader cost from the
- * members.
+ * a non-empty ref carries `reasoning:true` + the full effort ladder (the
+ * gateway clamps per request — X-OCR-Thinking-* reports the truth), union
+ * media/tool/structured-output flags, conservative temperature, and min
+ * limits / leader cost from the members. An empty alias keeps only its
+ * declared window and states no invented capabilities.
  */
 export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unknown> {
   const input = env.inputModalities && env.inputModalities.length > 0
@@ -108,8 +110,14 @@ export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unkn
     : ['text'];
   return {
     ...(env.imageInput || input.includes('image') ? { attachment: true } : {}),
-    reasoning: true,
-    reasoning_options: [{ type: 'effort', values: [...EFFORT_LADDER] }],
+    // An empty virtual ref has no routeable member to clamp against; its
+    // declared window still publishes, but a thinking claim would be invented.
+    ...(env.memberCount > 0
+      ? {
+          reasoning: true,
+          reasoning_options: [{ type: 'effort', values: [...EFFORT_LADDER] }],
+        }
+      : {}),
     ...(env.toolCall ? { tool_call: true } : {}),
     ...(env.temperature ? { temperature: true } : {}),
     ...(env.structuredOutput ? { structured_output: true } : {}),
@@ -312,17 +320,17 @@ export function registrationModelsDevBlock(
   if (Object.keys(limit).length > 0) block.limit = limit;
   else delete block.limit;
 
-  // Modalities: each axis falls back independently; an explicit registration
-  // input array also settles the `attachment` image flag.
-  if (regInput || regOutput) {
-    const catInput = Array.isArray(cat?.modalities?.input) ? [...cat!.modalities!.input!] : undefined;
-    const catOutput = Array.isArray(cat?.modalities?.output) ? [...cat!.modalities!.output!] : undefined;
-    const input = regInput ?? catInput;
-    const output = regOutput ?? catOutput;
+  // Modalities: each axis resolves registration first with catalog fallback;
+  // the resolved facts also reconcile catalog `attachment:true` with a source
+  // modality list that omitted `image`. An explicit registration input array
+  // settles the `attachment` image flag.
+  {
+    const input = regInput ?? facts.inputModalities;
+    const output = regOutput ?? facts.outputModalities;
     if (input || output) {
       block.modalities = {
-        ...(input ? { input } : {}),
-        ...(output ? { output } : {}),
+        ...(input ? { input: [...input] } : {}),
+        ...(output ? { output: [...output] } : {}),
       };
     } else {
       delete block.modalities;
@@ -345,17 +353,16 @@ export function registrationModelsDevBlock(
     };
   }
 
-  const supported = modelSupportsEfforts(
-    reg.supportedReasoningEfforts,
-    reg.supportsReasoningEffort,
-    reg.reasoningDisableable
-  );
+  const reasoning = resolveModelReasoning(reg, cat);
+  const supported = reasoning.supported;
+  const explicitEmptyRegLadder =
+    Array.isArray(reg.supportedReasoningEfforts) && reg.supportedReasoningEfforts.length === 0;
   if (!cat) {
     // No catalog row: registration facts are the whole declaration. Publish a
     // real boolean (never the old array/undefined shape) and the resolved
     // effort ladder as a models.dev option row.
-    block.reasoning = !!supported || reg.reasoningDisableable === false;
-    if (supported && supported.length > 0) {
+    block.reasoning = reasoning.thinking === true;
+    if (reasoning.picker && supported) {
       block.reasoning_options = [{ type: 'effort', values: [...supported] }];
     }
   } else if (block.reasoning === false) {
@@ -364,17 +371,16 @@ export function registrationModelsDevBlock(
     delete block.reasoning_options;
   } else {
     // Catalog left reasoning unstated or stated it reasons: fill a positive
-    // registration fact, and let the resolved registration ladder replace a
-    // stale catalog table (including one that named a forbidden `none`).
-    if (block.reasoning === undefined && (supported || reg.reasoningDisableable === false)) {
+    // resolution, and let the resolved ladder replace a stale catalog table
+    // (including one that named a forbidden `none`).
+    if (block.reasoning === undefined && reasoning.thinking === true) {
       block.reasoning = true;
     }
-    if (supported && supported.length > 0) {
+    if (reasoning.picker && supported) {
       block.reasoning_options = [{ type: 'effort', values: [...supported] }];
-    } else if (reg.reasoningDisableable === false) {
-      // Registration owns the always-think fact even when the ladder comes
-      // only from the catalog: strip `none` and a toggle the registration
-      // forbids, keeping the remaining declared levels.
+    } else if (reg.reasoningDisableable === false || reasoning.alwaysThinks) {
+      // Registration/catalog always-think fact: strip `none` and a toggle,
+      // keeping the remaining declared levels.
       const rows = Array.isArray(block.reasoning_options)
         ? (block.reasoning_options as Array<{ type?: string; values?: unknown[] }>)
         : undefined;
@@ -390,6 +396,10 @@ export function registrationModelsDevBlock(
         if (filtered.length > 0) block.reasoning_options = filtered;
         else delete block.reasoning_options;
       }
+    } else if (explicitEmptyRegLadder) {
+      // An explicit registration empty ladder is a declaration ("no levels"),
+      // not a missing fact to backfill from the catalog table.
+      delete block.reasoning_options;
     }
   }
 
@@ -604,9 +614,14 @@ export async function comboEnvelope(
   combo: ComboConfig,
   modelAccess?: ModelAccessConfig,
 ): Promise<VirtualEnvelope> {
-  const rawMemberIds = combo.models
-    .map((raw) => (typeof raw === 'string' ? raw : raw?.id))
-    .filter((id): id is string => !!id);
+  // Live registries resolve the combo (dropping dead config ids and duplicates);
+  // test/registry stubs without resolveCombo keep reading the fixed config list.
+  const rawMemberIds =
+    typeof (registry as { resolveCombo?: (id: string) => ModelRegistration[] }).resolveCombo === 'function'
+      ? registry.resolveCombo(combo.id).map((m) => m.id)
+      : combo.models
+          .map((raw) => (typeof raw === 'string' ? raw : raw?.id))
+          .filter((id): id is string => !!id);
   const memberIds = modelAccess
     ? rawMemberIds.filter((id) => {
         const m = registry.getModel(id);

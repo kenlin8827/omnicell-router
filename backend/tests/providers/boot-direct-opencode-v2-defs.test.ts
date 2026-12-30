@@ -255,4 +255,31 @@ describe('boot-direct — mixed valid / retired-shape nodes in the defs file (re
     expect(byId.get('attprov/def-input')?.modalities?.input).toEqual(['text']);
     expect(byId.get('attprov/cat-attach')?.modalities?.input).toEqual(['text', 'image']);
   });
+
+  it('catalog reasoning:false suppresses a provider def reasoning claim at boot', async () => {
+    writeProviderDefs({
+      denyprov: {
+        name: 'Deny Provider',
+        protocols: ['openai-chat'],
+        settings: { baseURL: 'https://deny.example.test/v1', apiKey: 'sk-deny' },
+        models: {
+          'deny-model': { capabilities: { reasoning: true } },
+        },
+      },
+    });
+    resetCredentialStoreForTests(resolveDefaultPaths(), async () => 'v1.4.6', undefined, { env: {} });
+    catalogRecs = [{
+      id: 'denyprov',
+      name: 'Deny Provider',
+      custom: true,
+      connected: true,
+      api: 'https://deny.example.test/v1',
+      models: [{ id: 'deny-model', reasoning: false }],
+    }];
+
+    const res = await buildDirectPool();
+    const model = res.models.find((m) => m.id === 'denyprov/deny-model');
+    expect(model).toBeDefined();
+    expect(model?.supportedReasoningEfforts).toBeUndefined();
+  });
 });
