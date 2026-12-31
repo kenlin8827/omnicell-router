@@ -109,7 +109,13 @@ interface ForcedPassRecord {
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
 import { NO_TURN, turnFamilyOf, hasUserPromptWithoutTrailingToolResult, type TurnIdentity } from '../capture/turn-boundary.js';
 import { isCompactionHandover } from '../capture/compaction-handover.js';
-import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
+import {
+  CLIENT_HINT_HEADER,
+  CLIENT_IDENTITY_HEADERS,
+  clientFamiliesOf,
+  clientFamilyOf,
+  UNKNOWN_CLIENT_FAMILY_ID,
+} from '../utils/client-families.js';
 import { resolveCriteriaProfile } from '../router/work-profile.js';
 
 /**
@@ -503,6 +509,30 @@ function pickHeaderValue(
 }
 
 /**
+ * Self-declared client identity for family classification: `x-ocr-client`
+ * wins; otherwise the vendor IDE identity header (`CLIENT_IDENTITY_HEADERS`)
+ * whose value the family table recognizes — WorkBuddy's agent CLI strips the
+ * User-Agent from its model fetch but sends `X-IDE-Type` / `X-IDE-Name` on
+ * every call. A value the table does not recognize is kept as the last resort
+ * (the fingerprint layer then falls back to the User-Agent). Display-only,
+ * never an identity (ADR-0002).
+ */
+function clientHintOf(
+  headers: Record<string, string | string[] | undefined> | undefined
+): string | undefined {
+  const declared = pickHeaderValue(headers, CLIENT_HINT_HEADER);
+  if (declared) return declared;
+  let fallback: string | undefined;
+  for (const name of CLIENT_IDENTITY_HEADERS) {
+    const value = pickHeaderValue(headers, name);
+    if (!value) continue;
+    if (clientFamilyOf(value).id !== UNKNOWN_CLIENT_FAMILY_ID) return value;
+    fallback ??= value;
+  }
+  return fallback;
+}
+
+/**
  * Self-declared human prompt (envelope layer 0): a client that KNOWS which
  * bytes are the human turn states them here instead of asking the gateway to
  * infer it from markup. Adopted verbatim, so a harness whose envelope shape
@@ -547,10 +577,12 @@ function envelopeHintsOf(
 
 /**
  * Non-sensitive client-identification subset of the inbound headers. The
- * self-declared `x-ocr-client` hint is read because a browser webview strips
- * a script-set `User-Agent` on `fetch` — the hint is what identifies the
- * console playground (see `utils/client-families.ts`). Display-only: the
- * family it produces is never an identity or routing input (ADR-0002).
+ * self-declared hint is read because a browser webview strips a script-set
+ * `User-Agent` on `fetch` (the hint identifies the console playground), and
+ * WorkBuddy's agent CLI strips the UA from its model fetch (the hint is its
+ * `X-IDE-Type` / `X-IDE-Name` identity) — see `utils/client-families.ts`.
+ * Display-only: the family it produces is never an identity or routing input
+ * (ADR-0002).
  */
 function extractClientHeaders(
   headers?: Record<string, string | string[] | undefined>
@@ -565,7 +597,7 @@ function extractClientHeaders(
   const ua = pick('user-agent');
   const al = pick('accept-language');
   const rid = resolveClientRequestId({ headers }).clientRequestId;
-  const hint = pick(CLIENT_HINT_HEADER);
+  const hint = clientHintOf(headers);
   if (ua === undefined && al === undefined && rid === undefined && hint === undefined) return undefined;
   return {
     ...(ua !== undefined ? { userAgent: ua } : {}),
@@ -907,7 +939,7 @@ export class PipelineOrchestrator {
     // templates and the routing judge's criteria variant (ADR-0001 §4a) — two
     // readings of one fingerprint must never disagree.
     const clientFamily = clientFamiliesOf([{
-      hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
+      hint: clientHintOf(admissionHeaders),
       userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
     }])[0]?.id;
     const purpose = classifyRequestPurpose(

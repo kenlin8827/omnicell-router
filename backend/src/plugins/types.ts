@@ -953,13 +953,14 @@ export interface GatewayChatSink {
 
 /**
  * Display-only client fingerprint a gateway forwards with an OCR-routed turn
- * (ADR-0002): the inbound User-Agent and/or the self-declared `x-ocr-client`
- * hint. Never an identity or routing input, and never raw headers wholesale.
+ * (ADR-0002): the inbound User-Agent and/or the self-declared hint
+ * (`x-ocr-client`, else the vendor IDE identity header). Never an identity or
+ * routing input, and never raw headers wholesale.
  */
 export interface GatewayClientFingerprint {
   /** Raw inbound `User-Agent` string. */
   userAgent?: string;
-  /** Self-declared client id from the `x-ocr-client` header. */
+  /** Self-declared client id (forwarded to the synthetic transport as `x-ocr-client`). */
   clientHint?: string;
 }
 

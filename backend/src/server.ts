@@ -379,10 +379,11 @@ function distinctTraceUserAgents(traces: ExecutionTrace[]): string[] {
 
 /**
  * Distinct client fingerprints across a session's traces (write order, first
- * element = display anchor), pairing each request's self-declared
- * `x-ocr-client` hint with the UA that request carried so family
- * classification can prefer the hint PER REQUEST (a browser strips a
- * script-set UA, but another caller on the same session may not declare one).
+ * element = display anchor), pairing each request's self-declared hint
+ * (`x-ocr-client`, else the vendor IDE identity header) with the UA that
+ * request carried so family classification can prefer the hint PER REQUEST
+ * (a browser strips a script-set UA, WorkBuddy's agent CLI strips it from its
+ * model fetch, but another caller on the same session may not declare one).
  */
 function distinctTraceClientFingerprints(traces: ExecutionTrace[]): ClientFingerprint[] {
   const seen = new Set<string>();

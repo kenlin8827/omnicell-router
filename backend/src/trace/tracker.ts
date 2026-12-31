@@ -258,11 +258,14 @@ export interface ExecutionTrace {
       acceptLanguage?: string;
       clientRequestId?: string;
       /**
-       * Self-declared client id from `x-ocr-client`, e.g.
-       * `OmniCellRouter-Playground/0.8.5`. PREFERRED over `userAgent` when the
+       * Self-declared client id: `x-ocr-client`, e.g.
+       * `OmniCellRouter-Playground/0.8.5`, else the vendor IDE identity header
+       * (`x-ide-name` / `x-ide-type`). PREFERRED over `userAgent` when the
        * console classifies this trace's client family, because a browser
        * webview strips a script-set `User-Agent` on `fetch` (it sends its own
-       * instead). Display-only, never an identity or routing input (ADR-0002).
+       * instead) and WorkBuddy's agent CLI strips the UA from its model fetch
+       * (it sends its IDE identity headers instead). Display-only, never an
+       * identity or routing input (ADR-0002).
        */
       clientHint?: string;
     };
