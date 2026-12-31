@@ -214,7 +214,7 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 ### 5.2 熔断作用域与健康状态词汇
 熔断器在四个独立维度进行故障隔离：
 - **`model` 作用域**：影响该模型在所有凭据下的全局调用。
-- **`credential` 作用域**：以密钥指纹 `keyHashPrefix = sha256(key)[0..7]` 为锚点，隔离特定失效密钥。
+- **`provider_credential` 作用域**：以密钥指纹 `keyHashPrefix = sha256(key)[0..7]` 为锚点，隔离特定失效密钥。
 - **`model_credential` 作用域**：仅熔断特定的 `(model, credential)` 组合。
 - **`provider` 作用域**：熔断该供应商名下每个模型的所有 `(model, credential)` 组合。
 

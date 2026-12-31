@@ -217,7 +217,7 @@ Upstream errors are normalized into seven operational categories:
 ### 5.2 Tripping Scopes & Capability Vocabulary
 Circuit breakers isolate failures across four distinct scopes:
 - **`model` scope**: Trips only the model globally when the failure is model-wide.
-- **`credential` scope**: Trips across all models utilizing a specific credential (identified by `keyHashPrefix = sha256(key)[0..7]`).
+- **`provider_credential` scope**: Trips across all models utilizing a specific credential (identified by `keyHashPrefix = sha256(key)[0..7]`).
 - **`model_credential` scope**: Trips only the specific `(model, credential)` tuple.
 - **`provider` scope**: Trips every `(model, credential)` tuple of the provider's models.
 

@@ -28,8 +28,8 @@ It does six jobs in one process, exposed through one web console and a desktop a
 2. **Translates protocols faithfully** — OpenAI Chat Completions, Anthropic Messages, OpenAI Responses (including `/compact`), and Google Gemini, all through one vendor-neutral canonical IR with strict prompt- and cache-integrity gates.
 3. **Survives failures** — a seven-class error taxonomy, scoped circuit breakers with editable rules, in-place KV-cache-preserving retries, tier failover, a failure ledger, inbound/outbound rate limits, and declarative quota probing.
 4. **Runs local models** — a manage-by-console local runtime: model marketplace (Hugging Face + pinned engine catalogs), integrity-verified downloads, GGUF inspection, placement planning, supervised launches, and a live Run Monitor; engines register as plugins.
-5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, Antigravity, and OpenCode proxy mode.
-6. **Observes and operates everything** — traces, sessions, conversation snapshots, request capture with replay, a chat playground, Harness artifact management (skills / MCP servers / plugins across 18 runtimes), environments, plugins, and a versioned YAML configuration.
+5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, and the OpenCode and Antigravity proxy modes.
+6. **Observes and operates everything** — traces, sessions, conversation snapshots, request capture with replay, a chat playground, Harness artifact management (skills / MCP servers / plugins across 16 hosts), environments, plugins, and a versioned YAML configuration.
 
 Plugins are **optional and never distributed** with the app (ADR-0032): a fresh install has zero integrations until you install the packages you want from the console's **Plugin Market**.
 
@@ -57,7 +57,7 @@ Plugins are **optional and never distributed** with the app (ADR-0032): a fresh 
 
 ### 3. Resilience, Rate Limits & Quota
 
-- **Circuit breakers** (ADR-0004) — seven error classes (`quota`, `auth`, `rate_limit`, `server_error`, `timeout`, `network`, `bad_request`) tripping at `model` / `credential` / `model_credential` / `provider` scope; state vocabulary is `CLOSED` / `HALF_OPEN` / `OPEN` at the breaker layer and `available` / `recovering` / `unavailable` at the model-health layer.
+- **Circuit breakers** (ADR-0004) — seven error classes (`quota`, `auth`, `rate_limit`, `server_error`, `timeout`, `network`, `bad_request`) tripping at `model` / `provider_credential` / `model_credential` / `provider` scope; state vocabulary is `CLOSED` / `HALF_OPEN` / `OPEN` at the breaker layer and `available` / `recovering` / `unavailable` at the model-health layer.
 - **Breaker Rules page** — edit the tripping policy (consecutive failures, failure rate window, quota/auth/rate-limit trip behavior, cooldowns, scopes) with live-vs-default visibility; the Console page can also manually trip or reset breakers.
 - **Failure Events ledger** (ADR-0013) — every failed upstream model call recorded per model × credential, 10-second storm coalescing, bounded in-memory ring plus durable `traces.db` mirror, inspectable and clearable on the Failures page.
 - **Rate limiting** — sliding-window rules (`requests` / `tokens` / `costUsd` over a duration window) attached per API key (inbound, 429 + `Retry-After`, with a bounded grace wait for sub-second bursts) and per upstream credential (outbound governance); every active window and every triggered event is visible on the Rate Limits page.
@@ -98,7 +98,7 @@ Three independent, fail-open engines applied on the canonical request before for
 
 ### 7. Client Hub & CLI Hooks
 
-- **Core client hooks** — Claude Code, Codex, OpenCode, Pi, OMP, DeepSeek Harness, Hermes Agent, Grok Build, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten, Kilo Code, Mimocode, Crush, Goose, Free Code, Zed Editor, Factory AI Droid, Qwen Code, Gemini CLI, MiniMax Code.
+- **Core client hooks** — Claude Code, Codex, OpenCode, Pi, OMP, DeepSeek Harness, Hermes Agent, Grok Build, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten, Kilo Code, Mimocode, Crush, Goose, Free Code, Zed Editor, Factory AI Droid, Qwen Code, Gemini CLI, Antigravity, MiniMax Code.
 - **Plugin client hooks** — `cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`, `antigravity-proxy`, and OpenCode proxy mode (`opencode-gateway`) ship inside their gateway packages; install the plugin from the Plugin Market and the row appears.
 - **Client Hub page** (`/clients`) — one-click setup / teardown, per-slot `agentModels` assignment with **Smart Assign**, follow-catalog sync, live hook status, version facts and on-demand update checks (ADR-0047), environment advisories, and manual client configuration snippets.
 - **Launchers** — hook packages publish `ocr <verb>` launch commands (e.g. `ocr cursor`, `ocr cursor-agent`, `ocr qoder`, `ocr qoder-cli`, `ocr antigravity`); the CLI help is generated from installed hooks.

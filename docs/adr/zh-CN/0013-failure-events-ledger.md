@@ -56,4 +56,4 @@
 - 路由零影响：没有任何消费者拿账本做门控；写入 fail-open；平面只展示。
 - QPS 下死掉的路由判官产出：每模型一条节流告警、/auto 卡片最新判定、合并后的账本行——三个诚实信号取代沉默。
 - 一个死掉的钥匙不再能藏在健康的模型后面：模型×凭据行直接指名凭据当前的运营者标签（或本机登录固定名称），否则回到脱敏密钥，再否则 `#prefix`——只要存在身份就绝不显示空洞的未命名占位；悬停提示补上标签（有则）、脱敏密钥与 `#prefix`，控制台可以把它对照限流/配额面，既不必再猜是哪个 provider 出的问题，也不会让指纹挤占单元格。
-- 测试：`failure-events`（record/合并/列表过滤/清空（含凭证轴的拆分与过滤），持久化往返含启动重放，经真实候选池的 serving 发射（预置凭证链），路由判官线上错误（带凭证戳）与超时（无凭证、模型域）的发射，裁定随行通过合并与持久化往返，以及管理端读取的 credentialLabel/credentialMaskedKey/credentialMachineLogin 实时关联含改名即时生效）与 `breaker-rules-ratelimit`（`recordFailureScoped` 报出的归属：升级前是 model_credential/classifier，升级后是 credential/escalation，按类覆盖时为 rule）。
+- 测试：`failure-events`（record/合并/列表过滤/清空（含凭证轴的拆分与过滤），持久化往返含启动重放，经真实候选池的 serving 发射（预置凭证链），路由判官线上错误（带凭证戳）与超时（无凭证、模型域）的发射，裁定随行通过合并与持久化往返，以及管理端读取的 credentialLabel/credentialMaskedKey/credentialMachineLogin 实时关联含改名即时生效）与 `breaker-rules-ratelimit`（`recordFailureScoped` 报出的归属：升级前是 model_credential/classifier，升级后是 provider_credential/escalation，按类覆盖时为 rule）。

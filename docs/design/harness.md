@@ -622,7 +622,7 @@ Aggregation and identity live in §5.2. Rules that follow from the table:
 
 | Shipped | Notes |
 | :--- | :--- |
-| host catalog + root resolver + owner/alias rule | 18 rows; landing cells empty where unverified |
+| host catalog + root resolver + owner/alias rule | 16 rows; landing cells empty where unverified |
 | per-env manifest v3 (no legacy migration) + machine-wide claims | no advisory lock |
 | store (skills only) + trash snapshots | append-only, no GC |
 | inventory (`clean`/`dirty`/`missing`/`foreign`/`untracked`) + discovery channel for every kind | `shadowed` has no producer; the scan reads skill directories, a runtime's `plugin[]`/`packages[]`/loose files, and the `mcp` object of a host config |

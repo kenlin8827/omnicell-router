@@ -28,8 +28,8 @@
 2. **忠实协议翻译** —— OpenAI Chat Completions、Anthropic Messages、OpenAI Responses（含 `/compact`）与出站 Google Gemini，全部经由一个厂商无关的规范 IR，并带严格的提示词与缓存完整性闸门。
 3. **故障韧性** —— 七类错误分类、作用域化的熔断器与可编辑规则、保护 KV 缓存的原地重试、同层故障转移、失败台账、入站/出站限流，以及声明式配额探测。
 4. **本地模型运行** —— 以控制台管理为核心的本地运行时：模型市场（Hugging Face + 各引擎官方目录）、校验完整性的下载、GGUF 元数据检查、放置规划、受监管的启动与实时运行监视器；引擎以插件方式注册。
-5. **代理与客户端管理** —— 带单一有序规则表的入站转发/MITM 代理、出站代理（手动 URL 或托管的代理内核），以及 14+ 编程客户端的一键挂接，外加由插件提供的 Cursor、Qoder、JetBrains、Antigravity 与 OpenCode 代理模式挂接。
-6. **全链路观测与运维** —— 链路追踪、会话、对话快照、带重放能力的请求抓取、聊天 Playground、Harness 制品管理（跨 18 个运行时的技能 / MCP 服务器 / 插件）、环境、插件与版本化 YAML 配置。
+5. **代理与客户端管理** —— 带单一有序规则表的入站转发/MITM 代理、出站代理（手动 URL 或托管的代理内核），以及 14+ 编程客户端的一键挂接，外加由插件提供的 Cursor、Qoder、JetBrains 挂接与 OpenCode、Antigravity 代理模式挂接。
+6. **全链路观测与运维** —— 链路追踪、会话、对话快照、带重放能力的请求抓取、聊天 Playground、Harness 制品管理（跨 16 个宿主的技能 / MCP 服务器 / 插件）、环境、插件与版本化 YAML 配置。
 
 插件是**可选的，且从不随应用分发**（ADR-0032）：全新安装没有任何集成，直到你从控制台的**插件市场**按需安装。
 
@@ -57,7 +57,7 @@
 
 ### 3. 韧性、限流与配额
 
-- **熔断器**（ADR-0004）—— 七类错误（`quota`、`auth`、`rate_limit`、`server_error`、`timeout`、`network`、`bad_request`）在 `model` / `credential` / `model_credential` / `provider` 作用域触发；熔断层状态词为 `CLOSED` / `HALF_OPEN` / `OPEN`，模型健康聚合层为 `available` / `recovering` / `unavailable`。
+- **熔断器**（ADR-0004）—— 七类错误（`quota`、`auth`、`rate_limit`、`server_error`、`timeout`、`network`、`bad_request`）在 `model` / `provider_credential` / `model_credential` / `provider` 作用域触发；熔断层状态词为 `CLOSED` / `HALF_OPEN` / `OPEN`，模型健康聚合层为 `available` / `recovering` / `unavailable`。
 - **熔断规则页（Breaker Rules）**—— 编辑触发策略（连续失败、失败率窗口、配额/认证/限流触发行为、冷却与作用域），实时对比默认值；控制台页亦可手动触发或重置熔断器。
 - **失败事件台账**（ADR-0013）—— 每次失败的上游模型调用按模型×凭据记录，10 秒风暴合并，内存有界环形缓冲加 `traces.db` 持久镜像，可在失败页查看与清理。
 - **限流** —— 滑动窗口规则（时间窗口内的 `requests` / `tokens` / `costUsd`），可挂在每个 API Key（入站，429 + `Retry-After`，对亚秒级突发提供有界宽限等待）与每个上游凭据（出站治理）上；活动窗口与触发事件均在限流页可见。
@@ -98,7 +98,7 @@
 
 ### 7. 客户端中心与 CLI 挂接
 
-- **核心客户端挂接** —— Claude Code、Codex、OpenCode、Pi、OMP、DeepSeek Harness、Hermes Agent、Grok Build、Kimi Code、ZCode、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten、Kilo Code、Mimocode、Crush、Goose、Free Code、Zed Editor、Factory AI Droid、Qwen Code、Gemini CLI、MiniMax Code。
+- **核心客户端挂接** —— Claude Code、Codex、OpenCode、Pi、OMP、DeepSeek Harness、Hermes Agent、Grok Build、Kimi Code、ZCode、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten、Kilo Code、Mimocode、Crush、Goose、Free Code、Zed Editor、Factory AI Droid、Qwen Code、Gemini CLI、Antigravity、MiniMax Code。
 - **插件客户端挂接** —— `cursor-proxy`、`qoder-proxy`、`jetbrains-proxy`、`antigravity-proxy` 以及 OpenCode 代理模式（`opencode-gateway`）随各自网关插件提供；从插件市场安装后即出现在列表中。
 - **客户端中心页**（`/clients`）—— 一键 setup / teardown、按槽位分配 `agentModels` 与**智能分配（Smart Assign）**、跟随目录同步、实时挂接状态、版本事实与按需更新检查（ADR-0047）、环境提示，以及手动客户端配置片段。
 - **启动器** —— 挂接包可发布 `ocr <verb>` 启动命令（如 `ocr cursor`、`ocr cursor-agent`、`ocr qoder`、`ocr qoder-cli`、`ocr antigravity`）；CLI 帮助由已安装挂接动态生成。
