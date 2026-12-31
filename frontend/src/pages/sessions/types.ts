@@ -56,7 +56,7 @@ export interface SessionListProps extends SessionRowActions {
  *  session would fire as an unwanted side effect of copying, folding or an
  *  action button. */
 const SELECTION_IGNORE_SELECTOR =
-  'button, a, input, select, textarea, summary, [role="button"], [contenteditable="true"]';
+  'button, a, input, select, textarea, summary, [role="button"], [contenteditable="true"], [data-selection-ignore]';
 
 export const isSelectionIgnoredClick = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(SELECTION_IGNORE_SELECTOR) !== null;

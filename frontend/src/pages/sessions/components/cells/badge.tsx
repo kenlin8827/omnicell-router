@@ -160,7 +160,7 @@ export function PromptBadge({ t, style }: { t: Translate; style?: React.CSSPrope
         ...style,
       }}
     >
-      <MessageCircle size={12} strokeWidth={2} />
+      <MessageCircle size={ICON_SIZE['xs']} strokeWidth={2} />
     </span>
   );
 }

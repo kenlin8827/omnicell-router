@@ -143,6 +143,7 @@ export const SessionRow: React.FC<{
             {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
             <span
               title={s.id}
+              data-selection-ignore=""
               style={{
                 cursor: 'copy',
                 flex: '1 1 auto',
@@ -238,6 +239,7 @@ export const SessionRow: React.FC<{
               </span>
               <div
                 title={s.firstUserMessage}
+                data-selection-ignore=""
                 style={{
                   flex: '1 1 auto',
                   minWidth: 0,

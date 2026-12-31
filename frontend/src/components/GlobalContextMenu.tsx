@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, Copy, Printer, RotateCw } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 import {
   CONTEXT_MENU_CHANGED_EVENT,
   CONTEXT_MENU_STORAGE_KEY,
@@ -206,7 +207,7 @@ export const GlobalContextMenu: React.FC = () => {
           window.history.back();
         }}
       >
-        <ArrowLeft size={13} />
+        <ArrowLeft size={ICON_SIZE['sm']} />
         {t('contextMenu.back')}
       </button>
       <button
@@ -218,7 +219,7 @@ export const GlobalContextMenu: React.FC = () => {
           window.location.reload();
         }}
       >
-        <RotateCw size={13} />
+        <RotateCw size={ICON_SIZE['sm']} />
         {t('contextMenu.reload')}
       </button>
       <button
@@ -230,7 +231,7 @@ export const GlobalContextMenu: React.FC = () => {
           window.print();
         }}
       >
-        <Printer size={13} />
+        <Printer size={ICON_SIZE['sm']} />
         {t('contextMenu.print')}
       </button>
       {menu.selection && (
@@ -244,7 +245,7 @@ export const GlobalContextMenu: React.FC = () => {
             void copyToClipboard(text);
           }}
         >
-          <Copy size={13} />
+          <Copy size={ICON_SIZE['sm']} />
           {t('contextMenu.copy')}
         </button>
       )}

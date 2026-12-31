@@ -154,7 +154,7 @@ export const HandoffBar: React.FC<{
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
             onClick={ctrl.toggleModeMenu}
           >
-            <ArrowRightLeft size={13} />
+            <ArrowRightLeft size={ICON_SIZE['sm']} />
             {ctrl.busy
               ? ctrl.mode === 'compact'
                 ? t('sessions.handoffSummarizing')

@@ -215,13 +215,17 @@ export const SessionsPage: React.FC = () => {
   // Fold the loaded page into a conversation forest (see buildSessionForest).
   const rows = useMemo(() => buildSessionForest(sessions, expandedBranches), [sessions, expandedBranches]);
 
-  // id → parentSessionId over the summary set, for unfolding a locate target's
-  // ancestor chain out of collapsed branches so the target row is reachable.
+  // id → parentSessionId over the summary set and the loaded page, for
+  // unfolding a selected row's ancestor chain out of collapsed branches so the
+  // row stays reachable. The page is indexed too: the summary rail is gated on
+  // `railOpen` and collapsed by default, so summaries may be empty while a
+  // child row of an expanded branch is clicked.
   const parentIndex = useMemo(() => {
     const m = new Map<string, string | null>();
+    for (const s of sessions) m.set(s.id, s.parentSessionId ?? null);
     for (const s of summaries) m.set(s.id, s.parentSessionId ?? null);
     return m;
-  }, [summaries]);
+  }, [sessions, summaries]);
 
   const selectSession = useCallback(
     (sessionId: string) => {

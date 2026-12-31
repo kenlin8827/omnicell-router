@@ -173,6 +173,7 @@ export const SessionCard: React.FC<{
         {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
         <span
           title={s.id}
+          data-selection-ignore=""
           onClick={() => void copy(s.id, 'sessions.copiedSessionId')}
           style={{
             fontFamily: FONT_MONO,

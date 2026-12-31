@@ -66,6 +66,7 @@ export const ParentSessionChip: React.FC<{ s: SessionRecord; style?: React.CSSPr
         agent: s.agentId ?? '—',
         parent: s.parentSessionId ?? '—',
       })}
+      data-selection-ignore=""
       style={{
         ...CHIP_BASE,
         fontFamily: FONT_MONO,
@@ -95,6 +96,7 @@ export const ClientRefChips: React.FC<{ refs: SessionRecord['clientRefs'] }> = (
         <span
           key={`${ref.kind}:${ref.id}`}
           title={t('sessions.clientRefTooltip', { kind: ref.kind, id: ref.id })}
+          data-selection-ignore=""
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -190,7 +192,7 @@ export const OriginChips: React.FC<{ s: SessionRecord; stack?: boolean }> = ({ s
             whiteSpace: 'nowrap',
           }}
         >
-          <KeyRound size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0 }} />
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{k.name}</span>
         </span>
       ))}
