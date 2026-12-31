@@ -700,6 +700,7 @@ describe('capability-aware routing (ADR-0064)', () => {
     expect(restrictedEnv.toolCall).toBeUndefined();
     expect(restrictedEnv.structuredOutput).toBeUndefined();
 
+    registry.applyCombos([{ id: 'c', models: ['p/text', 'p/vision'] }]);
     const comboEnv = await comboEnvelope(registry, listCatalog, { id: 'c', models: ['p/text', 'p/vision'] }, {
       mode: 'deny',
       models: ['p/vision'],
