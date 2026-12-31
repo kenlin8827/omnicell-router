@@ -3,6 +3,7 @@ import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/type
 import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
 import { buildEffectivePlan, probeCredential, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
 import { getQuotaStore, providerCredentialKey } from './store.js';
+import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { clampProbeIntervalMs } from '../utils/probe-interval.js';
 import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_INTERVAL_MS } from '../config/defaults.js';
 import { quotaCoverageGeneration } from './coverage-generation.js';
@@ -305,6 +306,10 @@ export class QuotaProber {
    *  it exists in the store only as the MARKER row the connect door writes, so
    *  that row's presence — not the loaded plugin — is what activates the row. */
   private credentialsOf(providerId: string): QuotaProbeTarget[] {
+    // Operator takedown removes the provider from routing and from quota
+    // tracking: no upstream quota request is sent while it is disabled, and
+    // its scheduler rows vanish from every console surface until re-enabled.
+    if (getProviderTakedownStore().isDisabled(providerId)) return [];
     const hasMachineLogin = (this.registry.listStoredCredentials?.(providerId) ?? []).some((c) =>
       isMachineLoginValue(c.key)
     );
@@ -628,6 +633,7 @@ export class QuotaProber {
   }
 
   public getTtlFor(providerId: string): number | undefined {
+    if (getProviderTakedownStore().isDisabled(providerId)) return undefined;
     const target: QuotaTarget | undefined = this.currentPlan().byProvider.get(providerId);
     if (!target) return undefined;
     return target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;

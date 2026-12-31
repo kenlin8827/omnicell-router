@@ -11,6 +11,7 @@ import {
   writeCredentialStoreState,
 } from '../../src/opencode/credentials/factory.js';
 import { setProviderTakedownStoreForTests } from '../../src/providers/provider-takedown.js';
+import { QuotaProber, setQuotaProber } from '../../src/quota/prober.js';
 
 /**
  * Console credential routes through the BOUND store.
@@ -1681,6 +1682,39 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
     // The maintenance page keeps the row but marks it non-routable, and the
     // marker clears with enable — aggregate visibility ≠ routing availability.
     expect((await modelRows()).every((m) => m.providerDisabled === false)).toBe(true);
+  });
+
+  it('quota overlay and quota directory omit the provider while disabled and restore on enable', async () => {
+    const p = credPaths();
+    seedOcr(p, { deepseek: [{ id: 'c-ds', key: 'sk-quota-disabled-provider' }] });
+    bindStore(p);
+    setQuotaProber(new QuotaProber({
+      registry: { getCredentialChain: () => undefined, getProviderApiKey: () => undefined, getProviderBaseUrl: () => undefined },
+      config: () => baseConfig,
+    }));
+    try {
+      const dsRow = async () =>
+        (await app.inject({ method: 'GET', url: '/api/admin/credential-store' }))
+          .json()
+          .store.credentials.find((a: { providerId: string }) => a.providerId === 'deepseek');
+      const quotaRowPresent = async () =>
+        (await app.inject({ method: 'GET', url: '/api/admin/quota' }))
+          .json()
+          .credentials.some((r: { providerId: string }) => r.providerId === 'deepseek');
+
+      expect((await dsRow()).credentials[0].quota).toBeDefined();
+      expect(await quotaRowPresent()).toBe(true);
+
+      await app.inject({ method: 'POST', url: step('deepseek', 'disable'), payload: { reason: 'maintenance' } });
+      expect((await dsRow()).credentials[0].quota).toBeUndefined();
+      expect(await quotaRowPresent()).toBe(false);
+
+      await app.inject({ method: 'POST', url: step('deepseek', 'enable') });
+      expect((await dsRow()).credentials[0].quota).toBeDefined();
+      expect(await quotaRowPresent()).toBe(true);
+    } finally {
+      setQuotaProber(undefined);
+    }
   });
 
   it('404 unknown provider / 400 invalid id (and no ledger row is written)', async () => {

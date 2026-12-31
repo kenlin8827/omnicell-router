@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented — 2026-10-15 (amended 2026-12-29). Scope: how the gateway learns and displays the remaining allowance of every (providerId × keyHashPrefix) provider credential, what a probe may look like, where probe knowledge lives, what a probe failure may and may not do, and which surfaces consume it. (2026-12-29 amendment: 429 backoff moved from engine-wide to per-provider with intra-tick gating and `Retry-After` honoring, §7.) Credential identity / key-exit discipline = ADR-0006; breaker vocabulary = ADR-0004; environment layout = ADR-0007; trace attribution = ADR-0005/0008.
+Implemented — 2026-10-15 (amended 2026-12-31). Scope: how the gateway learns and displays the remaining allowance of every (providerId × keyHashPrefix) provider credential, what a probe may look like, where probe knowledge lives, what a probe failure may and may not do, and which surfaces consume it. (2026-12-29 amendment: 429 backoff moved from engine-wide to per-provider with intra-tick gating and `Retry-After` honoring, §7; 2026-12-31 amendment: operator-disabled providers are excluded from quota tracking.) Credential identity / key-exit discipline = ADR-0006; breaker vocabulary = ADR-0004; environment layout = ADR-0007; trace attribution = ADR-0005/0008.
 
 ## Decision
 
@@ -234,3 +234,9 @@ Tests: `frontend/src/lib/quotaRank.test.ts` (period caps conjunctive, credit
   count), `frontend/src/pages/QuotaPage.test.tsx` (every meter shape's labeled
   value), `frontend/src/pages/ProvidersPage.test.tsx` `credential quota badge`
   (labeled badge, tooltip order and no duplicate row).
+
+## Amendment — operator-disabled providers are outside quota tracking (2026-12-31)
+
+A provider-level operator takedown (`ProviderTakedownStore`, ADR-0010) is routing state, and quota tracking follows it: a disabled provider is out of scope until it is re-enabled. The scheduler treats it as having no credentials — no tick, manual refresh (scoped or whole-schedule), or coverage rebuild plans or probes any of its credentials, so no upstream quota request is sent. Every console surface follows the same exclusion: `GET /api/admin/quota` omits its directory rows and its coverage entry, and the per-credential `quota` overlay (credential-health responses) is absent for its credentials. Stored snapshots stay on disk untouched — they belong to the credential, and re-enabling the provider restores scheduling and the previous snapshots immediately. The `quota_events` ledger is history, not an active tracking subject: past inference-side burns stay as written.
+
+Tests: `resilience/quota-engine.test.ts` (a disabled provider is not planned, probed or refreshed while other providers keep probing, and re-enabling restores it; `GET /api/admin/quota` omits its credentials and coverage).

@@ -16,7 +16,11 @@ import {
 import { MINIMAX_ADAPTER } from '../../src/quota/adapters/minimax.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../../src/quota/cli-login.js';
 import { MACHINE_LOGIN_VALUE } from '../../src/opencode/credentials/types.js';
-import { QuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import { QuotaProber, setQuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import {
+  ProviderTakedownStore,
+  setProviderTakedownStoreForTests,
+} from '../../src/providers/provider-takedown.js';
 import { noteQuotaCoverageInputsChanged } from '../../src/quota/coverage-generation.js';
 import { QuotaSnapshotStore, setQuotaStoreForTests } from '../../src/quota/store.js';
 import { QuotaEventLog, setQuotaEventLogForTests } from '../../src/quota/events.js';
@@ -1469,6 +1473,109 @@ describe('quota prober scheduling', () => {
       assert.equal(prober.getRateLimitedUntil('minimax'), 10_000 + 3 * 3_600_000, 'adapter Retry-After clamped to 3h');
     } finally {
       setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── Operator-disabled providers are outside quota tracking ────────────────
+
+describe('quota tracking excludes operator-disabled providers', () => {
+  it('a disabled provider is not planned, probed, or refreshed; re-enabling restores it', async () => {
+    const tmp = sandboxPaths('quota-disabled-provider');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp, now: () => 10_000 }));
+    const takedowns = new ProviderTakedownStore({ paths: tmp, now: () => 10_000 });
+    setProviderTakedownStoreForTests(takedowns);
+    try {
+      const hits: string[] = [];
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response(JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: '1' }] }), { status: 200 })
+            : new Response(JSON.stringify({
+              base_resp: { status_code: 0 },
+              model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+            }), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      takedowns.disable('deepseek', 'maintenance');
+
+      assert.deepEqual(
+        prober.planProbes(10_000).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+        ['minimax#K1'],
+        'a disabled provider is not scheduled while other covered providers keep probing'
+      );
+      await prober.tick(10_000);
+      assert.deepEqual(hits, ['minimax'], 'no upstream quota request for the disabled provider');
+      hits.length = 0;
+
+      const scoped = await prober.refreshNow({ providerId: 'deepseek' });
+      assert.equal(scoped.probed, 0, 'scoped refresh of a disabled provider probes nothing');
+      assert.deepEqual(hits, [], 'no upstream request on scoped refresh');
+      const whole = await prober.refreshNow({});
+      assert.equal(whole.probed, 1, 'whole-schedule refresh skips the disabled provider');
+      assert.deepEqual(hits, ['minimax']);
+      hits.length = 0;
+
+      takedowns.enable('deepseek');
+      assert.deepEqual(
+        prober.planProbes(10_100).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+        ['deepseek#K1'],
+        're-enabling restores tracking'
+      );
+    } finally {
+      setQuotaStoreForTests(undefined);
+      setProviderTakedownStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/admin/quota omits credentials and coverage of a disabled provider', async () => {
+    const tmp = sandboxPaths('quota-console-disabled');
+    const takedowns = new ProviderTakedownStore({ paths: tmp, now: () => 10_000 });
+    setProviderTakedownStoreForTests(takedowns);
+    setQuotaProber(new QuotaProber({
+      registry: fakeRegistry({ deepseek: [{ keyHashPrefix: 'DISABLEDPFX', key: 'sk-x' }] }),
+      config: () => baseCfg(),
+    }));
+    const { createServer } = await import('../../src/server.js');
+    const { loadConfig } = await import('../../src/config/index.js');
+    const { app, registry } = createServer(loadConfig(), true);
+    try {
+      const model = registry.getAllModels()[0];
+      assert.ok(model);
+      registry.registerModel({ ...model, id: 'deepseek/quota-disabled', provider: 'deepseek' }, false);
+      registry.refreshCredentialChain('deepseek', [{ key: 'sk-disabled-provider-key', keyHashPrefix: 'DISABLEDPFX' }]);
+
+      const before = (await app.inject({ method: 'GET', url: '/api/admin/quota' })).json();
+      assert.ok(before.credentials.some((p: any) => p.providerId === 'deepseek' && p.keyHashPrefix === 'DISABLEDPFX'));
+      assert.ok(before.coverage.some((c: any) => c.providerId === 'deepseek'));
+
+      takedowns.disable('deepseek', 'maintenance');
+      const after = (await app.inject({ method: 'GET', url: '/api/admin/quota' })).json();
+      assert.equal(
+        after.credentials.some((p: any) => p.providerId === 'deepseek'),
+        false,
+        'the quota directory excludes a disabled provider credential'
+      );
+      assert.equal(
+        after.coverage.some((c: any) => c.providerId === 'deepseek'),
+        false,
+        'the coverage diagnostics exclude a disabled provider'
+      );
+    } finally {
+      await app.close();
+      setQuotaProber(undefined);
+      setProviderTakedownStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });

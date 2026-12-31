@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 —— 2026-10-15（2026-12-29 修订）。范围：网关如何获知并展示每个 (providerId × keyHashPrefix) 凭据的剩余额度、一次探测允许长什么样、探测知识放在哪、探测失败能做什么不能做什么、哪些消费面使用它。（2026-12-29 修订：429 退避改为按 provider 独立闸门、同 tick 内即时拦停并尊重 `Retry-After`，见 §7。）凭证身份 / 密钥出口纪律 = ADR-0006；熔断词汇 = ADR-0004；环境布局 = ADR-0007；trace 归因 = ADR-0005/0008。
+已实现 —— 2026-10-15（2026-12-31 修订）。范围：网关如何获知并展示每个 (providerId × keyHashPrefix) 凭据的剩余额度、一次探测允许长什么样、探测知识放在哪、探测失败能做什么不能做什么、哪些消费面使用它。（2026-12-29 修订：429 退避改为按 provider 独立闸门、同 tick 内即时拦停并尊重 `Retry-After`，见 §7；2026-12-31 修订：被运营者禁用的服务商不纳入额度跟踪。）凭证身份 / 密钥出口纪律 = ADR-0006；熔断词汇 = ADR-0004；环境布局 = ADR-0007；trace 归因 = ADR-0005/0008。
 
 ## 决策
 
@@ -168,3 +168,9 @@ due-based，形照主动健康 prober（借思路不借代码）：固定 tick�
 - **徽章悬停提示。** 头条窗口排第一，其余窗口按窗口类别排序；每个窗口只出现一次——此前对头条副本的引用比较从未命中，导致头条重复打印了两遍。
 
 测试：`frontend/src/lib/quotaRank.test.ts`（周期上限合取、积分池析取、未知/无代码窗口分类、Qoder 原始名称个人池与 `orgPool`）、`backend/tests/resilience/quota-rank.test.ts`（后端 runner 中的同一规则）、`frontend/src/lib/quota-window-label.test.ts`（标签与单位词汇）、`frontend/src/components/QuotaPeek.test.tsx`（芯片、带标签的列表行、已覆盖计数）、`frontend/src/pages/QuotaPage.test.tsx`（每种进度条形态的带标签数值）、`frontend/src/pages/ProvidersPage.test.tsx` 的 `credential quota badge`（带标签的徽章、提示排序且无重复行）。
+
+## 修订 — 被运营者禁用的服务商不纳入额度跟踪（2026-12-31）
+
+服务商级运营禁用（`ProviderTakedownStore`，ADR-0010）是路由状态，额度跟踪随之排除：被禁用的 provider 在重新启用之前不参与跟踪。调度器视其没有任何凭据——定时 tick、手动刷新（单凭据、单 provider 或整表）与覆盖重建都不会规划或探测它的任何凭据，不会向上游发出额度请求。控制台各展示面遵循同一排除：`GET /api/admin/quota` 不返回它的目录行与覆盖项，逐凭据的 `quota` 覆盖层（凭据健康响应）也不为它的凭据下发。已落盘的快照原样保留——额度属于凭据本身，重新启用后调度与既有快照立即恢复。`quota_events` 账本是历史记录而非当前跟踪对象：既往推理侧耗尽事件保持原样。
+
+测试：`resilience/quota-engine.test.ts`（禁用期间不被规划、探测或刷新，其他 provider 照常探测，重新启用后恢复；`GET /api/admin/quota` 不再返回它的凭据与覆盖项）。

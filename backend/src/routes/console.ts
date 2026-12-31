@@ -625,6 +625,9 @@ export interface CredentialQuotaView {
  *  with the store (snapshot + failure verdict). Undefined = provider not covered. */
 function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuotaView | undefined {
   if (!keyHashPrefix) return undefined;
+  // Operator-disabled providers are outside quota tracking: no badge, no
+  // stored snapshot surfaced, until the provider is re-enabled.
+  if (getProviderTakedownStore().isDisabled(providerId)) return undefined;
   const prober = getQuotaProber();
   // ttlMs is defined exactly when the LIVE plan covers the provider.
   const ttlMs = prober?.getTtlFor(providerId);
@@ -830,9 +833,14 @@ async function buildProviderCredentialQuotaRows(
       billing.lastPaymentFailureAt = event.ts;
     }
   }
-  return [...rows.values()].sort(
-    (a, b) => a.providerId.localeCompare(b.providerId) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
-  );
+  // Operator-disabled providers are outside quota tracking: their credentials
+  // keep stored snapshots on disk but render no directory row while disabled.
+  const takedowns = getProviderTakedownStore();
+  return [...rows.values()]
+    .filter((row) => !takedowns.isDisabled(row.providerId))
+    .sort(
+      (a, b) => a.providerId.localeCompare(b.providerId) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2376,12 +2384,15 @@ export function registerConsoleRoutes(
   app.get('/api/admin/quota', async () => {
     const prober = getQuotaProber();
     const plan = prober?.getPlan();
+    const takedowns = getProviderTakedownStore();
     const coverage = plan
-      ? Array.from(plan.byProvider.entries()).map(([providerId, target]) => ({
-        providerId,
-        kind: target.kind,
-        entryId: target.kind === 'dsl' ? target.entry.id : `adapter:${target.adapter.id}`,
-      }))
+      ? Array.from(plan.byProvider.entries())
+        .filter(([providerId]) => !takedowns.isDisabled(providerId))
+        .map(([providerId, target]) => ({
+          providerId,
+          kind: target.kind,
+          entryId: target.kind === 'dsl' ? target.entry.id : `adapter:${target.adapter.id}`,
+        }))
       : [];
     return {
       status: 'ok',
