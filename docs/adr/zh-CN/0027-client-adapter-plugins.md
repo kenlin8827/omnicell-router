@@ -8,6 +8,7 @@
   - **manifest `clientRank`**：对 Client Hub 名册中该包贡献的 hook 排序（`registerPluginClientAdapter(pluginId, adapter, rank?)` + `pluginClientRank(name)`，先按 rank 再 localeCompare）；核心热度表仍只归宿主/核心，不含任何包 id。
   - **`ClientAdapter.exclusiveWith?: readonly string[]`**：`setupClient` 里的通用兄弟拆卸，取代写死的 opencode/opencode-gateway 特例——一边声明另一边即覆盖两个方向。
   - 所有自带客户端 hook 的包都随包携带文案：`cursor-gateway`（`cursor-proxy`，rank 3）、`opencode-gateway`（rank 7）、`qoder-gateway`（`qoder-proxy`，rank 18）、`jetbrains-gateway`（`jetbrains-proxy`，rank 19）以及 `antigravity-gateway`（声明文案但无 `clientRank`，排在所有带 rank 的 hook 之后）；控制台按行的 `pluginId` 解析文案与排序。
+- **修订 2026-12-31 —— Antigravity 同时提供两种模式。** 核心配置 hook `antigravity`（`cli/clients/antigravity.ts`，`hookKind: 'config'`）把 Antigravity 的 Enterprise Gateway 配置块（`gateway` + `models`）写入桌面版与 `agy` CLI 共用的 `~/.gemini/config/config.json`，`gateway.url` 指向 OCR 网关 origin，`wireProtocol: 'genai'`，密钥可通过 `Authorization: Bearer` 认证。包的启动器 hook 保留为 `antigravity-proxy`（显示名「Antigravity (Proxy Mode)」，简称「Antigravity」），并声明 `exclusiveWith: ['antigravity']`——与 `opencode`/`opencode-gateway` 相同的核心加插件配对；核心永不字符串引用包 id。
 
 ## 背景
 

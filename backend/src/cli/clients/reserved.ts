@@ -43,6 +43,7 @@ export const CORE_ADAPTER_IDS = {
   'qwen-code': true,
   'gemini-cli': true,
   'minimax-code': true,
+  antigravity: true,
 } as const satisfies Record<string, true>;
 
 /** The ids of the hooks that ship IN CORE (as opposed to package hooks). */

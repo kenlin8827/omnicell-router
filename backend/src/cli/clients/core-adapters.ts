@@ -25,6 +25,7 @@ import { FactoryClientAdapter } from './factory.js';
 import { QwenCodeClientAdapter } from './qwen-code.js';
 import { GeminiCliClientAdapter } from './gemini-cli.js';
 import { MinimaxCodeClientAdapter } from './minimax-code.js';
+import { AntigravityClientAdapter } from './antigravity.js';
 
 /**
  * The hooks this BUILD ships — one instance per client id.
@@ -73,4 +74,5 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   'qwen-code': new QwenCodeClientAdapter(),
   'gemini-cli': new GeminiCliClientAdapter(),
   'minimax-code': new MinimaxCodeClientAdapter(),
+  antigravity: new AntigravityClientAdapter(),
 };
