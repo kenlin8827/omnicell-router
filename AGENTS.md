@@ -151,6 +151,23 @@ is generated from `en-US.ts`; scrolling tables use `ScrollTable` with no sticky 
 All user-facing UI text goes through `t('i18n.key')`; product copy never cites ADRs
 or `docs/adr`.
 
+## Changelog — user-facing product copy
+
+`plugin.json` `changelog` entries (and any release notes shown in the console or
+plugin market) are read by non-technical users, not maintainers. Write every
+entry as plain product language describing only what the user can see or do:
+the visible change, why it matters, and how to use it.
+
+Never include ADR numbers, file paths, code symbols, wire fields or headers,
+endpoint paths, HTTP/error codes, tokens or credentials, test counts, internal
+layer names (catalog, channel, egress, hook, wire), or commit-style
+implementation narration. Prefer the console's own labels and plain outcomes:
+"model list", not "catalog"; "login expired", not "token refresh"; "server
+rejected the request", not "HTTP 401"; "network proxy setting", not "egress
+mode". Keep `zh-CN` and `en-US` notes in sync with the same user-visible facts.
+Rewrite the whole entry when touching a release's notes; never append
+implementation detail to an existing user-facing note.
+
 ## Single-source constants — no drift twins
 
 A runtime default or cross-cutting magic number is declared **exactly once** and imported
