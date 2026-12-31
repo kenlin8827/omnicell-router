@@ -7,6 +7,7 @@ import {
   apiKeySubject,
   credentialSubject,
   credentialModelSubject,
+  parseCredentialSubject,
   COOLDOWN_ONLY_RULE,
   parseDuration,
   compileRules,
@@ -19,6 +20,7 @@ import {
   RateLimitEventLog,
   openRateLimitEventStore,
   getRateLimitEventLog,
+  recordRateLimitEvent,
   setRateLimitEventLogForTests,
   type RateLimitEventInput,
 } from '../../src/ratelimit/event-log.js';
@@ -37,6 +39,9 @@ import type { ChatCompletionRequest, ChatCompletionResponse } from '../../src/ty
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
+import { toCallCredential } from '../../src/providers/boot-direct.js';
+import { MACHINE_LOGIN_VALUE } from '../../src/opencode/credentials/types.js';
+import { maskSecret } from '../../src/opencode/user-config.js';
 
 /**
  * Sliding-window rate limiting — engine semantics (fake clock), selection
@@ -589,6 +594,8 @@ describe('inbound enforcement — server 429', () => {
     expect(e.subject).toBe(apiKeySubject('key-rl'));
     expect(e.rule).toBe('1m/requests');
     expect(e.limitedBy).toBe('requests');
+    expect(e.limit).toBe(2);
+    expect(e.used).toBe(2);
     expect(e.apiKeyName).toBe('Metered Client');
     expect(e.retryAfterMs).toBeGreaterThan(0);
   });
@@ -788,6 +795,8 @@ describe('outbound shaping — executeCandidatePool', () => {
     expect(shaped).toBeDefined();
     expect(shaped!.subject).toBe(credentialSubject('rlp', first.keyHashPrefix));
     expect(shaped!.direction).toBe('outbound');
+    expect(shaped!.limit).toBe(1);
+    expect(shaped!.used).toBe(1);
     expect(shaped!.note).toBe('spread selection');
     expect(shaped!.noteCode).toBe('spread');
   });
@@ -816,7 +825,10 @@ describe('outbound shaping — executeCandidatePool', () => {
     // outbound gate. No `shaped` events here — every alpha member is capped,
     // so the slack filter re-opens (shaping must not starve the provider).
     const events = getRateLimitEventLog().list();
-    expect(events.some((e) => e.direction === 'outbound' && e.kind === 'skipped' && e.subject.startsWith('credential:rlp:'))).toBe(true);
+    const skipped = events.find((e) => e.direction === 'outbound' && e.kind === 'skipped' && e.subject.startsWith('credential:rlp:'));
+    expect(skipped).toBeDefined();
+    expect(skipped!.limit).toBe(1);
+    expect(skipped!.used).toBe(1);
     expect(events.some((e) => e.kind === 'shaped')).toBe(false);
   });
 
@@ -857,6 +869,8 @@ describe('outbound shaping — executeCandidatePool', () => {
     const forced = getRateLimitEventLog().list().find((e) => e.kind === 'forced');
     expect(forced).toBeDefined();
     expect(forced!.subject).toBe(credentialSubject('rlp', bound));
+    expect(forced!.limit).toBe(1);
+    expect(forced!.used).toBe(1);
     expect(forced!.note).toBe('keep-bound session');
     expect(forced!.noteCode).toBe('keep-bound');
   });
@@ -1148,6 +1162,8 @@ describe('RateLimitEventLog', () => {
     subject: 'apikey:k1',
     rule: '1m/requests',
     limitedBy: 'requests',
+    limit: 10,
+    used: 12,
     retryAfterMs: 500,
     ...over,
   });
@@ -1155,7 +1171,7 @@ describe('RateLimitEventLog', () => {
   it('keeps a repeat of the same subject+kind+rule inside the window as ONE coalesced entry', () => {
     const log = new RateLimitEventLog();
     log.record(ev(), 1_000);
-    log.record(ev({ retryAfterMs: 300 }), 2_000);
+    log.record(ev({ retryAfterMs: 300, limit: 8, used: 9 }), 2_000);
     log.record(ev(), 12_500); // more than 10s after lastTs=2_000 → new entry
     const list = log.list();
     expect(list.length).toBe(2);
@@ -1164,6 +1180,8 @@ describe('RateLimitEventLog', () => {
     expect(list[1].count).toBe(2);
     expect(list[1].lastTs).toBe(2_000);
     expect(list[1].retryAfterMs).toBe(300); // refreshed by the latest repeat
+    expect(list[1].limit).toBe(8); // threshold observation follows the latest repeat
+    expect(list[1].used).toBe(9);
   });
 
   it('does NOT coalesce across subject, kind, or rule', () => {
@@ -1199,6 +1217,8 @@ describe('RateLimitEventLog — SQLite mirror (persist)', () => {
     subject: 'apikey:k1',
     rule: '1m/requests',
     limitedBy: 'requests',
+    limit: 10,
+    used: 12,
     retryAfterMs: 500,
     ...over,
   });
@@ -1223,6 +1243,8 @@ describe('RateLimitEventLog — SQLite mirror (persist)', () => {
     expect(list[1].subject).toBe('apikey:a');
     expect(list[1].count).toBe(2); // the coalesced repeat survived the restart
     expect(list[1].lastTs).toBe(2_000);
+    expect(list[1].limit).toBe(10); // the threshold survives the restart too
+    expect(list[1].used).toBe(12);
     store2?.close();
   });
 
@@ -1703,5 +1725,154 @@ describe('token pre-reservation', () => {
     // net = 300 actual — 699 more fits (700 would exactly hit the cap)
     expect(rl.tryDispatchWithEstimate(apiKeySubject('ks'), 699, t0 + 12).allowed).toBe(true);
     expect(rl.tryDispatchWithEstimate(apiKeySubject('ks'), 10, t0 + 13).allowed).toBe(false);
+  });
+});
+
+// ─── admin reads: credential display identity join ──────────────────────────
+
+describe('admin rate-limit reads project live credential identity', () => {
+  it('parseCredentialSubject splits outbound subjects and ignores inbound ones', () => {
+    expect(parseCredentialSubject(credentialSubject('p', 'ab12cd34ef56'))).toEqual({
+      provider: 'p',
+      keyHashPrefix: 'ab12cd34ef56',
+    });
+    expect(parseCredentialSubject(credentialModelSubject('p', 'ab12cd34ef56', 'p/m1'))).toEqual({
+      provider: 'p',
+      keyHashPrefix: 'ab12cd34ef56',
+      modelId: 'p/m1',
+    });
+    expect(parseCredentialSubject(apiKeySubject('key-rl'))).toBeUndefined();
+    expect(parseCredentialSubject('credential:')).toBeUndefined();
+    expect(parseCredentialSubject('credential:p:')).toBeUndefined();
+  });
+
+  it('joins label, masked key and machine-login marker from the live chain on windows and events', async () => {
+    const base = loadConfig();
+    const inboundKey = {
+      id: 'rl-client',
+      name: 'Laptop Client',
+      key: 'sk-inbound-client-secret',
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      limits: [{ window: '1m', requests: 10 }],
+    };
+    const { app, registry } = createServer(
+      { ...base, host: '127.0.0.1', webAuth: { enabled: false }, apiKeys: [inboundKey] } as RouterConfig,
+      true
+    );
+    const labeledKey = 'sk-rl-label-secret';
+    const unnamedKey = 'sk-rl-unnamed-secret';
+    const labeledPrefix = keyHashPrefix(labeledKey);
+    const unnamedPrefix = keyHashPrefix(unnamedKey);
+    const machinePrefix = keyHashPrefix(MACHINE_LOGIN_VALUE);
+    const gonePrefix = 'deadbeef0000';
+    const provider = 'rl-display';
+
+    registry.refreshCredentialChain(provider, [
+      toCallCredential(labeledKey, 'Work account'),
+      toCallCredential(unnamedKey),
+      toCallCredential(MACHINE_LOGIN_VALUE),
+    ]);
+
+    // Fresh singleton limiter tracking one labeled and one unlabeled credential
+    // subject, so the snapshot carries both window rows.
+    setRateLimiterForTests(new RateLimiter());
+    getRateLimiter().reload({
+      apiKeys: [inboundKey],
+      credentials: {
+        [provider]: [
+          { keyHashPrefix: labeledPrefix, limits: [{ window: '1m', requests: 5 }] },
+          { keyHashPrefix: unnamedPrefix, limits: [{ window: '1m', requests: 5 }] },
+        ],
+      },
+    } as unknown as RouterConfig);
+    getRateLimiter().dispatch(credentialSubject(provider, labeledPrefix));
+    getRateLimiter().dispatch(credentialSubject(provider, unnamedPrefix));
+    getRateLimiter().dispatch('apikey:rl-client');
+
+    setRateLimitEventLogForTests(new RateLimitEventLog());
+    const baseEvent = {
+      direction: 'outbound' as const,
+      kind: 'skipped' as const,
+      rule: '1m/requests',
+      limitedBy: 'requests' as const,
+      limit: 5,
+      used: 5,
+      retryAfterMs: 5000,
+      provider,
+    };
+    const labeledModelSubject = credentialModelSubject(provider, labeledPrefix, `${provider}/m1`);
+    const machineSubject = credentialSubject(provider, machinePrefix);
+    const goneSubject = credentialSubject(provider, gonePrefix);
+    recordRateLimitEvent({
+      ...baseEvent,
+      subject: labeledModelSubject,
+      keyHashPrefix: labeledPrefix,
+      model: `${provider}/m1`,
+      noteCode: 'failover',
+    });
+    recordRateLimitEvent({ ...baseEvent, subject: machineSubject, keyHashPrefix: machinePrefix });
+    recordRateLimitEvent({ ...baseEvent, subject: goneSubject, keyHashPrefix: gonePrefix });
+    recordRateLimitEvent({
+      direction: 'inbound',
+      kind: 'denied',
+      subject: 'apikey:rl-client',
+      rule: '1m/requests',
+      limitedBy: 'requests',
+      limit: 5,
+      used: 30,
+      retryAfterMs: 5000,
+      apiKeyName: 'Recorded Client',
+    });
+    recordRateLimitEvent({
+      direction: 'inbound',
+      kind: 'grace-admitted',
+      subject: 'apikey:rl-client',
+      rule: '1m/requests',
+      limitedBy: 'requests',
+      limit: 5,
+      used: 5,
+      retryAfterMs: 0,
+    });
+
+    const windows = (await app.inject({ method: 'GET', url: '/api/admin/ratelimit' })).json().windows as Array<
+      Record<string, unknown>
+    >;
+    const labeledWin = windows.find((w) => w.subject === credentialSubject(provider, labeledPrefix))!;
+    expect(labeledWin.credentialLabel).toBe('Work account');
+    expect(labeledWin.credentialMaskedKey).toBe(maskSecret(labeledKey));
+    expect(labeledWin.credentialMachineLogin).toBeUndefined();
+    const unnamedWin = windows.find((w) => w.subject === credentialSubject(provider, unnamedPrefix))!;
+    expect(unnamedWin.credentialLabel).toBeUndefined();
+    expect(unnamedWin.credentialMaskedKey).toBe(maskSecret(unnamedKey));
+    const inboundWin = windows.find((w) => w.subject === 'apikey:rl-client')!;
+    expect(inboundWin.apiKeyName).toBe('Laptop Client');
+
+    const events = (await app.inject({ method: 'GET', url: '/api/admin/ratelimit/events' })).json().events as Array<
+      Record<string, unknown>
+    >;
+    const labeledEvent = events.find((e) => e.subject === labeledModelSubject)!;
+    expect(labeledEvent.credentialLabel).toBe('Work account');
+    expect(labeledEvent.credentialMaskedKey).toBe(maskSecret(labeledKey));
+    expect(labeledEvent.limit).toBe(5);
+    expect(labeledEvent.used).toBe(5);
+    const machineEvent = events.find((e) => e.subject === machineSubject)!;
+    expect(machineEvent.credentialMachineLogin).toBe(true);
+    expect(machineEvent.credentialLabel).toBeUndefined();
+    const goneEvent = events.find((e) => e.subject === goneSubject)!;
+    expect(goneEvent.credentialLabel).toBeUndefined();
+    expect(goneEvent.credentialMaskedKey).toBeUndefined();
+    expect(goneEvent.credentialMachineLogin).toBeUndefined();
+    // Inbound rows name the client key from the active auth keys; an event's
+    // recorded `apiKeyName` still wins.
+    expect(events.find((e) => e.kind === 'grace-admitted')!.apiKeyName).toBe('Laptop Client');
+    expect(events.find((e) => e.kind === 'denied')!.apiKeyName).toBe('Recorded Client');
+
+    // Live join: a rename shows on the very next read without rewriting rows.
+    registry.refreshCredentialChain(provider, [toCallCredential(labeledKey, 'Renamed')]);
+    const after = (await app.inject({ method: 'GET', url: '/api/admin/ratelimit/events' })).json().events as Array<
+      Record<string, unknown>
+    >;
+    expect(after.find((e) => e.subject === labeledModelSubject)!.credentialLabel).toBe('Renamed');
   });
 });

@@ -2307,6 +2307,12 @@ export const enUS: TranslationDict = {
     eventsEmpty: 'No rate limit has fired since the last restart.',
     filterEmpty: 'No events under the current filter.',
     windowsEmpty: 'No caps active — set limits on API keys (inbound) or the credentials overlay (outbound).',
+    windowsFilterEmpty: 'No windows under the current filter.',
+    winRuleAll: 'All rules',
+    winStateAll: 'All levels',
+    winStateAtCap: 'Full 100%',
+    winStateNear: 'Near cap ≥80%',
+    winStateIdle: 'Idle 0%',
     atCap: '{n} at cap',
     colTime: 'Time',
     colDirection: 'Direction',
@@ -2317,6 +2323,15 @@ export const enUS: TranslationDict = {
     colDetail: 'Detail',
     colUsed: 'Used / Limit',
     colFill: 'Fill',
+    colNote: 'Note',
+    /** Live-windows Note column: inbound API-key cap (429 on excess). */
+    windowNoteInbound: 'API key cap · 429 when exceeded',
+    /** Live-windows Note column: outbound credentials-overlay cap. */
+    windowNoteOutbound: 'Credentials overlay · skip/degrade at cap',
+    /** Live-windows Note column: credential × model subject cap. */
+    windowNoteModel: 'Credential × model cap · skip/degrade at cap',
+    /** Live-windows Note column: cooldown-only subject row (no window math). */
+    windowNoteCooldown: 'Upstream throttle cooldown · unmetered',
     fmtKey: 'key {name}',
     /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: 'grace wait {n} exhausted',
@@ -2330,6 +2345,16 @@ export const enUS: TranslationDict = {
     resetConfirmDesc: 'Clears the sliding-window history of \'{subject}\' for rule \'{rule}\' so the budget reopens. Other subjects are untouched.',
     resetDone: 'Window reset.',
     resetFailed: 'Failed to reset window:',
+    resetFiltered: 'Reset ({n})',
+    resetFilteredConfirmTitle: 'Reset the {n} filtered windows?',
+    resetFilteredConfirmDesc: 'Clears the counters of the {n} rate-limit windows listed by the current filter. Their budgets reopen immediately — including inbound API-key budgets. Windows not listed are untouched.',
+    resetFilteredDone: 'Reset {n} windows.',
+    resetFilteredPartial: 'Reset {done} windows, {failed} failed.',
+    deleteRule: 'Delete rule',
+    deleteRuleConfirmTitle: 'Delete this rate-limit rule?',
+    deleteRuleConfirmDesc: 'Removes rule \'{rule}\' from \'{subject}\' in the saved configuration. That cap stops applying immediately; other rules stay unchanged.',
+    deleteRuleDone: 'Rule deleted.',
+    deleteRuleFailed: 'Failed to delete rule:',
     upstreamThrottleCooldown: 'Upstream throttle — shaping cooldown active, {time} remaining',
     throttleBadge: 'throttled',
     /** Rule dimension words — the countable ids ("requests" / "tokens" /

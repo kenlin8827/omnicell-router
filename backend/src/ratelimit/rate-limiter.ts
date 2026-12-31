@@ -121,6 +121,15 @@ export type RateLimitVerdict =
       used: number;
     };
 
+/** `used/limit` in the countable's own unit — one spelling for log lines,
+ *  error messages and the event ledger's consumers (costUsd as $x.xxxx/$y.yy,
+ *  the others rounded integers). */
+export function formatLimitState(state: { used: number; limit: number; limitedBy: Countable }): string {
+  return state.limitedBy === 'costUsd'
+    ? `$${state.used.toFixed(4)}/$${state.limit.toFixed(2)}`
+    : `${Math.round(state.used)}/${Math.round(state.limit)}`;
+}
+
 /** A rule entry after validation: one window, one countable, one cap. */
 interface Constraint {
   /** Original window text from the config (`1m`) for log/UI echo; collisions on the same duration share the same window. */
@@ -146,6 +155,29 @@ export function credentialSubject(provider: string, keyHashPrefix: string): stri
  */
 export function credentialModelSubject(provider: string, keyHashPrefix: string, modelId: string): string {
   return `credential:${provider}:${keyHashPrefix}#${modelId}`;
+}
+/**
+ * Inverse of the credential subject spellings above: `credential:<provider>:<prefix>`
+ * and `credential:<provider>:<prefix>#<modelId>` → their identity parts. Returns
+ * undefined for inbound `apikey:` subjects and any other spelling, so a caller
+ * keeps the raw subject path for those. This is the ONE parser for the subject
+ * grammar — readers join display metadata (credential label, masked key) from
+ * these parts instead of re-splitting the string themselves.
+ */
+export function parseCredentialSubject(
+  subject: string
+): { provider: string; keyHashPrefix: string; modelId?: string } | undefined {
+  const PREFIX = 'credential:';
+  if (!subject.startsWith(PREFIX)) return undefined;
+  const rest = subject.slice(PREFIX.length);
+  const colon = rest.indexOf(':');
+  if (colon <= 0) return undefined;
+  const provider = rest.slice(0, colon);
+  const tail = rest.slice(colon + 1);
+  const hash = tail.indexOf('#');
+  const keyHashPrefix = hash < 0 ? tail : tail.slice(0, hash);
+  if (!keyHashPrefix) return undefined;
+  return { provider, keyHashPrefix, ...(hash >= 0 ? { modelId: tail.slice(hash + 1) } : {}) };
 }
 
 /**
@@ -401,6 +433,14 @@ class EventWindow {
     while (this.head < this.events.length && this.events[this.head].ts <= cutoff) {
       this.liveSum -= this.events[this.head].amount;
       this.head++;
+    }
+    if (this.head === this.events.length) {
+      // Every entry expired: the incremental subtraction can leave an ε-level
+      // float residue (negative → "$-0.0000" in the console); an empty window
+      // is exactly 0.
+      this.events = [];
+      this.head = 0;
+      this.liveSum = 0;
     }
   }
 }
@@ -906,6 +946,27 @@ export interface RateLimitSnapshotEntry {
   retryAfterMs: number;
   /** Remaining ms of the subject's upstream throttle shaping cooldown (0 = none). */
   cooldownMs?: number;
+  /** Route-only display projection, never computed by the engine: client key
+   *  name for an inbound `apikey:<id>` subject, filled from the active auth
+   *  keys at read time so a window names the client the operator configured. */
+  apiKeyName?: string;
+  /** Route-only display projection, never computed by the engine: operator-set
+   *  label of the credential an outbound `subject` names, resolved from that
+   *  provider's LIVE credential chain at `GET /api/admin/ratelimit` time (the
+   *  same `boundCredentialOf` join session rows and failure events use), so a
+   *  rename shows on the next read without rewriting history. Absent =
+   *  unlabeled, or the credential is no longer in that provider's chain — the
+   *  console then names the subject by `credentialMaskedKey`, else `#prefix`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched chain credential's key. Shown when the credential has no operator
+   *  label (fallback before `#prefix`) and included in the hover tooltip.
+   *  Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when that credential is this machine's
+   *  own CLI login (fixed name, no operator label), so a caller can tell it
+   *  apart from an unnamed credential. */
+  credentialMachineLogin?: boolean;
 }
 
 /**

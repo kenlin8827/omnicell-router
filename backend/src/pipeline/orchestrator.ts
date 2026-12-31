@@ -85,6 +85,7 @@ import {
   credentialModelSubject,
   apiKeySubject,
   UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS,
+  formatLimitState,
   type Countable,
 } from '../ratelimit/rate-limiter.js';
 
@@ -96,6 +97,8 @@ interface ForcedPassRecord {
   subject: string;
   rule: string;
   limitedBy: Countable;
+  limit: number;
+  used: number;
   retryAfterMs: number;
   /** Always present at construction (limitSubject existing implies limitPrefix) —
    *  optional only because TS cannot see that derivation link. */
@@ -4308,6 +4311,8 @@ export class PipelineOrchestrator {
                 subject,
                 rule: verdict.rule,
                 limitedBy: verdict.limitedBy,
+                limit: verdict.limit,
+                used: verdict.used,
                 retryAfterMs: verdict.retryAfterMs,
                 provider: candidate.provider,
                 keyHashPrefix: prefix,
@@ -4580,6 +4585,8 @@ export class PipelineOrchestrator {
             subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
+            limit: cap.limit,
+            used: cap.used,
             retryAfterMs: cap.retryAfterMs,
             provider: candidate.provider,
             keyHashPrefix: limitPrefix,
@@ -4588,7 +4595,7 @@ export class PipelineOrchestrator {
             noteCode: 'failover',
           });
           lastError = new Error(
-            `Credential '${limitPrefix}' rate-limited (${cap.rule}, retry in ${Math.ceil(cap.retryAfterMs / 1000)}s)`
+            `Credential '${limitPrefix}' rate-limited (${cap.rule}, ${formatLimitState(cap)}, retry in ${Math.ceil(cap.retryAfterMs / 1000)}s)`
           );
           continue;
         }
@@ -4597,6 +4604,8 @@ export class PipelineOrchestrator {
             subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
+            limit: cap.limit,
+            used: cap.used,
             retryAfterMs: cap.retryAfterMs,
             keyHashPrefix: limitPrefix,
             note: keepBound ? 'keep-bound session' : 'last candidate',
@@ -4629,6 +4638,8 @@ export class PipelineOrchestrator {
           subject: forcedPass.subject,
           rule: forcedPass.rule,
           limitedBy: forcedPass.limitedBy,
+          limit: forcedPass.limit,
+          used: forcedPass.used,
           retryAfterMs: forcedPass.retryAfterMs,
           provider: candidate.provider,
           keyHashPrefix: forcedPass.keyHashPrefix,

@@ -9,7 +9,7 @@ import {
   MAX_INBOUND_GRACE_MS,
   MAX_GRACE_SLEEPERS,
 } from './config/index.js';
-import { getRateLimiter, apiKeySubject } from './ratelimit/rate-limiter.js';
+import { getRateLimiter, apiKeySubject, parseCredentialSubject, formatLimitState } from './ratelimit/rate-limiter.js';
 import { getRateLimitEventLog, recordRateLimitEvent } from './ratelimit/event-log.js';
 import { getFailureEventLog } from './observability/failure-events.js';
 import { registerEnvironmentRoutes } from './routes/environments.js';
@@ -946,7 +946,7 @@ export function createServer(
               tokenEstimate > 0 ? rl.tryDispatchWithEstimate(subject, tokenEstimate) : rl.tryDispatch(subject);
             if (recheck.allowed) {
               req.log.info(
-                `[ratelimit] key '${validation.keyConfig!.name}' grace-admitted after ${sleptMs}ms wait (${verdict.rule})`
+                `[ratelimit] key '${validation.keyConfig!.name}' grace-admitted after ${sleptMs}ms wait (${verdict.rule}, ${formatLimitState(verdict)})`
               );
               recordRateLimitEvent({
                 direction: 'inbound',
@@ -954,6 +954,8 @@ export function createServer(
                 subject,
                 rule: verdict.rule,
                 limitedBy: verdict.limitedBy,
+                limit: verdict.limit,
+                used: verdict.used,
                 retryAfterMs: 0, // waited out — the window reopened within grace
                 apiKeyName: validation.keyConfig.name,
                 note: `grace wait ${sleptMs}ms`,
@@ -982,6 +984,8 @@ export function createServer(
             subject,
             rule: verdict.rule,
             limitedBy: verdict.limitedBy,
+            limit: verdict.limit,
+            used: verdict.used,
             retryAfterMs: verdict.retryAfterMs,
             apiKeyName: validation.keyConfig.name,
             note: sleptMs > 0 ? `grace wait ${sleptMs}ms exhausted` : undefined,
@@ -989,7 +993,7 @@ export function createServer(
             noteParams: sleptMs > 0 ? { ms: sleptMs } : undefined,
           });
           req.log.info(
-            `[ratelimit] key '${validation.keyConfig!.name}' denied by ${verdict.rule} — retry after ${retryAfterSec}s${sleptMs > 0 ? ` (grace wait ${sleptMs}ms exhausted)` : ''}`
+            `[ratelimit] key '${validation.keyConfig!.name}' denied by ${verdict.rule} (${formatLimitState(verdict)}) — retry after ${retryAfterSec}s${sleptMs > 0 ? ` (grace wait ${sleptMs}ms exhausted)` : ''}`
           );
           if (sleptMs > 0) {
             // Deterministic abort — a plain reply.send() finalizes a tick later
@@ -1077,12 +1081,46 @@ export function createServer(
     };
   });
 
+  // Display identity for a rate-limit subject: outbound credential subjects
+  // (`credential:<provider>:<prefix>` / `…#<modelId>`) join the provider's LIVE
+  // credential chain at read time — the same `boundCredentialOf` join failure
+  // events use — so a rename shows on the next read without rewriting history.
+  // Inbound `apikey:<id>` subjects fill `apiKeyName` from the active auth keys
+  // (an event's recorded client name wins when present).
+  type CredentialDisplayProjection = {
+    credentialLabel?: string;
+    credentialMaskedKey?: string;
+    credentialMachineLogin?: boolean;
+    apiKeyName?: string;
+  };
+  const withCredentialDisplay = <T extends { subject: string; apiKeyName?: string }>(
+    row: T
+  ): T & CredentialDisplayProjection => {
+    const parsed = parseCredentialSubject(row.subject);
+    if (parsed) {
+      const cred = boundCredentialOf(registry.getCredentialChain(parsed.provider), parsed.keyHashPrefix);
+      return {
+        ...row,
+        ...(cred.label ? { credentialLabel: cred.label } : {}),
+        ...(cred.maskedKey ? { credentialMaskedKey: cred.maskedKey } : {}),
+        ...(cred.machineLogin ? { credentialMachineLogin: true } : {}),
+      };
+    }
+    if (row.subject.startsWith('apikey:')) {
+      const id = row.subject.slice('apikey:'.length);
+      const name = row.apiKeyName || resolveActiveAuthConfig().activeKeys.find((k) => k.id === id)?.name;
+      if (name) return { ...row, apiKeyName: name };
+    }
+    return row as T & CredentialDisplayProjection;
+  };
+
   // 1B'. Rate-Limiter Snapshot — every active window with its live sum, so an
   // operator can verify a cap is active (and see headroom) without reading
   // code. Subjects carry only key ids / sha256 prefixes (display-safe
-  // identities), never key material.
+  // identities), never key material; outbound credential rows carry the live
+  // label/masked-key projection for the console.
   app.get('/api/admin/ratelimit', async () => {
-    return { status: 'ok', windows: getRateLimiter().snapshot() };
+    return { status: 'ok', windows: getRateLimiter().snapshot().map(withCredentialDisplay) };
   });
 
   // 1B''. Rate-Limiter Event Log — every triggered cap from both directions
@@ -1091,7 +1129,7 @@ export function createServer(
   // ledger survives restarts via its SQLite mirror (rateLimit.persist), like
   // the window checkpoints.
   app.get('/api/admin/ratelimit/events', async () => {
-    return { status: 'ok', events: getRateLimitEventLog().list() };
+    return { status: 'ok', events: getRateLimitEventLog().list().map(withCredentialDisplay) };
   });
 
   // 1B'''. Wipe the event ledger — ring AND its durable mirror (history

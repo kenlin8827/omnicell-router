@@ -2225,6 +2225,12 @@ export interface TranslationDict {
     eventsEmpty: string;
     filterEmpty: string;
     windowsEmpty: string;
+    windowsFilterEmpty: string;
+    winRuleAll: string;
+    winStateAll: string;
+    winStateAtCap: string;
+    winStateNear: string;
+    winStateIdle: string;
     atCap: string;
     colTime: string;
     colDirection: string;
@@ -2235,6 +2241,15 @@ export interface TranslationDict {
     colDetail: string;
     colUsed: string;
     colFill: string;
+    colNote: string;
+    /** Live-windows Note column: inbound API-key cap (429 on excess). */
+    windowNoteInbound: string;
+    /** Live-windows Note column: outbound credentials-overlay cap. */
+    windowNoteOutbound: string;
+    /** Live-windows Note column: credential × model subject cap. */
+    windowNoteModel: string;
+    /** Live-windows Note column: cooldown-only subject row (no window math). */
+    windowNoteCooldown: string;
     fmtKey: string;
     /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: string;
@@ -2248,6 +2263,16 @@ export interface TranslationDict {
     resetConfirmDesc: string;
     resetDone: string;
     resetFailed: string;
+    resetFiltered: string;
+    resetFilteredConfirmTitle: string;
+    resetFilteredConfirmDesc: string;
+    resetFilteredDone: string;
+    resetFilteredPartial: string;
+    deleteRule: string;
+    deleteRuleConfirmTitle: string;
+    deleteRuleConfirmDesc: string;
+    deleteRuleDone: string;
+    deleteRuleFailed: string;
     upstreamThrottleCooldown: string;
     throttleBadge: string;
     /** Rule dimension words — the countable ids ("requests" / "tokens" /

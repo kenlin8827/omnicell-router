@@ -10692,6 +10692,24 @@ export interface RateLimitSnapshotEntry {
   retryAfterMs: number;
   /** Remaining ms of the subject's upstream throttle shaping cooldown (0 = none). Mirrors backend optional field. */
   cooldownMs?: number;
+  /** Route-only display projection (never persisted): client key name for an
+   *  inbound `apikey:<id>` subject, joined from the active auth keys at read
+   *  time. Mirrors backend `RateLimitSnapshotEntry`. */
+  apiKeyName?: string;
+  /** Route-only display projection (never persisted): operator-set label of the
+   *  credential an outbound `subject` names, joined from the provider's LIVE
+   *  credential chain at read time — a rename shows on the next read. Absent =
+   *  unlabeled or no longer in that chain (the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`). Mirrors backend
+   *  `RateLimitSnapshotEntry`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched credential's key — shown when the credential has no operator label
+   *  (fallback before `#prefix`) and included in the hover tooltip. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when the credential is this machine's
+   *  own CLI login (fixed name, no operator label). */
+  credentialMachineLogin?: boolean;
 }
 
 /** Mirrors backend `COOLDOWN_ONLY_RULE`: a row with no local rule, cooled by upstream evidence. */
@@ -10729,11 +10747,31 @@ export interface RateLimitEvent {
   subject: string;
   rule: string;
   limitedBy: 'requests' | 'tokens' | 'costUsd';
+  /** Cap of the binding constraint at trigger time — the threshold the
+   *  denying check compared against. Absent on events mirrored before
+   *  thresholds were recorded (the console renders `—`). */
+  limit?: number;
+  /** Window usage of the binding constraint at trigger time, reservations
+   *  included — the figure the denying check tested. Absent on older rows. */
+  used?: number;
   retryAfterMs: number;
   apiKeyName?: string;
   provider?: string;
   keyHashPrefix?: string;
   model?: string;
+  /** Route-only display projection (never persisted): operator-set label of the
+   *  credential an outbound `subject` names, joined from the provider's LIVE
+   *  credential chain at read time (same join as failure events). Absent =
+   *  unlabeled or no longer in that chain (the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`). Mirrors backend `RateLimitEvent`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched credential's key — shown when the credential has no operator label
+   *  (fallback before `#prefix`) and included in the hover tooltip. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when the credential is this machine's
+   *  own CLI login (fixed name, no operator label). */
+  credentialMachineLogin?: boolean;
   note?: string;
   noteCode?: RateLimitNoteCode;
   noteParams?: { ms?: number };

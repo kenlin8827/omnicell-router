@@ -256,6 +256,8 @@ export function buildGatewayChatServices(
             subject,
             rule: verdict.rule,
             limitedBy: verdict.limitedBy,
+            limit: verdict.limit,
+            used: verdict.used,
             retryAfterMs: verdict.retryAfterMs,
             apiKeyName: key.name,
             note: 'gateway-routed turn',

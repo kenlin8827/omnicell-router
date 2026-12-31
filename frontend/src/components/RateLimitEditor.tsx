@@ -60,31 +60,57 @@ const countableLabel = (countable: Countable, t: RuleTranslator): string => {
 };
 
 /** Window duration of a rule from its YAML spelling ("30s" / "1m" / "1h" /
- *  "1d" / "500ms") → the locale's duration template ("1 分钟" / "1m"). An
+ *  "1d" / "500ms") → the locale's duration template ("1 分钟" / "1m"). A
+ *  sub-second window folds into the seconds template as a fraction
+ *  ("500ms" → "0.5 秒" / "0.5s") instead of the bare "500毫秒" concat. An
  *  unparseable spelling comes back verbatim. */
 const windowLabel = (windowText: string, t: RuleTranslator): string => {
   const m = WINDOW_PATTERN.exec(windowText.trim());
   if (!m) return windowText;
   const n = Number(m[1]);
-  if (m[2] === 'ms') return `${n}${t('duration.ms')}`;
+  if (m[2] === 'ms') {
+    const secs = Number((n / 1000).toFixed(3));
+    return t('duration.seconds', { n: secs });
+  }
   const key = m[2] === 's' ? 'seconds' : m[2] === 'm' ? 'minutes' : m[2] === 'h' ? 'hours' : 'days';
   return t(`duration.${key}`, { n });
 };
 
-/** Localized label for the backend's machine rule string
- *  ("<window>/<countable>", e.g. "1m/requests") — both halves come from the
- *  locale table ("1 分钟 / 请求数"), joined by `ruleShape` (the separator is a
- *  per-locale typography fact). A cooldown rule ("cooldown" /
- *  "upstream-throttle") reads as the localized throttle badge. */
-export const ruleText = (rule: string, t: RuleTranslator): string => {
-  if (rule === COOLDOWN_ONLY_RULE || rule === 'upstream-throttle') return t('rateLimitPage.throttleBadge');
+/** True when a backend rule label names an upstream-throttle cooldown (no
+ *  window math) rather than a configured cap — such rows carry no threshold. */
+export const isThrottleRule = (rule: string): boolean =>
+  rule === COOLDOWN_ONLY_RULE || rule === 'upstream-throttle';
+
+export type RuleSegments = {
+  window: string;
+  countable: string;
+};
+
+/** The two localized halves of a configured rule ("1 分钟" | "请求数"), for
+ *  callers that draw the rule as a segmented capsule. Undefined for
+ *  cooldown/throttle rules and unparseable spellings, which callers render
+ *  through `ruleText` instead. */
+export const ruleSegments = (rule: string, t: RuleTranslator): RuleSegments | undefined => {
+  if (isThrottleRule(rule)) return undefined;
   const cut = rule.lastIndexOf('/');
   const dim = cut < 0 ? '' : rule.slice(cut + 1);
-  if (dim !== 'requests' && dim !== 'tokens' && dim !== 'costUsd') return rule;
-  return t('rateLimitPage.ruleShape', {
+  if (cut <= 0 || (dim !== 'requests' && dim !== 'tokens' && dim !== 'costUsd')) return undefined;
+  return {
     window: windowLabel(rule.slice(0, cut), t),
     countable: countableLabel(dim, t),
-  });
+  };
+};
+
+/** Localized plain label for the backend's machine rule string
+ *  ("<window>/<countable>", e.g. "1m/requests") — both halves come from the
+ *  locale table ("1 分钟/请求数"), joined by `ruleShape` (no spaces around
+ *  the slash). Used where a segmented capsule cannot go (filter options,
+ *  confirm copy, aria labels, search matching). A cooldown rule ("cooldown" /
+ *  "upstream-throttle") reads as the localized throttle badge. */
+export const ruleText = (rule: string, t: RuleTranslator): string => {
+  if (isThrottleRule(rule)) return t('rateLimitPage.throttleBadge');
+  const seg = ruleSegments(rule, t);
+  return seg ? t('rateLimitPage.ruleShape', seg) : rule;
 };
 
 /** Tooltip label for one configured rule ("1m: 30 requests / 60000 tokens") —
