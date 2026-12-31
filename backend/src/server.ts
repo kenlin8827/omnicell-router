@@ -2051,17 +2051,39 @@ export function createServer(
   // 3D. Single Session Details Query
   app.get('/api/admin/sessions/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
+    const traceTracker = orchestrator.getTraceTracker();
     const session = orchestrator.getSessionManager()?.adminSession(id);
     if (!session) {
-      return reply.status(404).send({
-        error: {
-          message: `Session '${id}' not found`,
-          type: 'invalid_request_error',
-        },
-      });
+      // A session that exists only in the persisted trace history (after a
+      // restart, or one whose live entity was never minted): the list route
+      // reconstructs it (ADR-0002 §3), so the detail route answers with the
+      // same reconstructed row instead of a 404 for a listed session.
+      const traces = traceTracker.getTracesBySession(id);
+      if (traces.length === 0) {
+        return reply.status(404).send({
+          error: {
+            message: `Session '${id}' not found`,
+            type: 'invalid_request_error',
+          },
+        });
+      }
+      const row = reconstructSessionFromTraces(traceTracker, id);
+      const bound = boundCredentialOf(
+        orchestrator.getRegistry().getCredentialChain(row.currentProvider ?? ''),
+        row.boundKeyHashPrefix
+      );
+      return {
+        object: 'session',
+        ...row,
+        ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+        ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
+        ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
+        traceCount: traces.length,
+        recentTraces: traces.slice(-5),
+      };
     }
 
-    const traces = orchestrator.getTraceTracker().getTracesBySession(id);
+    const traces = traceTracker.getTracesBySession(id);
     const execution = currentModelOf(traces);
     // Same display identity join as the list rows: match the bound prefix
     // against the serving provider's live chain.
@@ -2226,7 +2248,9 @@ export function createServer(
     return {
       object: 'list',
       sessionId: id,
-      sessionExists: Boolean(session),
+      // A reconstructed session (persisted traces, no live entity) exists on
+      // every console read — the list and detail routes serve it too.
+      sessionExists: Boolean(session) || traces.length > 0,
       total: traces.length,
       data: traces,
     };

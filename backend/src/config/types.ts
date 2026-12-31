@@ -1382,7 +1382,7 @@ export interface TracePersistConfig {
   enabled?: boolean; // default true
   dir?: string; // default: ~/.omnicell-router/traces (traces.db)
   retentionDays?: number; // default 30 (DEFAULT_RETENTION_DAYS); rows older than now-N are deleted (at boot + hourly)
-  maxTotalMB?: number; // default 300; oldest rows deleted first when the db exceeds the budget
+  maxTotalMB?: number; // default 3072 (3 GiB); oldest rows deleted first when the database's allocated bytes exceed the budget
 }
 
 /**

@@ -312,14 +312,17 @@ export const DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES = 1_048_576;
  *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_RETENTION_DAYS. */
 export const DEFAULT_RETENTION_DAYS = 30;
 
-/** `tracePersist.maxTotalMB` budget (30 d of per-request trace rows).
- *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
-export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+/** `tracePersist.maxTotalMB` budget for the per-env trace database (3 GiB;
+ *  the sweep gauges the database's allocated bytes and trims the oldest trace
+ *  rows once exceeded). Mirrors frontend
+ *  `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 3072;
 
-/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts). The ring
- *  feeds the console session/traces lists before the SQLite replay; 20 000 rows
- *  cover the 30-day retention window without evicting a busy day. Boot replay
- *  loads this many newest persisted traces. */
+/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts): the hot
+ *  cache and boot-replay window (this many newest persisted traces). It is NOT
+ *  the history boundary — session rosters, per-session traces, aggregates and
+ *  paged queries read the durable store, so a store larger than this window
+ *  never shrinks what the console lists. */
 export const TRACE_RING_CAPACITY = 20_000;
 /** Durable hourly usage rollup retention (calendar heatmap & long-range usage). */
 export const DEFAULT_USAGE_ROLLUP_RETENTION_DAYS = 366;

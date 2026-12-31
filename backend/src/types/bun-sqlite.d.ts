@@ -5,10 +5,17 @@
  * natively at runtime via dynamic import.
  */
 declare module 'bun:sqlite' {
+  /** What `Statement.run()` reports: rows touched and the last insert rowid. */
+  export interface StatementRunResult {
+    changes: number;
+    lastInsertRowid: number | bigint;
+  }
   export class Statement {
     all(params?: unknown[] | Record<string, unknown>): unknown[];
     get(params?: unknown[] | Record<string, unknown>): unknown;
-    run(params?: unknown[] | Record<string, unknown>): unknown;
+    run(params?: unknown[] | Record<string, unknown>): StatementRunResult;
+    /** Lazily iterate result rows (variadic positional parameters, like `all`). */
+    iterate(...params: unknown[]): IterableIterator<unknown>;
   }
   export class Database {
     constructor(filename: string, options?: { readonly?: boolean; create?: boolean });

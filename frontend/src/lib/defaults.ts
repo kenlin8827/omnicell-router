@@ -330,7 +330,7 @@ export const DEFAULT_RETENTION_DAYS = 30;
 
 /** `tracePersist.maxTotalMB` backend default — mirrors
  *  `DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB` (backend/src/config/defaults.ts). */
-export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 3072;
 
 /** The protocol a provider def dials when it declares none — mirrors
  *  `DEFAULT_PROTOCOL` / `DEFAULT_PROTOCOLS` (backend/src/providers/protocols-field.ts,

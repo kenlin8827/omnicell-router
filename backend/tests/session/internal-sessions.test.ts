@@ -129,5 +129,17 @@ describe('internal sessions (ocr-internal: prefix)', () => {
       (JSON.parse(def.body) as SessionsListBody).data.every(s => s.id !== 'ocr-internal:translation'),
       'default listing must hide reconstructed internal rows'
     );
+
+    // The detail route serves the same reconstructed row — a session the list
+    // route lists must not 404 on its own detail read.
+    const detail = await app.inject({
+      headers: authHeaders(),
+      method: 'GET',
+      url: `/api/admin/sessions/${encodeURIComponent('ocr-internal:translation')}`,
+    });
+    assert.strictEqual(detail.statusCode, 200, 'reconstructed session must resolve on the detail route');
+    const detailBody = JSON.parse(detail.body) as { id?: string; traceCount?: number };
+    assert.strictEqual(detailBody.id, 'ocr-internal:translation');
+    assert.ok((detailBody.traceCount ?? 0) >= 1, 'detail row must report its trace count');
   });
 });
