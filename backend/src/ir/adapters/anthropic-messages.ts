@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_LADDER, type ReasoningEffort } from '../../types/router.js';
 import { fitAnthropicMaxTokens } from '../generation-limit.js';
+import { canonicalJsonSchema, wireSchemaFor } from '../schema-dialect.js';
 import { IrUnsupportedError } from '../errors.js';
 import type { ModelCapabilityHints } from '../capabilities.js';
 import { baseMimeType, isTextLikeMime, parseBase64DataUrl } from '../media.js';
@@ -339,7 +340,7 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
       function: {
         name: tool.name,
         ...(typeof tool.description === 'string' ? { description: tool.description } : {}),
-        parameters: record(tool.input_schema),
+        parameters: canonicalJsonSchema(record(tool.input_schema)) as Record<string, unknown>,
         ...(typeof tool.strict === 'boolean' ? { strict: tool.strict } : {}),
         ...(cacheOf(tool.cache_control) ? { cache: cacheOf(tool.cache_control) } : {}),
       },
@@ -370,7 +371,7 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
       text = {
         format: {
           type: 'json_schema',
-          schema: record(fmt.schema),
+          schema: canonicalJsonSchema(record(fmt.schema)) as Record<string, unknown>,
           ...(typeof fmt.name === 'string' ? { name: fmt.name } : {}),
           ...(typeof fmt.description === 'string' ? { description: fmt.description } : {}),
           ...(typeof fmt.strict === 'boolean' ? { strict: fmt.strict } : {}),
@@ -616,7 +617,7 @@ export function canonicalToAnthropicPayload(
     return {
       name: tool.function.name,
       ...(tool.function.description !== undefined ? { description: tool.function.description } : {}),
-      input_schema: tool.function.parameters ?? { type: 'object', properties: {} },
+      input_schema: wireSchemaFor(tool.function.parameters ?? { type: 'object', properties: {} }, PROTOCOL),
       ...(tool.function.strict !== undefined ? { strict: tool.function.strict } : {}),
       ...(cacheToWire(tool.function.cache) ? { cache_control: cacheToWire(tool.function.cache) } : {}),
     };
@@ -636,7 +637,7 @@ export function canonicalToAnthropicPayload(
   const schemaFormat = format
     ? {
       type: 'json_schema',
-      schema: format.schema,
+      schema: wireSchemaFor(format.schema, PROTOCOL),
       ...(format.name !== undefined ? { name: format.name } : {}),
       ...(format.description !== undefined ? { description: format.description } : {}),
       ...(format.strict !== undefined ? { strict: format.strict } : {}),

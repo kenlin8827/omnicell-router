@@ -220,6 +220,44 @@ describe('portable Chat request projection (ADR-0033 amendment)', () => {
     expect(foldedReasoningSummaries(ir, 'openai-responses')).toBe(0);
     expect(foldedReasoningSummaries(ir, 'openai-chat')).toBe(1);
   });
+
+  test('drops Gemini includeThoughts on foreign wires but keeps other Gemini controls for the strict gate', () => {
+    const settings = [{ category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_LOW_AND_ABOVE' }];
+    const ir = request({
+      vendor: { 'google-gemini': { includeThoughts: true, safetySettings: settings } },
+    });
+    for (const protocol of ['openai-chat', 'anthropic-messages', 'openai-responses']) {
+      const projection = degradePortableChatRequest(ir, protocol);
+      expect(projection.droppedControls).toEqual(['gemini.include_thoughts']);
+      expect(projection.request.vendor).toEqual({ 'google-gemini': { safetySettings: settings } });
+    }
+    const onlyThoughts = request({ vendor: { 'google-gemini': { includeThoughts: false } } });
+    expect(degradePortableChatRequest(onlyThoughts, 'openai-chat').request.vendor).toBeUndefined();
+    expect((ir.vendor!['google-gemini'] as { includeThoughts?: boolean }).includeThoughts).toBe(true);
+    const native = degradePortableChatRequest(ir, 'google-gemini');
+    expect(native.request).toBe(ir);
+    expect(native.droppedControls).toEqual([]);
+  });
+
+  test('keeps Responses-native controls and tool kinds when projecting onto openai-responses', () => {
+    const ir = request({
+      include: ['reasoning.encrypted_content'],
+      text: { format: { type: 'text' }, verbosity: 'high' },
+      reasoning: { effort: 'high', summary: 'auto', include: ['reasoning.encrypted_content'] },
+      tools: [fnTool, customTool, builtinTool],
+      vendor: { 'google-gemini': { includeThoughts: true } },
+    });
+    const projection = degradePortableChatRequest(ir, 'openai-responses');
+    expect(projection.droppedControls).toEqual(['gemini.include_thoughts']);
+    expect(projection.dropped).toEqual([]);
+    expect(projection.foldedReasoningSummaries).toBe(0);
+    expect(projection.request.include).toEqual(['reasoning.encrypted_content']);
+    expect(projection.request.text).toEqual({ format: { type: 'text' }, verbosity: 'high' });
+    expect(projection.request.reasoning).toEqual({
+      effort: 'high', summary: 'auto', include: ['reasoning.encrypted_content'],
+    });
+    expect(projection.request.tools).toEqual([fnTool, customTool, builtinTool]);
+  });
 });
 
 describe('reasoning summary folding on the output direction', () => {

@@ -1,4 +1,4 @@
-import { capabilitiesFor } from './capabilities.js';
+import { capabilitiesFor, type ProtocolCapabilities } from './capabilities.js';
 import { stripContentPartSignatures } from './signature-issuer.js';
 import type {
   CanonicalCandidate,
@@ -17,12 +17,13 @@ export interface DroppedPortableChatTool {
   name: string;
 }
 
-/** Responses-only output-shaping controls a portable wire has no field for. */
+/** Output-shaping controls a target wire has no field for. */
 export type PortableDroppedControl =
   | 'include'
   | 'text.verbosity'
   | 'reasoning.summary'
-  | 'reasoning.include';
+  | 'reasoning.include'
+  | 'gemini.include_thoughts';
 
 export interface PortableChatDegradation {
   request: CanonicalRequest;
@@ -66,48 +67,64 @@ function droppedToolName(tool: Extract<ToolDef, { type: 'builtin' | 'custom' }>)
 
 /**
  * Portable boundary, request direction (ADR-0033 amendment): project a
- * canonical request onto what a wire without `reasoningSummary` can express.
+ * canonical request onto what the target wire (`protocol`, default the portable
+ * Chat contract) can express.
  *
  * A Responses client replays the reasoning items its upstream produced on the
  * previous turn, so history carries `summary[]` (shape: `{type:'reasoning',
  * summary:[…]}`) and the output-shaping controls that asked for it
  * (`reasoning.summary`, `reasoning.include`, `text.verbosity`, `include`). On a
- * chat-only upstream the summary is PROMPT-BEARING: it is folded into the item
- * text (rendered as `reasoning_content` / `thinking`) instead of dropped, and
- * the Responses-only output-shaping controls are removed. Hosted/builtin and
- * custom tool definitions are dropped by the same boundary
+ * wire without structured summaries the summary is PROMPT-BEARING: it is
+ * folded into the item text (rendered as `reasoning_content` / `thinking`)
+ * instead of dropped, and the Responses-only output-shaping controls it cannot
+ * carry are removed. Hosted/builtin and custom tool definitions the target
+ * cannot express are dropped by the same boundary
  * ({@link degradePortableChatTools}).
-*
+ *
+ * Gemini's `thinkingConfig.includeThoughts` is an OUTPUT-SHAPING preference
+ * (whether the response includes thought summaries), never prompt content: the
+ * `google-gemini` wire replays it natively, every other wire drops it here
+ * (`gemini.include_thoughts`). The Gemini surface still renders upstream
+ * reasoning as thought parts.
+ *
  * Only OUTPUT-SHAPING preferences are projected here. Signed/encrypted
  * reasoning, cache controls (which the gate places natively, drops when free or
  * refuses per ADR-0053), unrecognized controls and stateful/metadata fields
  * still reach the strict gate unchanged. The input is never mutated — canonical
  * capture and the session chain keep the request as sent.
  */
-export function degradePortableChatRequest(ir: CanonicalRequest): PortableChatProjection {
+export function degradePortableChatRequest(
+  ir: CanonicalRequest,
+  protocol: string = 'openai-chat',
+): PortableChatProjection {
+  const caps = capabilitiesFor(protocol as ProtocolId);
+  const keepsResponsesControls = protocol === 'openai-responses';
+  const foldSummaries = !caps.reasoningSummary;
   let foldedReasoningSummaries = 0;
   let input: InputItem[] | undefined;
-  for (let i = 0; i < ir.input.length; i++) {
-    const item = ir.input[i]!;
-    const folded = item.type === 'reasoning' ? foldReasoningSummaryItem(item) : null;
-    if (folded) {
-      foldedReasoningSummaries++;
-      input ??= ir.input.slice(0, i);
-      input.push(folded);
-      continue;
+  if (foldSummaries) {
+    for (let i = 0; i < ir.input.length; i++) {
+      const item = ir.input[i]!;
+      const folded = item.type === 'reasoning' ? foldReasoningSummaryItem(item) : null;
+      if (folded) {
+        foldedReasoningSummaries++;
+        input ??= ir.input.slice(0, i);
+        input.push(folded);
+        continue;
+      }
+      input?.push(item);
     }
-    input?.push(item);
   }
 
   const droppedControls: PortableDroppedControl[] = [];
   const out: CanonicalRequest = input ? { ...ir, input } : { ...ir };
-  if (out.include !== undefined) {
+  if (!keepsResponsesControls && out.include !== undefined) {
     droppedControls.push('include');
     delete out.include;
   }
   if (out.text) {
     const text = { ...out.text };
-    if (text.verbosity !== undefined) {
+    if (!caps.textVerbosity && text.verbosity !== undefined) {
       droppedControls.push('text.verbosity');
       delete text.verbosity;
     }
@@ -116,19 +133,32 @@ export function degradePortableChatRequest(ir: CanonicalRequest): PortableChatPr
   }
   if (out.reasoning) {
     const reasoning = { ...out.reasoning };
-    if (reasoning.summary !== undefined) {
+    if (!caps.reasoningSummary && reasoning.summary !== undefined) {
       droppedControls.push('reasoning.summary');
       delete reasoning.summary;
     }
-    if (reasoning.include !== undefined) {
+    if (!keepsResponsesControls && reasoning.include !== undefined) {
       droppedControls.push('reasoning.include');
       delete reasoning.include;
     }
     if (Object.keys(reasoning).length > 0) out.reasoning = reasoning;
     else delete out.reasoning;
   }
+  if (protocol !== 'google-gemini') {
+    const google = out.vendor?.['google-gemini'];
+    if (google && google.includeThoughts !== undefined) {
+      droppedControls.push('gemini.include_thoughts');
+      const nextGoogle = { ...google };
+      delete nextGoogle.includeThoughts;
+      const vendor = { ...out.vendor };
+      if (Object.keys(nextGoogle).length > 0) vendor['google-gemini'] = nextGoogle;
+      else delete vendor['google-gemini'];
+      if (Object.keys(vendor).length > 0) out.vendor = vendor;
+      else delete out.vendor;
+    }
+  }
 
-  const tools = degradePortableChatTools(out);
+  const tools = degradePortableChatTools(out, caps);
   if (foldedReasoningSummaries === 0 && droppedControls.length === 0 && tools.dropped.length === 0) {
     return { request: ir, dropped: [], foldedReasoningSummaries: 0, droppedControls: [] };
   }
@@ -269,21 +299,30 @@ export function foldReasoningSummaryEvent(
 }
 
 /**
- * Drop tool definitions the portable Chat contract cannot express (hosted/builtin
- * tools and freeform/grammar custom tools) so a Responses client (Codex, ChatGPT
+ * Drop tool definitions the target wire cannot express (hosted/builtin tools
+ * and freeform/grammar custom tools) so a Responses client (Codex, ChatGPT
  * Desktop) keeps its ordinary function tools and conversation on a chat-only
  * upstream. The returned request is a copy; canonical capture/history is untouched.
  * A forced tool_choice for a dropped custom tool degrades to automatic choice.
+ * `caps` defaults to the portable Chat contract so direct callers keep the
+ * Chat-only behavior; the portable projection passes the target wire's caps.
  */
-export function degradePortableChatTools(ir: CanonicalRequest): PortableChatDegradation {
+export function degradePortableChatTools(
+  ir: CanonicalRequest,
+  caps: Pick<ProtocolCapabilities, 'toolKinds'> = capabilitiesFor('openai-chat'),
+): PortableChatDegradation {
   if (!ir.tools?.length) return { request: ir, dropped: [] };
   const kept: ToolDef[] = [];
   const dropped: DroppedPortableChatTool[] = [];
   const droppedCustom = new Set<string>();
   for (const tool of ir.tools) {
-    if (tool.type === 'builtin' || tool.type === 'custom') {
+    if (tool.type === 'builtin' && !caps.toolKinds.builtin) {
       dropped.push({ type: tool.type, name: droppedToolName(tool) });
-      if (tool.type === 'custom') droppedCustom.add(tool.name);
+      continue;
+    }
+    if (tool.type === 'custom' && !caps.toolKinds.custom) {
+      dropped.push({ type: tool.type, name: droppedToolName(tool) });
+      droppedCustom.add(tool.name);
       continue;
     }
     kept.push(tool);

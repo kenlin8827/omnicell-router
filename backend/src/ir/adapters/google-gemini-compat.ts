@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { EFFORT_LADDER, type ReasoningEffort } from '../../types/router.js';
 import { canonicalToolArgs } from '../tool-identity.js';
+import { canonicalJsonSchema } from '../schema-dialect.js';
 import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import {
   assertCanonicalResponseSupported,
@@ -262,7 +263,7 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
           if (!name) fail('tools', 'Gemini functionDeclaration requires a name.');
           const parametersRaw = declaration.parameters ?? declaration.parametersJsonSchema ?? declaration.parameters_json_schema;
           const parameters = parametersRaw && typeof parametersRaw === 'object' && !Array.isArray(parametersRaw)
-            ? parametersRaw as Record<string, unknown>
+            ? canonicalJsonSchema(parametersRaw) as Record<string, unknown>
             : { type: 'object', properties: {} };
           out.push({
             type: 'function',
@@ -343,7 +344,7 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
   const mimeRaw = gen.responseMimeType ?? gen.response_mime_type;
   const schemaRaw = gen.responseSchema ?? gen.response_schema ?? gen.responseJsonSchema ?? gen.response_json_schema;
   if (schemaRaw && typeof schemaRaw === 'object' && !Array.isArray(schemaRaw)) {
-    text = { format: { type: 'json_schema', schema: schemaRaw as Record<string, unknown> } };
+    text = { format: { type: 'json_schema', schema: canonicalJsonSchema(schemaRaw) as Record<string, unknown> } };
   } else if (typeof mimeRaw === 'string') {
     if (mimeRaw === 'application/json') text = { format: { type: 'json_object' } };
     else if (mimeRaw !== 'text/plain') fail('response_mime_type', `Unsupported Gemini responseMimeType '${mimeRaw}'.`);

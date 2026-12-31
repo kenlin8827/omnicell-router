@@ -5,6 +5,7 @@ import type { ModelCapabilityHints } from '../capabilities.js';
 import { audioFormatFromMime, documentContextText, parseBareBase64Payload, parseBase64DataUrl } from '../media.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { planSystemPlacement, systemPlacementFor } from '../system-placement.js';
+import { canonicalJsonSchema, wireSchemaFor } from '../schema-dialect.js';
 import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
 import { normalizeToolArgumentsToString } from './tool-arguments.js';
 import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
@@ -345,7 +346,7 @@ export function responsesToolToWire(tool: ToolDef): Record<string, unknown> {
     return {
       type: 'function', name: tool.function.name,
       ...(tool.function.description !== undefined ? { description: tool.function.description } : {}),
-      ...(tool.function.parameters !== undefined ? { parameters: tool.function.parameters } : {}),
+      ...(tool.function.parameters !== undefined ? { parameters: wireSchemaFor(tool.function.parameters, PROTOCOL) } : {}),
       ...(tool.function.strict !== undefined ? { strict: tool.function.strict } : {}),
     };
   }
@@ -736,7 +737,7 @@ export function canonicalToResponsesPayload(
             ? {
               format: ir.text.format.type === 'json_schema'
                 ? {
-                  type: 'json_schema', name: ir.text.format.name ?? 'output', schema: ir.text.format.schema,
+                  type: 'json_schema', name: ir.text.format.name ?? 'output', schema: wireSchemaFor(ir.text.format.schema, PROTOCOL),
                   ...(ir.text.format.description !== undefined ? { description: ir.text.format.description } : {}),
                   ...(ir.text.format.strict !== undefined ? { strict: ir.text.format.strict } : {}),
                 }
@@ -817,7 +818,7 @@ function toolsFromWire(raw: unknown): ToolDef[] | undefined {
         function: {
           name: tool.name,
           ...(typeof tool.description === 'string' ? { description: tool.description } : {}),
-          ...(tool.parameters !== undefined ? { parameters: record(tool.parameters) } : {}),
+          ...(tool.parameters !== undefined ? { parameters: canonicalJsonSchema(record(tool.parameters)) as Record<string, unknown> } : {}),
           ...(typeof tool.strict === 'boolean' ? { strict: tool.strict } : {}),
         },
       };
@@ -1000,7 +1001,7 @@ export function responsesRequestToIR(body: unknown): CanonicalRequest {
         fail('response_format', 'Responses json_schema text.format requires name and schema.');
       }
       parsedFormat = {
-        type: 'json_schema', name: format.name, schema: record(format.schema),
+        type: 'json_schema', name: format.name, schema: canonicalJsonSchema(record(format.schema)) as Record<string, unknown>,
         ...(typeof format.description === 'string' ? { description: format.description } : {}),
         ...(typeof format.strict === 'boolean' ? { strict: format.strict } : {}),
       };

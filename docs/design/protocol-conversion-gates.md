@@ -81,7 +81,11 @@ without double-encoding and projected onto object-typed outbound wires
 (`anthropic-messages`, `google-gemini`) via `ir/adapters/tool-arguments.ts`
 (lossless unwrap for double-encoded objects; deterministic `{ input: raw }` /
 `{ raw }` wrapper otherwise), while fresh response-plane tool calls keep strict
-`tool_arguments` validation (ADR-0054 §4).
+`tool_arguments` validation (ADR-0054 §4). A foreign tool-call signature (Gemini
+`thoughtSignature`) is opaque carrier state, not prompt content: on any wire
+change the candidate boundary strips it when the target cannot verify it (every
+non-Gemini wire, including Chat-shaped plugin wires), while the call name and
+arguments stay verbatim and the native Gemini wire keeps the signature.
 
 ## 5. Streaming lifecycle matches the buffered path
 
@@ -141,12 +145,22 @@ The model must see exactly the prompt the client sent:
 - Tool definitions survive with `strict`, `parameters`, `description`; `tool_choice`,
   `parallel_tool_calls`, `response_format` / `text.format`, history (`tool_calls`,
   tool results, `refusal`, reasoning) all convert. Losing tool definitions collapses
-  every agent loop.
+  every agent loop. Schema dialect is one matrix-level layer (`ir/schema-dialect.ts`)
+  canonicalized at ingress, not left to the target: every surface canonicalizes
+  Gemini's uppercase `type` enum (`OBJECT`, `STRING`, …) to JSON Schema,
+  Protobuf-stringified numeric constraints (`"maxItems": "12"`, …) to numbers, and
+  OpenAPI `nullable` to a JSON Schema type union (`type: ['string', 'null']`) for
+  both tool parameters and response-format schemas; egress projects via
+  `wireSchemaFor(schema, protocol)` (JSON Schema wires receive canonical JSON
+  Schema, Gemini receives its OpenAPI 3.0 subset), while property names and
+  literal values stay byte-identical (each uncanonicalized form reaching an
+  Anthropic endpoint is a `400 invalid params`).
 - Params with no faithful target representation are rejected with
   `400 unsupported_parameter`, never silently dropped (see
   `IrUnsupportedError` and each surface's `executionError`).
 - Regression surface: `backend/tests/surfaces/responses.test.ts`, `providers/provider-tools.test.ts`,
-  `surfaces/surface-responses.test.ts`, `providers/anthropic-wire.test.ts`, `ir/chat-compat.test.ts`.
+  `surfaces/surface-responses.test.ts`, `providers/anthropic-wire.test.ts`,
+  `surfaces/surface-gemini.test.ts`, `ir/chat-compat.test.ts`, `ir/schema-dialect.test.ts`.
 
 ## Cache integrity
 
@@ -234,11 +248,13 @@ Request- and output-shape clauses refining `## Prompt integrity` above:
   [`ir/media.ts`](../../backend/src/ir/media.ts).
 - Gemini native tool-result conversion refuses text following media with `tool_result_order`,
   because its response object precedes its media-only parts and cannot preserve that ordering.
-- Gemini request controls stay complete across wires: `safetySettings`, `includeThoughts`,
-  `imageConfig`, and non-trivial `speechConfig` refuse on foreign wires (only a bare
-  `prebuiltVoiceConfig.voiceName` bridges via `audioOutput.voice`), unknown
-  `responseModalities` refuse with `output_modality`, and `responseLogprobs` / `logprobs`
-  map onto canonical `logprobs` / `topLogprobs`. On output (buffered and streaming alike),
+- Gemini request controls stay complete across wires: `safetySettings`, `imageConfig`, and
+  non-trivial `speechConfig` refuse on foreign wires (only a bare
+  `prebuiltVoiceConfig.voiceName` bridges via `audioOutput.voice`), `includeThoughts` is an
+  output-shaping preference replayed on the Gemini wire and projected away on foreign wires
+  (`gemini.include_thoughts`), unknown `responseModalities` refuse with `output_modality`, and
+  `responseLogprobs` / `logprobs` map onto canonical `logprobs` / `topLogprobs`. On output
+  (buffered and streaming alike),
   `MAX_TOKENS` / content-filter stop reasons outrank `tool_calls`, encrypted reasoning is
   refused on both paths, and `blockReason` preserves `responseId` while omitting `candidates`
   only when every candidate output is empty.
@@ -335,6 +351,7 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`model-switch-hardening.test.ts`](../../backend/tests/ir/model-switch-hardening.test.ts)
 - **Tool chain**:
   [`provider-tools.test.ts`](../../backend/tests/providers/provider-tools.test.ts),
+  [`plugin-chat-boundary.test.ts`](../../backend/tests/providers/plugin-chat-boundary.test.ts),
   [`tool-identity.test.ts`](../../backend/tests/ir/tool-identity.test.ts),
   [`tool-pairing.test.ts`](../../backend/tests/pipeline/tool-pairing.test.ts),
   [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts),

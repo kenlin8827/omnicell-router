@@ -47,7 +47,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     const data = await postProviderJson({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:generateContent`,
       headers: this.headers(credential),
-      payload: canonicalToGooglePayload(degradePortableChatRequest(request).request, model),
+      payload: canonicalToGooglePayload(degradePortableChatRequest(request, 'google-gemini').request, model),
       model,
       provider: this.name,
       label: 'google',
@@ -69,7 +69,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:streamGenerateContent?alt=sse`,
       headers: this.headers(credential),
-      payload: canonicalToGooglePayload(degradePortableChatRequest(request).request, model),
+      payload: canonicalToGooglePayload(degradePortableChatRequest(request, 'google-gemini').request, model),
       model,
       provider: this.name,
       label: 'google',

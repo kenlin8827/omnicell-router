@@ -15,6 +15,7 @@ import { canonicalToAnthropicPayload } from '../../src/ir/adapters/anthropic-mes
 import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
 import { irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
 import { toPluginChatRequest } from '../../src/providers/executors/plugin-adapter.js';
+import { degradePortableChatRequest } from '../../src/ir/portable-chat-compat.js';
 import {
   GoogleGeminiEventEncoder,
   canonicalToGoogleResponseObject,
@@ -582,6 +583,62 @@ describe('googleRequestToIR — tools, tool config and generation parameters', (
     );
   });
 
+  it('canonicalizes Gemini uppercase schema types, stringified numeric constraints and nullable to JSON Schema', () => {
+    const parameters = {
+      type: 'OBJECT',
+      properties: {
+        path: { type: 'STRING', minLength: '1' },
+        lines: { type: 'ARRAY', items: { type: 'INTEGER' }, maxItems: '12', minimum: '1' },
+        note: { type: 'STRING', nullable: true },
+        extra: { nullable: true, anyOf: [{ type: 'STRING', minLength: '2' }, { type: 'INTEGER', minimum: '0' }] },
+        meta: {
+          type: 'OBJECT',
+          properties: {
+            kind: { type: 'STRING', enum: ['FILE', 'DIR'] },
+            type: { type: 'STRING', default: 'OBJECT' },
+          },
+          additionalProperties: { type: 'BOOLEAN' },
+        },
+      },
+      required: ['path'],
+    };
+    const expectedParameters = {
+      type: 'object',
+      properties: {
+        path: { type: 'string', minLength: 1 },
+        lines: { type: 'array', items: { type: 'integer' }, maxItems: 12, minimum: 1 },
+        note: { type: ['string', 'null'] },
+        extra: { anyOf: [{ type: 'string', minLength: 2 }, { type: 'integer', minimum: 0 }, { type: 'null' }] },
+        meta: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['FILE', 'DIR'] },
+            type: { type: 'string', default: 'OBJECT' },
+          },
+          additionalProperties: { type: 'boolean' },
+        },
+      },
+      required: ['path'],
+    };
+    const request = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'read a file' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file', parameters }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } },
+      },
+    });
+    assert.deepEqual(request.tools, [
+      { type: 'function', function: { name: 'read_file', parameters: expectedParameters } },
+    ]);
+    assert.deepEqual(request.text, {
+      format: { type: 'json_schema', schema: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+    });
+    const model = { id: 'm', provider: 'p', upstreamModel: 'm' };
+    const payload = canonicalToAnthropicPayload(request, model) as { tools?: Array<{ input_schema: unknown }> };
+    assert.deepEqual(payload.tools?.[0]?.input_schema, expectedParameters);
+  });
+
   it('maps every functionCallingConfig mode into canonical toolChoice', () => {
     const withChoice = (functionCallingConfig: Record<string, unknown>) => googleRequestToIR({
       contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
@@ -723,7 +780,20 @@ describe('googleRequestToIR — tools, tool config and generation parameters', (
             assert.ok(request);
             assert.deepEqual(canonicalToGooglePayload(request, model).generationConfig.thinkingConfig,
               { ...budget, includeThoughts });
-            assertForeignRefusal(request, 'include_thoughts');
+            // The thought-visibility preference is output-shaping, never prompt
+            // content: strict adapters still refuse an unprojected write, while
+            // every executor projects it away before the gate; Gemini replays it.
+            expectIrError(() => irToChatRequest(request, model.id), 'include_thoughts');
+            expectIrError(() => canonicalToResponsesPayload(request, model), 'include_thoughts');
+            expectIrError(() => canonicalToAnthropicPayload(request, model), 'include_thoughts');
+            const chat = degradePortableChatRequest(request, 'openai-chat');
+            assert.deepEqual(chat.droppedControls, ['gemini.include_thoughts']);
+            assert.equal(chat.request.vendor?.['google-gemini'], undefined);
+            assert.ok(irToChatRequest(chat.request, model.id, { carrierExtensions: false }));
+            assert.ok(irToChatRequest(toPluginChatRequest(request), model.id, { carrierExtensions: false }));
+            assert.ok(canonicalToResponsesPayload(degradePortableChatRequest(request, 'openai-responses').request, model));
+            assert.ok(canonicalToAnthropicPayload(degradePortableChatRequest(request, 'anthropic-messages').request, model));
+            assert.equal(degradePortableChatRequest(request, 'google-gemini').request, request);
           }
         }
       }

@@ -54,6 +54,7 @@ import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
+import { canonicalProtocol } from '../providers/protocol.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { clampMaxOutputTokens, fitAnthropicMaxTokens } from '../ir/generation-limit.js';
@@ -4354,6 +4355,12 @@ export class PipelineOrchestrator {
 
       const targetProtocol = protocolForWire(dialWire);
       const crossProtocol = Boolean(opts.inboundWire && nativeChainEnabled(opts.inboundWire, targetProtocol));
+      // A wire change strips opaque state even when the target cannot snapshot
+      // natively (plugin wires never do): its Chat contract still gates signed
+      // state a foreign carrier minted (e.g. Gemini thoughtSignature).
+      const wireChanged = Boolean(
+        opts.inboundWire && canonicalProtocol(opts.inboundWire) !== canonicalProtocol(targetProtocol),
+      );
       const nativeScope = nativeChainScopeOf({
         protocol: targetProtocol,
         model: candidate.id,
@@ -4449,7 +4456,7 @@ export class PipelineOrchestrator {
       // Cross-protocol / failover boundary: strip opaque fields the target
       // wire cannot verify. Target-native opaque state is restored from the
       // native snapshot after the structural check below.
-      if (crossProtocol || failoverAttempts > 0 || structuralSkips.length > 0 || deploymentChanged) {
+      if (wireChanged || failoverAttempts > 0 || structuralSkips.length > 0 || deploymentChanged) {
         const strippedInput = stripForeignOpaqueState(candidateReq.input, targetProtocol, { deploymentChanged });
         if (strippedInput !== candidateReq.input) {
           candidateReq = { ...candidateReq, input: strippedInput };

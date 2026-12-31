@@ -47,7 +47,7 @@ export class OpenAIChatProvider implements LLMProvider {
   /** One explicit, adapter-owned whitelist feeds both buffered and streaming calls. */
   private payload(request: CanonicalRequest, model: ModelRegistration, stream: boolean): Record<string, unknown> {
     const compat = model.compatibility ?? this.config.compatibility;
-    const chat = irToChatRequest(degradePortableChatRequest(request).request, model.upstreamModel, {
+    const chat = irToChatRequest(degradePortableChatRequest(request, 'openai-chat').request, model.upstreamModel, {
       carrierExtensions: false,
       compatibility: compat,
       model,

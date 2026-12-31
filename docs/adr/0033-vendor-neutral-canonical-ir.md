@@ -129,9 +129,13 @@ semantic model. The model must sit above all of them.
    Explicit Gemini `safetySettings`, `thinkingConfig.includeThoughts`,
    `imageConfig`, and non-trivial `speechConfig` travel in the request's Gemini
    vendor data. The Gemini wire replays them for buffered and streaming requests,
-   including a thought-output choice supplied without a thinking budget. Other
-   wires refuse these controls (`safety_settings`, `include_thoughts`,
-   `image_config`, `speech_config`); only a bare
+   including a thought-output choice supplied without a thinking budget.
+   `thinkingConfig.includeThoughts` is an OUTPUT-SHAPING preference (it selects
+   whether the response shows thought summaries, never prompt content): foreign
+   wires drop it at the portable boundary (`gemini.include_thoughts`), and the
+   Gemini surface still renders upstream reasoning as thought parts. Other
+   Gemini controls refuse on foreign wires (`safety_settings`, `image_config`,
+   `speech_config`); only a bare
    `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` bridges losslessly
    through `audioOutput.voice` to audio-capable Chat. Unknown
    `responseModalities` entries refuse with `output_modality`, and
@@ -146,16 +150,18 @@ semantic model. The model must sit above all of them.
    is consumed by the northbound Chat encoder and is not misreported as an
    upstream capability. A portable Chat wire is NOT a capability of that
    matrix: its canonical request is projected at ONE shared portable-Chat
-   boundary (`degradePortableChatRequest` in `ir/portable-chat-compat.ts`,
-   applied by the `openai-chat` executor, the Anthropic/Gemini executors, the
-   compressor, the plugin Chat bridge and the dial-wire scan) before the SAME
-   strict gate runs. That boundary folds a reasoning item's `summary` into the
-   item text the wire already renders (prompt-bearing content is folded,
-   NEVER dropped) and drops output-shaping preferences a Chat-only contract
-   cannot carry (`text.verbosity`, `reasoning.summary`, `reasoning.include`,
-   the Responses `include` list). Every other unrepresentable feature still
-   fails visibly, so the portable boundary never widens the four core
-   protocols or the canonical IR.
+   boundary (`degradePortableChatRequest(ir, protocol)` in
+   `ir/portable-chat-compat.ts`, applied by the `openai-chat`, Responses,
+   Anthropic and Gemini executors, the compressor, the plugin Chat bridge and
+   the dial-wire scan) before the SAME strict gate runs. That boundary is
+   target-aware: it folds a reasoning item's `summary` into the item text a wire
+   without structured summaries already renders (prompt-bearing content is
+   folded, NEVER dropped), keeps target-native controls and tool kinds, and
+   drops output-shaping preferences the target cannot carry (`text.verbosity`,
+   `reasoning.summary`, `reasoning.include`, the Responses `include` list, and
+   Gemini `thinkingConfig.includeThoughts` on every non-Gemini wire). Every
+   other unrepresentable feature still fails visibly, so the portable boundary
+   never widens the four core protocols or the canonical IR.
 
 6. **Payloads are explicit whitelists.** No provider spreads a client request
    into an upstream body. Generic OpenAI-compatible Chat still strips
@@ -603,3 +609,28 @@ contract lives in [ADR-0062](0062-native-chain-snapshot.md); this amendment
 replaces the earlier ad-hoc opaque-field replay with the protocol-native chain
 snapshot design.
 
+
+## Amendment — schema dialect layer across the protocol matrix (2026-12-31)
+
+Canonical IR holds JSON Schema (draft 2020-12); each wire has its own schema
+dialect, and `ir/schema-dialect.ts` owns both boundaries for all four surfaces:
+
+- Ingress canonicalization (`canonicalJsonSchema`): every surface canonicalizes
+  function tool `parameters`/`input_schema` and the response-format schema
+  before it enters IR. Gemini's Schema is the OpenAPI 3.0 subset rendered by
+  ProtoJSON — uppercase `type` enum names (`OBJECT` → `object`), int64
+  constraints serialized as strings (`"maxItems": "12"` → `12`), and
+  OpenAPI-only `nullable` (folded into a JSON Schema type union
+  `type: ['string', 'null']`, or a `{ type: 'null' }` union branch under
+  `anyOf`/`oneOf`). Only schema keywords are walked; property names and literal
+  values (`enum`, `const`, `default`) stay byte-identical, and the pass is
+  idempotent on canonical JSON Schema.
+- Egress projection (`wireSchemaFor`): OpenAI Chat, OpenAI Responses and
+  Anthropic Messages receive canonical JSON Schema untouched; Gemini receives
+  its OpenAPI 3.0 schema subset (local `$ref` resolved, null unions folded into
+  `nullable`, `const` → `enum`, unsupported keywords dropped).
+
+Outbound wires therefore always receive a schema their validator accepts
+(MiniMax's Anthropic endpoint 400s `invalid params (2013)` on uppercase types or
+stringified integer constraints); non-schema keys are preserved on JSON Schema
+wires (prompt integrity — the gateway never prunes a client's schema).
