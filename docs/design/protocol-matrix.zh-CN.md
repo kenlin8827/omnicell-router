@@ -4,7 +4,7 @@
 
 ## 1. 转换覆盖
 
-北向：OpenAI Chat Completions（`openai-chat`）、OpenAI Responses（`openai-responses`）、Anthropic Messages（`anthropic-messages`）以及按路径寻址的 Google Gemini 协议面（`google-gemini`；`/v1beta/models/:modelaction`、`:generateContent`／`:streamGenerateContent`、`alt=sse`）。南向：同样这四种协议。每一跳都是“客户端协议 → Canonical IR → provider 协议”；响应与流沿反向路径经过同一 IR。
+北向：OpenAI Chat Completions（`openai-chat`）、OpenAI Responses（`openai-responses`）、Anthropic Messages（`anthropic-messages`）以及按路径寻址的 Google Gemini 协议面（`google-gemini`；路由 `/v1beta/models/*`，`<model>` 支持单段或原始／百分号编码的多段 `provider/model`，`:generateContent`／`:streamGenerateContent`、`alt=sse`）。南向：同样这四种协议。每一跳都是“客户端协议 → Canonical IR → provider 协议”；响应与流沿反向路径经过同一 IR。
 
 | 维度 | 完整组合 | 数量 | 可执行证明 |
 | --- | --- | ---: | --- |
@@ -124,7 +124,7 @@ ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话�
 
 ## 8. 明确边界与后续工作
 
-- Gemini 既可作为上游载体，也可作为网关入站协议面：按路径寻址的 `/v1beta/models/:modelaction` 路由接受 `:generateContent` 与 `:streamGenerateContent`（动作大小写不敏感，支持 `alt=sse` 与请求体 `stream`），并注册在协议面表中用于检测与计量。其它 Gemini API（token 计数、上下文缓存管理）以及网关协议面之外的显式代理透传仍按各自的路由策略处理。
+- Gemini 既可作为上游载体，也可作为网关入站协议面：按路径寻址的 `/v1beta/models/*` 路由接受 `:generateContent` 与 `:streamGenerateContent`（动作大小写不敏感，支持 `alt=sse` 与请求体 `stream`），`<model>` 支持单段或原始／百分号编码的多段 `provider/model`，并注册在协议面表中用于检测与计量；畸形的 `<model>:<action>` 尾部（空段、尾斜杠）返回 400 `unsupported_parameter`。其它 Gemini API（token 计数、上下文缓存管理）以及网关协议面之外的显式代理透传仍按各自的路由策略处理。
 - Responses 北向 Conversations、background 执行／轮询与自动 truncation 均显式拒绝，不是已实现的网关功能。
 - 插件 model-service API v1 仍是有版本的 Chat 执行器边界；未宣称也未实现插件原生 IR v2。
 - System One 是决策协议，不是另一种 chat item 协议面。

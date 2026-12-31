@@ -13,6 +13,7 @@ import { NO_TURN, type TurnDecision, type TurnIdentity } from './turn-boundary.j
 import { sessionFileName } from '../utils/session-file.js';
 import { isUtilitySessionId } from '../session/session-manager.js';
 import { BASE64_SHAPE_RE, EXT_TO_MIME, MEDIA_FILE_RE, MEDIA_HASH_RE, MIME_TO_EXT } from '../ir/media.js';
+import { GEMINI_INFER_REQUEST_LINE } from '../surfaces/gemini-path.js';
 import { migrateArchiveRoot } from './migrate/index.js';
 
 /**
@@ -2408,7 +2409,7 @@ export class CaptureRecorder {
       case '/v1/systemone':
         return 'systemone';
       default:
-        return /^\/v1beta\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/i.test(m[1])
+        return GEMINI_INFER_REQUEST_LINE.test(m[1])
           ? 'google-gemini'
           : undefined; // anything unrecognized
     }

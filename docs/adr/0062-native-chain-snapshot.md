@@ -32,7 +32,7 @@ A snapshot is enabled only when the normalized inbound wire differs from the
 normalized target wire and both are one of the four native client/upstream
 surfaces (`openai-chat`, `anthropic-messages`, `openai-responses`,
 `google-gemini`). All 4 × 4 cross-protocol directions are covered, including
-Gemini ingress: the path-addressed `/v1beta/models/:modelaction` surface
+Gemini ingress: the path-addressed `/v1beta/models/<model>:<action>` surface (wildcard route `/v1beta/models/*`)
 (`:generateContent`, `:streamGenerateContent`, `alt=sse`) participates in the
 same attach/commit lifecycle as the other client surfaces. Same-protocol traffic
 keeps opaque state on the wire itself and never opens a snapshot; intercepting

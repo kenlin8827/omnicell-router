@@ -7,6 +7,7 @@
 2026-11-17 修订：Responses 线往返思考文本（`reasoning` item ⇄ `reasoning_content`），并在 chat 线上规范化 tool-call 配对——思考模式上游（DeepSeek）拒绝重放时丢掉思考文本、或工具调用未被就地应答的 assistant 轮（§9）。2026-12-24 修订：历史只有明文思考、没有 `encrypted_content` 时，Responses 出站仍发出 `reasoning_text`；丢掉该项会让 DeepSeek 思考模式加工具的续写 400。native-chain 还原到密文时一并带上 `encrypted_content`。外来 item id 仅在密文仍在、或 id 本身是 `rs_` Responses id 时才发出。2026-11-19 修订：Anthropic 与 Responses 的流式回合在协议结束事件之后、且不带 `[DONE]`，写出与 chat 相同的尾部 `: ocr-summary` 注释，使包含 `X-OCR-Gen-MS` 的完成事实能到达首字节就已经发出响应头的客户端。
 2026-12-29 修订：`/v1/systemone` 决策面用共享的决策器级联解析模型名，并在一个预算（`systemone.timeoutMs`）内走完一条有序**候选链**，于是一个答不上的决策模型换来的是重试，而不是错误（§7）。同日补充：流中上游失败跨四条协议保留规范错误码与原生错误类型/状态并由顶部终态闩锁防尾帧；`responsesSurface.executionError` 透传 `400–599` 整数状态码（保留上游 503 + `Retry-After`）；429/503 错误终局在上游声明等待时附加标准 HTTP `Retry-After`（§1、§7）。
 2026-11-25 修订：聊天准入闸口在每个请求上解析会话并分配 turn。请求捕捉只把这份身份抄到档案行上，不拥有这次解析；`enabled: false` 什么都不写，也不跳过解析。
+2026-12-31 修订：Gemini 入站路由注册为通配 `/v1beta/models/*`——网关可见模型 id 是 `provider/model` 复合形态（ADR-0003），Gemini 线型客户端会直接把未编码斜杠的 id 贴进路径，单段路由因此返回路由层 404。模型段接受原始与百分号编码的多段 id（拒绝空段），检测与计量共用同一文法（`surfaces/gemini-path.ts`），畸形的 `<model>:<action>` 尾部（空段、尾斜杠）返回 400 `unsupported_parameter`，而不是回落到隐式默认模型。
 
 ## 决策
 
@@ -23,7 +24,7 @@
 
 ### 2. 入站协议面——四个 `/v1` 别名加路径寻址的 Gemini 入站面
 
-`/v1/chat/completions`（OpenAI-compatible）、`/v1/messages`（Anthropic-compatible）、`/v1/responses` 与 `/v1/responses/compact`（OpenAI Responses）、`/v1beta/models/<model>:<action>`（Gemini `:generateContent` / `:streamGenerateContent`）、`/v1/systemone`（决策网关）。该表封闭——其余一律 404。（2026-11-05 修订，ADR-0017：封闭表约束的是直连 `/v1` 面；client-gateway 插件可在 MITM 传输之后按整台 SNI 主机接管，其路由按主机作用域、永不成为表行。）Gemini 既是路径寻址的入站面（ADR-0062），也是**出站** provider wire（`providers/google-gemini.ts`；出站规范集 `openai-chat|anthropic-messages|google-gemini|openai-responses|systemone` 加插件声明的 wire）。systemone 的 `detectSuffix '/systemone'` 刻意**宽于**其 routePath——让 MITM 传输认领途经的 typesafe.ai / bailian 同形决策流量。
+`/v1/chat/completions`（OpenAI-compatible）、`/v1/messages`（Anthropic-compatible）、`/v1/responses` 与 `/v1/responses/compact`（OpenAI Responses）、`/v1beta/models/<model>:<action>`（Gemini `:generateContent` / `:streamGenerateContent`；注册为 `/v1beta/models/*`，因为 `<model>` 是网关可见 id——单段或原始／百分号编码的多段 `provider/model`，ADR-0003）、`/v1/systemone`（决策网关）。该表封闭——其余一律 404。（2026-11-05 修订，ADR-0017：封闭表约束的是直连 `/v1` 面；client-gateway 插件可在 MITM 传输之后按整台 SNI 主机接管，其路由按主机作用域、永不成为表行。）Gemini 既是路径寻址的入站面（ADR-0062），也是**出站** provider wire（`providers/google-gemini.ts`；出站规范集 `openai-chat|anthropic-messages|google-gemini|openai-responses|systemone` 加插件声明的 wire）。systemone 的 `detectSuffix '/systemone'` 刻意**宽于**其 routePath——让 MITM 传输认领途经的 typesafe.ai / bailian 同形决策流量。
 
 ### 3. MITM 转发代理——全捕获就是要点
 

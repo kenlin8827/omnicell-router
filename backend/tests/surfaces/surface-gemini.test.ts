@@ -130,15 +130,18 @@ describe('gemini surface — metadata', () => {
     assert.equal(geminiSurface.wire, 'google-gemini');
     assert.equal(geminiSurface.exec, 'chat-pipeline');
     assert.equal(geminiSurface.capture, true);
-    assert.equal(geminiSurface.routePath, '/v1beta/models/:modelaction');
+    assert.equal(geminiSurface.routePath, '/v1beta/models/*');
     assert.equal(geminiSurface.detectSuffix, ':modelaction');
     assert.ok(SURFACES.includes(geminiSurface));
-    assert.equal(geminiSurface.matchesPath!('/v1beta/models/:modelaction'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:generateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:streamGenerateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/Gemini-Pro:GenerateContent'), true);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn/step-5:generateContent'), true);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn%2Fstep-5:generateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:countTokens'), false);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro/:generateContent'), false);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn//step-5:generateContent'), false);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/'), false);
   });
 });
 
@@ -162,6 +165,14 @@ describe('gemini surface — parse and path context', () => {
 
     const bodyStream = geminiSurface.parse(geminiBody({ stream: true }), { path, query: '' });
     assert.equal(bodyStream.request!.stream, true);
+
+    const multiSegment = geminiSurface.parse(geminiBody(), {
+      path: '/v1beta/models/workbuddy-cn/step-5:streamGenerateContent',
+      query: 'alt=sse',
+    });
+    assert.equal(multiSegment.error, undefined);
+    assert.equal(multiSegment.request!.model, 'workbuddy-cn/step-5');
+    assert.equal(multiSegment.request!.stream, true);
 
     const pathWins = geminiSurface.parse(geminiBody({ model: 'body-model' }), { path, query: '' });
     assert.equal(pathWins.request!.model, 'gemini-2.5-pro');
@@ -206,6 +217,16 @@ describe('gemini surface — parse and path context', () => {
       query: '',
     });
     assert.equal((wrapped.state as { encoder?: unknown }).encoder instanceof GoogleGeminiEventEncoder, true);
+
+    const trailingSlash = geminiSurface.parse(geminiBody(), { path: '/v1beta/models/', query: '' });
+    assert.equal(trailingSlash.error, 'Invalid Gemini model path.');
+    assert.equal(trailingSlash.errorCode, 'unsupported_parameter');
+    const emptySegment = geminiSurface.parse(geminiBody(), {
+      path: '/v1beta/models/workbuddy-cn//step-5:generateContent',
+      query: '',
+    });
+    assert.equal(emptySegment.error, 'Invalid Gemini model path.');
+    assert.equal(emptySegment.errorCode, 'unsupported_parameter');
   });
 
   it('handles a capitalized action without rejecting it', () => {

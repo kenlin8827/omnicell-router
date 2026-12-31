@@ -247,13 +247,16 @@ describe('surface table — row-level shape', () => {
       '/v1beta/models/gemini-test:streamGenerateContent?alt=sse',
       '/v1beta/models/gemini-test:streamGenerateContent?key=x&alt=sse',
       '/proxy/v1beta/models/gemini-test:generateContent',
+      '/v1beta/models/workbuddy-cn/step-5:streamGenerateContent?alt=sse',
+      '/v1beta/models/workbuddy-cn%2Fstep-5:generateContent',
     ]) {
       assert.equal(detectSurface(path), SURFACES.find((s) => s.wire === 'google-gemini'), `Gemini path must resolve: ${path}`);
       assert.ok(isInferenceRoutePath(path), `Gemini path must be metered: ${path}`);
     }
     for (const path of [
       '/v1beta/models/gemini-test:countTokens',
-      '/v1beta/models/gemini-test/models/gemini-test:generateContent',
+      '/v1beta/models/gemini-test/:generateContent',
+      '/v1beta/models/workbuddy-cn//step-5:generateContent',
       '/v1/models/gemini-test:generateContent',
     ]) {
       assert.equal(detectSurface(path), null, `non-inference Gemini path must not be claimed: ${path}`);
@@ -588,12 +591,24 @@ describe('parse path context', () => {
  * would never match: Fastify would serve the route while the gateway's own
  * MITM transport blind-tunnels that traffic past every gate, meter and policy.
  */
-function assertRowShape(row: { wire: string; routePath: string; detectSuffix: string }): void {
+function assertRowShape(row: {
+  wire: string;
+  routePath: string;
+  detectSuffix: string;
+  matchesPath?: (path: string) => boolean;
+}): void {
   assert.ok(row.routePath.startsWith('/'), `${row.wire}.routePath must be absolute`);
   assert.equal(row.routePath, row.routePath.toLowerCase(), `${row.wire}.routePath must be lowercase (Fastify matching)`);
   assert.equal(row.detectSuffix, row.detectSuffix.toLowerCase(), `${row.wire}.detectSuffix can never match if it is not lowercase`);
+  // A body-addressed wire is detected by detectSuffix, so its routePath must
+  // end with it. A path-addressed wire (Gemini) detects through its own
+  // matchesPath and registers a wildcard route so multi-segment `provider/model`
+  // ids reach it; its concrete paths are asserted against detectSurface and
+  // isInferenceRoutePath in the detection test below.
+  const coveredByRoutePath = row.routePath.endsWith(row.detectSuffix);
+  const coveredByMatcher = row.routePath.endsWith('/*') && typeof row.matchesPath === 'function';
   assert.ok(
-    row.routePath.endsWith(row.detectSuffix),
+    coveredByRoutePath || coveredByMatcher,
     `${row.wire}: routePath must end with detectSuffix, else the gateway serves a path its own MITM transport would not claim`
   );
 }
@@ -666,6 +681,11 @@ describe('the suite rejects a half-registered wire (what a new protocol will hit
     assert.throws(
       () => assertRowShape({ ...chatSurface, routePath: '/api/chat/completions', detectSuffix: '/v1/chat/completions' }),
       /must end with detectSuffix/
+    );
+    assert.throws(
+      () => assertRowShape({ ...chatSurface, routePath: '/v1beta/models/*' }),
+      /must end with detectSuffix/,
+      'a wildcard route is only covered when the wire also owns path detection'
     );
   });
 
