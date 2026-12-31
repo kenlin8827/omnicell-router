@@ -16,6 +16,7 @@ for (const id of [
   'zed',
   'factory',
   'minimax-code',
+  'antigravity',
 ]) {
   registerClientUiAdapter({ id, supportsModelList: true });
 }

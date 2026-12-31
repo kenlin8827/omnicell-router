@@ -68,6 +68,8 @@ function formatClientWarnings(
         return 'A JetBrains IDE was running during setup: the hook applies on its next start, and the IDE rewrites proxy.settings.xml from memory when it exits — re-run setup after quitting it.';
       case 'ide_truststore_readonly':
         return `The IDE install's own truststore is not writable, so the MITM CA went into ${w.params?.path ?? 'a copy'} and the IDE's vmoptions now point at it — restart the IDE for JBR to pick it up.`;
+      case 'exclusive_teardown':
+        return `The previous ${w.params?.client ?? 'exclusive'} hook was removed automatically — the two modes cannot stay enabled together.`;
       default:
         return pluginWarningText(pluginLabels, w.code, w.params) ?? `Advisory '${w.code}' — no text was declared for it.`;
     }

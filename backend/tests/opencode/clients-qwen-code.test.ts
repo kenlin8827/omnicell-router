@@ -116,7 +116,7 @@ describe('Qwen Code client adapter — config hook', () => {
     expect(provider.models.map((m: any) => m.model)).toEqual(['prov/thinker', 'lite', 'plus', 'prov/other']);
     expect(provider.models[0]).toMatchObject({
       model: 'prov/thinker',
-      displayName: 'Thinker Pro',
+      displayName: 'Thinker Pro · prov',
       contextWindow: 200000,
       maxOutputTokens: 8192,
     });

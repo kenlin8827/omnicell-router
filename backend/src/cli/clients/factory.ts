@@ -10,7 +10,7 @@ import {
   restoreBackup,
 } from './base.js';
 import { VIRTUAL_AUTO_IDS, type ClientHookStatus } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { patchJsonc, readJsonc } from '../../opencode/user-config.js';
 
 type JsonRecord = Record<string, any>;
@@ -155,7 +155,7 @@ export class FactoryClientAdapter implements ClientAdapter {
       return {
         id: `${OWNED_ID_PREFIX}${index}`,
         model: id,
-        displayName: m?.name ?? id,
+        displayName: hookDisplayName(id, m),
         baseUrl: targetUrl,
         apiKey,
         provider: PROVIDER,

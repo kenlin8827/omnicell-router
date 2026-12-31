@@ -6,10 +6,10 @@ describe('client UI adapter registry', () => {
   it('declares client capabilities through adapter modules, not the page', () => {
     expect(supportsExtraModels('grok')).toBe(true);
     expect(supportsExtraModels('claude')).toBe(false);
-    for (const id of ['kilo-code', 'mimocode', 'crush', 'goose', 'qwen-code', 'zed', 'factory', 'minimax-code']) {
+    for (const id of ['kilo-code', 'mimocode', 'crush', 'goose', 'qwen-code', 'zed', 'factory', 'minimax-code', 'gemini-cli', 'antigravity']) {
       expect(supportsExtraModels(id)).toBe(true);
     }
-    expect(supportsExtraModels('gemini-cli')).toBe(false);
+    expect(getClientUiAdapter('gemini-cli')?.modelListHintKey).toBe('clients.geminiCliHint');
     expect(supportsExtraModels('free-code')).toBe(false);
     expect(virtualDefaultFor('grok')).toEqual([]);
     expect(virtualDefaultFor('opencode')).toEqual(['auto', 'lite', 'plus', 'pro', 'ultra']);

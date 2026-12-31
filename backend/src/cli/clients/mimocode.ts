@@ -9,7 +9,7 @@ import {
   describeBackup,
   restoreBackup,
 } from './base.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { ROUTER_PROVIDER_ID, patchJsonc, readJsonc } from '../../opencode/user-config.js';
 
@@ -172,7 +172,7 @@ export class MimocodeClientAdapter implements ClientAdapter {
     const models: Record<string, { name: string }> = {};
     for (const id of ids) {
       // The only documented per-model field is `name` — never write `limit`.
-      models[id] = { name: meta[id]?.name ?? id };
+      models[id] = { name: hookDisplayName(id, meta[id]) };
     }
 
     if (exists) createBackup(configPath);

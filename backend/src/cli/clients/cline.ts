@@ -15,7 +15,7 @@ import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientArtifact, ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { compareVersions, parseVersion } from '../../utils/semver.js';
 import { probePathDirs, runCommand } from '../../utils/run-command.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { runtimeCliPath } from '../../runtime/metadata.js';
 /**
  * Hook target: Cline (VS Code extension 4.x / CLI 3.x, `cline/cline`). Since
@@ -369,7 +369,7 @@ export class ClineClientAdapter implements ClientAdapter {
       const m = meta[modelId];
       const entry: Record<string, unknown> = {
         id: modelId,
-        ...(m?.name ? { name: m.name } : {}),
+        ...(m?.name ? { name: hookDisplayName(modelId, m) } : {}),
         ...(m?.contextWindow ? { contextWindow: m.contextWindow } : {}),
         ...(m?.maxTokens ? { maxTokens: m.maxTokens } : {}),
         // Cline's runtime reads a PARTIAL overlay fail-open: an absent flag

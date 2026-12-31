@@ -3293,6 +3293,8 @@ export const enUS: TranslationDict = {
     zcodeHint: 'OCR adds its own provider to ~/.zcode/v2/provider_config.json and keeps yours; teardown removes only OCR entries. ZCode hot-reloads the file within a second.',
     /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: 'One hook covers Codex CLI and ChatGPT Desktop (~/.codex): adds an OCR custom provider (base URL → gateway, gateway key as bearer token) and one picker catalog — your selected OCR models first, then official models the gateway can route (pull them into the Codex CLI provider to list them); ChatGPT login untouched. Relaunch both after setup.',
+    /** Gemini CLI: the model list lands in settings.json's native model registry (/model dialog). */
+    geminiCliHint: 'OCR writes its model list into ~/.gemini/settings.json (modelConfigs.modelDefinitions) so it appears in Gemini CLI\'s /model dialog, with model.name as the default; your own definitions stay and teardown removes only OCR entries. Restart Gemini CLI after setup.',
     versionOk: 'Installed CLI version meets the minimum-compatible floor',
     /** Version probe found no such command on this machine. */
     versionMissing: 'Not installed',
@@ -3378,6 +3380,8 @@ export const enUS: TranslationDict = {
     warnProxyNotRunning: 'Launcher ready, but the ingress proxy is not running on port {port} — start the gateway before launching.',
     /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
     warnIdeTruststoreReadonly: 'The IDE’s own truststore is read-only, so the MITM CA went into {path} and its vmoptions point there — restart the IDE to load it.',
+    /** Hook exclusivity: enabling this mode removed the previous sibling hook. */
+    warnExclusiveTeardown: 'The previous {client} hook was removed automatically — the two modes cannot stay enabled together.',
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: 'Setup finished, but the hook reported “{code}” and its plugin declares no text for that code — update or reinstall the plugin.',
     vscodeSecretTitle: 'Save API Key in VS Code',

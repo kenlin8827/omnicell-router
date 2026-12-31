@@ -9,6 +9,7 @@ import './workbuddy';
 import './codex';
 import './grok';
 import './zcode';
+import './geminiCli';
 import './modelList';
 
 export {

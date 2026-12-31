@@ -133,7 +133,7 @@ describe('Mimocode client adapter — config hook', () => {
       virtualModels: [],
     });
     const entry = readMimo(configPath).provider?.['omnicell-router']?.models['prov/thinker'];
-    expect(entry).toEqual({ name: 'Thinker 9000' });
+    expect(entry).toEqual({ name: 'Thinker 9000 · prov' });
   });
 
   it('uses the *** fallback key when none is supplied', async () => {

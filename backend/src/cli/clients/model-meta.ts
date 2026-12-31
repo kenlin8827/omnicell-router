@@ -15,6 +15,13 @@ import { VIRTUAL_AUTO_IDS } from '../types.js';
 export interface ClientModelMeta {
   /** Catalog display name for the client's model picker. */
   name?: string;
+  /**
+   * OCR provider serving the model (registry hit only). Carried so hook
+   * display names can show `· provider` even when the id itself is bare
+   * (no `<provider>/` prefix); undefined for tier aliases and combos, which
+   * fan out across providers.
+   */
+  provider?: string;
   /** Whether the model declares tool-calling support. */
   toolCall?: boolean;
   /** Whether the client should expose a thinking-level picker at all. */
@@ -187,6 +194,7 @@ async function registrationMeta(
   const cost = piCost(facts.pricing);
   const meta: ClientModelMeta = {
     ...base,
+    ...(reg.provider ? { provider: reg.provider } : {}),
     reasoning: reasoning.picker,
     ...(reasoning.picker && reasoning.supported
       ? { thinkingLevelMap: piThinkingLevelMap(reasoning.supported) }
@@ -360,6 +368,29 @@ export async function resolveClientModelMeta(
  * `chipList` + `rawExtras` and compose that branch locally — the composition
  * parts stay shared, only the final order differs.
  */
+/**
+ * Picker display name for a config-hook model row. Clients that draw the
+ * entry's name without its id (Antigravity, Gemini CLI, OpenClaw) collide on
+ * the catalog name alone: every tier alias inherits its leader model's name,
+ * and one OCR provider entry serves many upstreams — five "GLM 5.3" rows are
+ * indistinguishable by name alone. Tier aliases stay their routing-slot id;
+ * a provider-qualified id carries its upstream namespace as a suffix
+ * ("GLM 5.3 · zhipuai-coding-plan"); a bare id resolved to a registered
+ * model carries its registering provider instead (meta.provider). An
+ * unresolved or identical name stays the bare id.
+ */
+export function hookDisplayName(
+  id: string,
+  meta: Pick<ClientModelMeta, 'name' | 'provider'> | undefined,
+): string {
+  if (VIRTUAL_AUTO_IDS.has(id)) return id;
+  const name = meta?.name?.trim();
+  if (!name || name === id) return id;
+  const cut = id.lastIndexOf('/');
+  const namespace = cut > 0 ? id.slice(0, cut) : meta?.provider?.trim();
+  return namespace && namespace !== name ? `${name} · ${namespace}` : name;
+}
+
 export interface HookModelList {
   /** Trimmed main slot id (`'auto'` when omitted). */
   main: string;

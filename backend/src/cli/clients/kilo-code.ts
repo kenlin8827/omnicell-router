@@ -9,7 +9,7 @@ import {
   describeBackup,
   restoreBackup,
 } from './base.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { ROUTER_PROVIDER_ID, patchJsonc, readJsonc } from '../../opencode/user-config.js';
 
@@ -190,7 +190,7 @@ export class KiloCodeClientAdapter implements ClientAdapter {
       const ctx = toPositiveInt(m?.contextWindow) ?? contextOverride;
       const output = toPositiveInt(m?.maxTokens) ?? DEFAULT_OUTPUT_TOKENS;
       const entry: Record<string, unknown> = {
-        name: m?.name ?? id,
+        name: hookDisplayName(id, m),
         tool_call: true,
       };
       // Kilo requires BOTH keys when `limit` is present, so it is written only

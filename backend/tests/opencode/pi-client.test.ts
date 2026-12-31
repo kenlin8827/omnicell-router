@@ -198,7 +198,7 @@ describe('Pi client adapter — model metadata', () => {
     const e = entryOf(readJson(configPath), 'prov/thinker');
     expect(e).toEqual({
       id: 'prov/thinker',
-      name: 'Thinker 5',
+      name: 'Thinker 5 · prov',
       contextWindow: 200000,
       maxTokens: 32000,
       reasoning: true,
@@ -220,7 +220,7 @@ describe('Pi client adapter — model metadata', () => {
     });
     await adapter.setup({ port: 4000, models: { main: 'auto' }, extraModels: ['prov/local'] });
     const e = entryOf(readJson(configPath), 'prov/local');
-    expect(e.name).toBe('Local Vision');
+    expect(e.name).toBe('Local Vision · prov');
     expect(e.contextWindow).toBe(64000);
     expect(e.maxTokens).toBe(8000);
     expect(e.input).toEqual(['text', 'image']);
@@ -310,7 +310,7 @@ describe('Pi client adapter — model metadata', () => {
     const e = entryOf(readJson(configPath), 'prov/base-high');
     expect(e).toEqual({
       id: 'prov/base-high',
-      name: 'Base 5',
+      name: 'Base 5 · prov',
       contextWindow: 128000,
       maxTokens: 16000,
       reasoning: false,

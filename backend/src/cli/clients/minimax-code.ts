@@ -11,7 +11,7 @@ import {
   defaultGatewayPort,
 } from './base.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 
 /**
@@ -227,7 +227,7 @@ export class MinimaxCodeClientAdapter implements ClientAdapter {
       const ctx = (m?.contextWindow && m.contextWindow > 0 ? m.contextWindow : undefined) ?? contextWindow;
       const image = Array.isArray(m?.input) && m.input.includes('image');
       const modelEntry: Record<string, unknown> = {
-        name: m?.name ?? id,
+        name: hookDisplayName(id, m),
         enabled: true,
       };
       if (ctx && ctx > 0) {

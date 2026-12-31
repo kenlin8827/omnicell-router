@@ -126,7 +126,7 @@ describe('Kilo Code client adapter — config hook', () => {
     await adapter.setup({ port: 4123, models: { main: 'prov/thinker' }, apiKey: 'k', virtualModels: [] });
     const cfg = readKilo(configPath);
     expect(cfg.provider?.['omnicell-router']?.models['prov/thinker']).toEqual({
-      name: 'Thinker 9000',
+      name: 'Thinker 9000 · prov',
       tool_call: true,
       limit: { context: 64000, output: 4096 },
     });

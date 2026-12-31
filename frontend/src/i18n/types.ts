@@ -3190,6 +3190,8 @@ export interface TranslationDict {
     zcodeHint: string;
     /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: string;
+    /** Gemini CLI: the model list lands in settings.json's native model registry (/model dialog). */
+    geminiCliHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
     versionMissing: string;
@@ -3275,6 +3277,8 @@ export interface TranslationDict {
     warnProxyNotRunning: string;
     /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
     warnIdeTruststoreReadonly: string;
+    /** Hook exclusivity: enabling this mode removed the previous sibling hook. */
+    warnExclusiveTeardown: string;
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: string;
     vscodeSecretTitle: string;

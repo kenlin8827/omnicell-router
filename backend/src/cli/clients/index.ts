@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
+import { ClientActionWarning, ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
 import { CORE_ADAPTERS } from './core-adapters.js';
 import { retiredClientHint } from './reserved.js';
 import { ClientHookStatus, ClientUpdateInfo } from '../types.js';
@@ -360,38 +360,66 @@ export async function setupClient(
     };
   }
   // Hook exclusivity is package-declared (`ClientAdapter.exclusiveWith`, one
-  // side naming the other is enough): enabling this hook tears down every
-  // installed, actually-hooked sibling — the one this hook names, and any
+  // side naming the other is enough): enabling this hook replaces every
+  // installed, actually-hooked sibling — the ones this hook names, and any
   // installed hook that names this one — so `hooked` status never shows both
-  // at once. A failed sibling teardown is surfaced in the result message
-  // instead of silently swallowed.
+  // at once. The sibling teardown runs AFTER this hook's own setup succeeds,
+  // so a refused setup leaves the previous mode intact; when the sibling
+  // teardown fails, the new hook is rolled back (unless it was already hooked
+  // before the call) and the failure is returned. A successful replacement
+  // reports `exclusive_teardown` so the operator knows a mode was switched.
   const siblingIds = new Set<string>(adapter.exclusiveWith ?? []);
   for (const other of getAllClientAdapters()) {
     if (other !== adapter && (other.exclusiveWith ?? []).includes(adapter.name)) siblingIds.add(other.name);
   }
-  let siblingNote = '';
+  const hookedSiblings: ClientAdapter[] = [];
   for (const sibling of siblingIds) {
     const siblingAdapter = getClientAdapter(sibling);
     if (!siblingAdapter || siblingAdapter === adapter) continue;
-    if (!(await siblingAdapter.getStatus()).hooked) continue;
-    const r = await teardownClient(sibling).catch((err: unknown) => ({
-      success: false,
-      message: err instanceof Error ? err.message : String(err),
-    }));
-    if (!r.success) siblingNote += ` (note: previous ${sibling} hook teardown failed: ${r.message})`;
+    if ((await siblingAdapter.getStatus()).hooked) hookedSiblings.push(siblingAdapter);
   }
+  let wasHooked = false;
+  if (hookedSiblings.length > 0) wasHooked = (await adapter.getStatus()).hooked;
   const result = await adapter.setup(options);
+  if (!result.success) return result;
   // A hook flip invalidates the roster snapshot: the next read rebuilds.
   // The success moment is also the client's "接入" timestamp — the activity
   // ledger's fallback sort key, so a freshly hooked client floats up before
   // it has sent any traffic.
-  if (result.success) {
-    rosterCache.at = 0;
-    // Background metadata resyncs must not make every hooked client look
-    // freshly set up (lastSetupAt drives roster ordering).
-    if (!meta?.autoResync) noteClientSetup(name);
+  rosterCache.at = 0;
+  // Background metadata resyncs must not make every hooked client look
+  // freshly set up (lastSetupAt drives roster ordering).
+  if (!meta?.autoResync) noteClientSetup(name);
+  const replaced: ClientAdapter[] = [];
+  for (const sibling of hookedSiblings) {
+    const r = await teardownClient(sibling.name).catch((err: unknown) => ({
+      success: false,
+      message: err instanceof Error ? err.message : String(err),
+    }));
+    if (!r.success) {
+      rosterCache.at = 0;
+      let rollbackNote = '';
+      if (!wasHooked) {
+        const back = await adapter.teardown().catch((err: unknown) => ({
+          success: false,
+          message: err instanceof Error ? err.message : String(err),
+        }));
+        if (!back.success) rollbackNote = ` (rollback of ${adapter.name} also failed: ${back.message})`;
+      }
+      const kept = wasHooked ? 'both hooks remain enabled' : `${adapter.name} was rolled back`;
+      return {
+        success: false,
+        message: `Cannot switch to ${adapter.displayName}: removing the previous ${sibling.displayName} hook failed (${r.message}); ${kept}${rollbackNote}`,
+      };
+    }
+    replaced.push(sibling);
   }
-  return siblingNote && result.success ? { ...result, message: result.message + siblingNote } : result;
+  if (replaced.length === 0) return result;
+  const warnings: ClientActionWarning[] = [
+    ...(result.warnings ?? []),
+    ...replaced.map((s) => ({ code: 'exclusive_teardown' as const, params: { client: s.displayName } })),
+  ];
+  return { ...result, warnings };
 }
 export async function teardownClient(
   name: string,

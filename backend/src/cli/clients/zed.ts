@@ -10,7 +10,7 @@ import {
   restoreBackup,
 } from './base.js';
 import { VIRTUAL_AUTO_IDS, type ClientHookStatus } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { patchJsonc, readJsonc } from '../../opencode/user-config.js';
 
 type JsonRecord = Record<string, any>;
@@ -175,7 +175,7 @@ export class ZedClientAdapter implements ClientAdapter {
       const maxTokens = m?.contextWindow ?? options?.contextWindow ?? 128000;
       return {
         name: id,
-        display_name: m?.name ?? id,
+        display_name: hookDisplayName(id, m),
         max_tokens: maxTokens,
         ...(m?.maxTokens ? { max_output_tokens: m.maxTokens } : {}),
         capabilities: { tools: true, chat_completions: true },

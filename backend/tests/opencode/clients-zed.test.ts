@@ -111,7 +111,7 @@ describe('Zed client adapter — config hook', () => {
     ]);
     expect(entry.available_models[0]).toEqual({
       name: 'prov/thinker',
-      display_name: 'Thinker Pro',
+      display_name: 'Thinker Pro · prov',
       max_tokens: 200000,
       max_output_tokens: 8192,
       capabilities: { tools: true, chat_completions: true },

@@ -1198,6 +1198,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
           proxy_not_running: 'clients.warnProxyNotRunning',
           ide_running: 'clients.warnIdeRunning',
           ide_truststore_readonly: 'clients.warnIdeTruststoreReadonly',
+          exclusive_teardown: 'clients.warnExclusiveTeardown',
         };
         const hookPluginId = clients.find(c => c.name === clientName)?.pluginId;
         const labels = hookPluginId ? pluginWarnLabels[hookPluginId] : undefined;

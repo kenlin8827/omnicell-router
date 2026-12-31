@@ -600,6 +600,7 @@ export const RUNTIME_METADATA: Record<RuntimeId, RuntimeMetadata> = {
   // Extra runtimes kept after the client list, in their previous relative order.
   antigravity: {
     label: 'Antigravity',
+    versionCmd: ['agy', '--version'],
     install: {
       cli: { commands: ['agy'], commandDirs: AGY_CLI_DIRS },
       desktop: {
@@ -617,7 +618,10 @@ export const RUNTIME_METADATA: Record<RuntimeId, RuntimeMetadata> = {
         ],
       },
     },
-    config: [path.join(HOME, '.gemini', 'config', 'mcp_config.json')],
+    config: [
+      path.join(HOME, '.gemini', 'config', 'config.json'),
+      path.join(HOME, '.gemini', 'config', 'mcp_config.json'),
+    ],
   },
 
   hermes: {

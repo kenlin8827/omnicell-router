@@ -111,7 +111,7 @@ describe('Factory AI Droid client adapter — config hook', () => {
     expect(owned[0]).toEqual({
       id: 'custom:omnicell-router-0',
       model: 'prov/thinker',
-      displayName: 'Thinker Pro',
+      displayName: 'Thinker Pro · prov',
       baseUrl: `http://127.0.0.1:${gwPort}/v1`,
       apiKey: 'first-key',
       provider: 'generic-chat-completion-api',

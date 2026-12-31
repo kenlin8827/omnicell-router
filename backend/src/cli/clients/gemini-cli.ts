@@ -9,14 +9,21 @@ import {
   restoreBackup,
   defaultGatewayPort,
 } from './base.js';
-import { ClientHookStatus } from '../types.js';
+import { VIRTUAL_AUTO_IDS, ClientHookStatus } from '../types.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { readJsonc, patchJsonc } from '../../opencode/user-config.js';
 import { writeFileAtomic } from '../../utils/atomic-write.js';
 
 /**
  * Gemini CLI client adapter. Two files under the Gemini home:
- *  - `.gemini/settings.json` (JSONC) — selects the Gemini API-key auth type
- *    and the main model.
+ *  - `.gemini/settings.json` (JSONC) — selects the Gemini API-key auth type,
+ *    the main model (default `model.name`), and the gateway model list under
+ *    `modelConfigs.modelDefinitions` (Gemini CLI's native `/model` dialog
+ *    registry). Each OCR-owned definition carries `OCR_DESCRIPTION` in its
+ *    `dialogDescription` as the ownership marker; a self resolution
+ *    (`modelIdResolutions[id] = { default: id }`) stops Gemini CLI's built-in
+ *    resolutions from rewriting aliases such as `auto` / `pro` to `gemini-*`
+ *    ids before the request reaches the gateway.
  *  - `.gemini/.env` — the gateway base URL and key live in a delimited
  *    managed block so unrelated env lines survive every rewrite.
  * Gemini CLI only reads `~/.gemini/.env` in trusted folders; status says so.
@@ -25,6 +32,29 @@ import { writeFileAtomic } from '../../utils/atomic-write.js';
 const ENV_BLOCK_START = '# >>> omnicell-router >>>';
 const ENV_BLOCK_END = '# <<< omnicell-router <<<';
 const FALLBACK_API_KEY = '***';
+const OCR_DESCRIPTION = 'OmniCellRouter';
+
+type JsonRecord = Record<string, any>;
+
+const isPlainRecord = (value: unknown): value is JsonRecord =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** True for a `modelDefinitions` entry written by this adapter. */
+function isOcrDefinition(value: unknown): boolean {
+  return isPlainRecord(value) && value.dialogDescription === OCR_DESCRIPTION;
+}
+
+/** Ids this adapter currently owns in `modelConfigs.modelDefinitions`. */
+function ownedModelIds(settings: unknown): string[] {
+  const defs = nestedValue(settings, ['modelConfigs', 'modelDefinitions']);
+  if (!isPlainRecord(defs)) return [];
+  return Object.keys(defs).filter(id => isOcrDefinition(defs[id]));
+}
+
+/** A self resolution (`{ default: id }`, no contexts) written for an owned id. */
+function isSelfResolution(value: unknown, id: string): boolean {
+  return isPlainRecord(value) && value.default === id && value.contexts === undefined;
+}
 
 type SetupOptions = {
   port?: number;
@@ -138,6 +168,14 @@ function nestedValue(root: unknown, keys: string[]): unknown {
   return cur;
 }
 
+/** Delete a container key once our patches left it empty (no `{}` residue). */
+function pruneEmptyContainer(configPath: string, keys: string[]): void {
+  const current = nestedValue(readJsonc(configPath), keys);
+  if (isPlainRecord(current) && Object.keys(current).length === 0) {
+    patchJsonc(configPath, keys, undefined);
+  }
+}
+
 export class GeminiCliClientAdapter implements ClientAdapter {
   name = 'gemini-cli' as const;
   hookKind = 'config' as const;
@@ -176,17 +214,21 @@ export class GeminiCliClientAdapter implements ClientAdapter {
     const hooked = !settingsParseFailed && envBlock.hasBlock;
     let details: string;
     let main: string | undefined;
+    let ourIds: string[] = [];
 
     if (hooked) {
       const baseUrl = envBlock.vars.GOOGLE_GEMINI_BASE_URL || `http://127.0.0.1:${defaultGatewayPort()}`;
       const trustedNote = 'Gemini CLI reads ~/.gemini/.env only in trusted folders';
-      details = isPortFresh(baseUrl)
-        ? `Routed to OmniCellRouter gateway (${baseUrl}, 1 model); ${trustedNote}`
-        : `Routed via OCR gateway URL ${baseUrl} — current port is :${defaultGatewayPort()}, re-apply setup to refresh; ${trustedNote}`;
       if (settingsParsed) {
+        ourIds = ownedModelIds(settings);
         const name = nestedValue(settings, ['model', 'name']);
         if (typeof name === 'string' && name) main = name;
       }
+      // Older setups wrote no model list; they still carry the one main model.
+      const modelCount = ourIds.length || 1;
+      details = isPortFresh(baseUrl)
+        ? `Routed to OmniCellRouter gateway (${baseUrl}, ${modelCount} model(s)); ${trustedNote}`
+        : `Routed via OCR gateway URL ${baseUrl} — current port is :${defaultGatewayPort()}, re-apply setup to refresh; ${trustedNote}`;
     } else if (settingsParseFailed) {
       details = `Gemini CLI config exists but could not be parsed as JSON — fix it manually, then re-apply (${configPath})`;
     } else if (!exists && !envExists) {
@@ -197,6 +239,13 @@ export class GeminiCliClientAdapter implements ClientAdapter {
       details = 'Direct Gemini API connection (not routed through OmniCellRouter)';
     }
 
+    // A legacy hook (no model list yet) still reports its main slot; once the
+    // list exists the main value must be one of the owned ids.
+    const mainValue = hooked && main && (ourIds.length === 0 || ourIds.includes(main)) ? main : undefined;
+    const extraModels = hooked
+      ? ourIds.filter(id => !VIRTUAL_AUTO_IDS.has(id) && id !== mainValue)
+      : undefined;
+
     return {
       name: this.name,
       displayName: this.displayName,
@@ -205,8 +254,8 @@ export class GeminiCliClientAdapter implements ClientAdapter {
       hooked,
       backupExists,
       details,
-      modelSlots: [{ key: 'main', value: hooked ? main : undefined, default: 'auto' }],
-      extraModels: undefined,
+      modelSlots: [{ key: 'main', value: mainValue, default: 'auto' }],
+      extraModels,
       artifacts: [{ path: envPath, exists: envExists }],
     };
   }
@@ -215,14 +264,16 @@ export class GeminiCliClientAdapter implements ClientAdapter {
     const configPath = this.getConfigPath();
     const envPath = this.getEnvPath();
 
+    let existing: JsonRecord = {};
     if (fs.existsSync(configPath)) {
       const parsed = readJsonc(configPath);
-      if (parsed === undefined || parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (!isPlainRecord(parsed)) {
         return {
           success: false,
           message: `Could not parse Gemini CLI config at ${configPath} — fix it manually or remove it, then retry.`,
         };
       }
+      existing = parsed;
       createBackup(configPath);
     }
 
@@ -238,14 +289,48 @@ export class GeminiCliClientAdapter implements ClientAdapter {
     }
 
     const port = options?.port || defaultGatewayPort();
-    const main = options?.models?.main?.trim() || 'auto';
+    const { main, ids } = composeHookModelIds(options?.models?.main, options);
+    const meta = await resolveClientModelMeta(ids);
     const prevBlock = parseEnvBlock(envContent);
     const previousKey = prevBlock.hasBlock ? prevBlock.vars.GEMINI_API_KEY : undefined;
     const apiKey = options?.apiKey?.trim() || (previousKey && previousKey.trim()) || FALLBACK_API_KEY;
     const baseUrl = `http://127.0.0.1:${port}`;
 
+    // Merge the OCR model list into Gemini CLI's native definition registry:
+    // user-owned definitions survive, stale OCR-owned ones are dropped.
+    const existingConfigs = isPlainRecord(existing.modelConfigs) ? existing.modelConfigs : {};
+    const existingDefs = isPlainRecord(existingConfigs.modelDefinitions) ? existingConfigs.modelDefinitions : {};
+    const previousOwned = new Set(Object.keys(existingDefs).filter(id => isOcrDefinition(existingDefs[id])));
+    const definitions: JsonRecord = {};
+    for (const [id, def] of Object.entries(existingDefs)) {
+      if (isOcrDefinition(def)) continue;
+      definitions[id] = def;
+    }
+    for (const id of ids) {
+      const m = meta[id];
+      definitions[id] = {
+        displayName: hookDisplayName(id, m),
+        // `custom` keeps the entry in the manual `/model` list; the `auto`
+        // tier would pull in Gemini CLI's own auto-router description.
+        tier: 'custom',
+        family: 'custom',
+        isPreview: false,
+        isVisible: true,
+        dialogDescription: OCR_DESCRIPTION,
+      };
+    }
+    const existingRes = isPlainRecord(existingConfigs.modelIdResolutions) ? existingConfigs.modelIdResolutions : {};
+    const resolutions: JsonRecord = {};
+    for (const [id, res] of Object.entries(existingRes)) {
+      if (previousOwned.has(id) && isSelfResolution(res, id)) continue;
+      resolutions[id] = res;
+    }
+    for (const id of ids) resolutions[id] = { default: id };
+
     patchJsonc(configPath, ['security', 'auth', 'selectedType'], 'gemini-api-key');
     patchJsonc(configPath, ['model', 'name'], main);
+    patchJsonc(configPath, ['modelConfigs', 'modelDefinitions'], definitions);
+    patchJsonc(configPath, ['modelConfigs', 'modelIdResolutions'], resolutions);
 
     const blockLines = [
       ENV_BLOCK_START,
@@ -258,7 +343,7 @@ export class GeminiCliClientAdapter implements ClientAdapter {
 
     return {
       success: true,
-      message: `Gemini CLI configured to route via OCR (${baseUrl}, model: ${main}, key: ${apiKey === FALLBACK_API_KEY ? 'placeholder' : 'set'}).${describeBackup(configPath)}${describeBackup(envPath)} Gemini CLI reads ~/.gemini/.env only in trusted folders.`,
+      message: `Gemini CLI configured to route via OCR (${baseUrl}, ${ids.length} model(s), key: ${apiKey === FALLBACK_API_KEY ? 'placeholder' : 'set'}).${describeBackup(configPath)}${describeBackup(envPath)} Gemini CLI reads ~/.gemini/.env only in trusted folders.`,
     };
   }
 
@@ -310,7 +395,53 @@ export class GeminiCliClientAdapter implements ClientAdapter {
         if (nestedValue(data, ['model', 'name']) !== undefined) {
           patchJsonc(configPath, ['model', 'name'], undefined);
         }
-        settingsNote = '; removed OCR settings keys (security.auth.selectedType, model.name)';
+
+        // Strip only OCR-owned model list entries: user-defined models and
+        // user resolutions stay, stale OCR self-resolutions go with them.
+        const ocrIds = ownedModelIds(data);
+        const defs = nestedValue(data, ['modelConfigs', 'modelDefinitions']);
+        let strippedList = false;
+        if (ocrIds.length > 0 && isPlainRecord(defs)) {
+          const remaining: JsonRecord = {};
+          for (const [id, def] of Object.entries(defs)) {
+            if (!isOcrDefinition(def)) remaining[id] = def;
+          }
+          patchJsonc(
+            configPath,
+            ['modelConfigs', 'modelDefinitions'],
+            Object.keys(remaining).length ? remaining : undefined,
+          );
+          strippedList = true;
+        }
+        const resMap = nestedValue(data, ['modelConfigs', 'modelIdResolutions']);
+        if (isPlainRecord(resMap)) {
+          const remaining: JsonRecord = {};
+          let strippedRes = false;
+          for (const [id, res] of Object.entries(resMap)) {
+            if (ocrIds.includes(id) && isSelfResolution(res, id)) {
+              strippedRes = true;
+              continue;
+            }
+            remaining[id] = res;
+          }
+          if (strippedRes) {
+            patchJsonc(
+              configPath,
+              ['modelConfigs', 'modelIdResolutions'],
+              Object.keys(remaining).length ? remaining : undefined,
+            );
+            strippedList = true;
+          }
+        }
+        // Drop containers our edits emptied so no `{}` residue stays behind.
+        pruneEmptyContainer(configPath, ['security', 'auth']);
+        pruneEmptyContainer(configPath, ['security']);
+        pruneEmptyContainer(configPath, ['model']);
+        pruneEmptyContainer(configPath, ['modelConfigs', 'modelDefinitions']);
+        pruneEmptyContainer(configPath, ['modelConfigs', 'modelIdResolutions']);
+        pruneEmptyContainer(configPath, ['modelConfigs']);
+
+        settingsNote = `; removed OCR settings keys (security.auth.selectedType, model.name${strippedList ? ', model list' : ''})`;
         const after = readJsonc(configPath);
         if (!settingsRestored && isEmptyData(after)) {
           fs.rmSync(configPath, { force: true });

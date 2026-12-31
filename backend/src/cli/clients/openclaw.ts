@@ -11,7 +11,7 @@ import {
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { openclawConfigPath } from '../paths.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
 
 /**
  * Vendor-truth config resolution: `openclaw config file --json` prints the path
@@ -376,20 +376,6 @@ export class OpenClawClientAdapter implements ClientAdapter {
   }
 }
 
-/** Display name for the OpenClaw picker. Tier aliases (auto/lite/…) stay the
- *  bare alias — they are routing slots, and the registry's resolved backing
- *  model would name five slots identically. Registered ids are
- *  `<upstream>/<model>`, and one OCR provider entry serves many upstreams —
- *  five "GLM 5.3" rows are indistinguishable by name alone — so their display
- *  name carries the upstream namespace: "GLM 5.3 · zhipuai-coding-plan". */
-function displayName(id: string, meta: ClientModelMeta | undefined): string {
-  if (VIRTUAL_AUTO_IDS.has(id)) return id;
-  const name = meta?.name?.trim();
-  if (!name || name === id) return id;
-  const cut = id.lastIndexOf('/');
-  return cut > 0 ? `${name} · ${id.slice(0, cut)}` : name;
-}
-
 /**
  * One `models.providers.<id>.models[]` entry. Gateway metadata (display name,
  * context window, output cap, pricing, reasoning/input support) rides along
@@ -401,7 +387,7 @@ function displayName(id: string, meta: ClientModelMeta | undefined): string {
  * name carries the upstream namespace as a suffix: "GLM 5.3 · zhipuai-coding-plan".
  */
 function modelEntry(id: string, meta: ClientModelMeta | undefined): Record<string, any> {
-  const entry: Record<string, any> = { id, name: displayName(id, meta) };
+  const entry: Record<string, any> = { id, name: hookDisplayName(id, meta) };
   if (meta?.reasoning) entry.reasoning = true;
   if (meta?.input?.length) entry.input = [...meta.input];
   if (meta?.contextWindow) entry.contextWindow = meta.contextWindow;

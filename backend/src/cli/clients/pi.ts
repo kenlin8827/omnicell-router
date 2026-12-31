@@ -11,7 +11,7 @@ import {
   defaultGatewayPort,
 } from './base.js';
 import { ClientHookStatus, ClientModelSlot, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, piThinkingLevelMap, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, piThinkingLevelMap, resolveClientModelMeta } from './model-meta.js';
 
 /**
  * Provider key written into pi's `~/.pi/agent/models.json` — the key name
@@ -154,7 +154,7 @@ export async function buildModelEntries(ids: string[], contextWindow?: number): 
     if (!m) return { id, ...(contextWindow ? { contextWindow } : {}) };
     return {
       id,
-      name: m.name ?? id,
+      name: hookDisplayName(id, m),
       ...(m.contextWindow ? { contextWindow: m.contextWindow } : contextWindow ? { contextWindow } : {}),
       ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
       ...(m.reasoning ? { reasoning: true, thinkingLevelMap: m.thinkingLevelMap ?? piThinkingLevelMap() } : { reasoning: false }),

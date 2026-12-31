@@ -193,7 +193,8 @@ export type CoreWarningCode =
   | 'ca_trust_unknown'
   | 'proxy_not_running'
   | 'ide_running'
-  | 'ide_truststore_readonly';
+  | 'ide_truststore_readonly'
+  | 'exclusive_teardown';
 
 export interface ClientActionWarning {
   /** A `CoreWarningCode`, or a code the owning plugin declared in `warningLabels`. */
@@ -238,11 +239,12 @@ export interface ClientAdapter {
    */
   icon?: string;
   /**
-   * Hook ids this hook MUTUALLY EXCLUDES: setting this hook up tears the
-   * sibling down first, and the registry tears this hook down when one of the
-   * listed ids is set up (both directions need only ONE side to declare).
-   * Only ids that can actually be installed are legal; the pairing is
-   * consulted by the generic `setupClient` logic — never hardcoded per id.
+   * Hook ids this hook MUTUALLY EXCLUDES: setting this hook up tears any
+   * hooked sibling down once this hook's own setup succeeds (rolling this hook
+   * back if that teardown fails), and the registry applies the same rule when
+   * one of the listed ids is set up (both directions need only ONE side to
+   * declare). Only ids that can actually be installed are legal; the pairing
+   * is consulted by the generic `setupClient` logic — never hardcoded per id.
    */
   exclusiveWith?: readonly string[];
   /**

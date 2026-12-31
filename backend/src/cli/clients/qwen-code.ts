@@ -10,7 +10,7 @@ import {
   restoreBackup,
 } from './base.js';
 import { VIRTUAL_AUTO_IDS, type ClientHookStatus } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { patchJsonc, readJsonc } from '../../opencode/user-config.js';
 
 type JsonRecord = Record<string, any>;
@@ -177,7 +177,7 @@ export class QwenCodeClientAdapter implements ClientAdapter {
       const m = meta[id];
       const entry: JsonRecord = {
         model: id,
-        displayName: m?.name ?? id,
+        displayName: hookDisplayName(id, m),
       };
       if (m?.contextWindow) entry.contextWindow = m.contextWindow;
       if (m?.maxTokens) entry.maxOutputTokens = m.maxTokens;

@@ -9,7 +9,7 @@ import {
   describeBackup,
   restoreBackup,
 } from './base.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 
@@ -345,7 +345,7 @@ export class CrushClientAdapter implements ClientAdapter {
     ];
     for (const id of ids) {
       const m = meta[id];
-      const display = m?.name ?? id;
+      const display = hookDisplayName(id, m);
       const ctx = toPositiveInt(m?.contextWindow) ?? contextOverride;
       const output = toPositiveInt(m?.maxTokens);
       let line = `model add ${shellQuote(`${ROUTER_PROVIDER_ID}/${id}`)} --name ${shellQuote(display)}`;

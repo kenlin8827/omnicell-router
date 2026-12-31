@@ -4,14 +4,17 @@ import path from 'node:path';
 import {
   ClientAdapter,
   ClientActionResult,
+  ClientVersionProbe,
   createBackup,
   defaultGatewayPort,
   describeBackup,
+  probeClientVersionState,
   restoreBackup,
 } from './base.js';
 import { VIRTUAL_AUTO_IDS, type ClientHookStatus } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { patchJsonc, readJsonc } from '../../opencode/user-config.js';
+import { runtimeInstallState } from '../../runtime/metadata.js';
 
 /**
  * Antigravity config-file hook (ADR-0027 / ADR-0030).
@@ -94,12 +97,34 @@ function modelEntries(list: unknown): JsonRecord[] {
   return list.list.filter((item): item is JsonRecord => isPlainRecord(item));
 }
 
+/**
+ * Version fact for the Antigravity product when the CLI probe alone would
+ * misname it: the product also ships as the desktop app and the IDE, so a
+ * machine with either of those and no `agy` CLI is installed with an UNKNOWN
+ * version, never "not installed" (ADR-0047 §1). Returns undefined otherwise so
+ * the engine stamps the tri-state probe result.
+ */
+export function antigravityVersionFact(
+  probe: ClientVersionProbe,
+  installDetected: boolean,
+): ClientHookStatus['version'] | undefined {
+  if (probe.state !== 'missing' || !installDetected) return undefined;
+  return { current: null, state: 'unknown', meetsMin: false };
+}
+
 export class AntigravityClientAdapter implements ClientAdapter {
   name = 'antigravity' as const;
   hookKind = 'config' as const;
   displayName = 'Antigravity';
   /** The hook id names the product; the logo is the product's. */
   icon = 'antigravity';
+  /**
+   * Shared Antigravity CLI probe. A bare `agy` resolves through the runtime
+   * table's install dirs (`%LOCALAPPDATA%\agy\bin`, `~/.gemini/bin`), where the
+   * auto-updater drops the binary off PATH. Deliberately NO `updateSource`:
+   * Antigravity's `app-update.yml` manifest root answers 404 (ADR-0047 §3).
+   */
+  versionCmd = ['agy', '--version'];
 
   getConfigPath(): string {
     return resolveAntigravityConfigPath();
@@ -149,6 +174,11 @@ export class AntigravityClientAdapter implements ClientAdapter {
       details = 'Antigravity config present; not routed through OmniCellRouter';
     }
 
+    const version = antigravityVersionFact(
+      await probeClientVersionState(this.versionCmd),
+      runtimeInstallState(this.name).detected,
+    );
+
     return {
       name: this.name,
       displayName: this.displayName,
@@ -157,6 +187,7 @@ export class AntigravityClientAdapter implements ClientAdapter {
       hooked,
       backupExists,
       details,
+      ...(version ? { version } : {}),
       modelSlots: [{ key: 'main', value: mainValue, default: 'auto' }],
       extraModels,
     };
@@ -195,7 +226,7 @@ export class AntigravityClientAdapter implements ClientAdapter {
       const m = meta[id];
       const entry: JsonRecord = {
         modelId: id,
-        displayName: m?.name ?? id,
+        displayName: hookDisplayName(id, m),
       };
       // Antigravity rejects `maxOutputTokens` without a positive `maxTokens`
       // (total context window), so the output limit is written only alongside it.

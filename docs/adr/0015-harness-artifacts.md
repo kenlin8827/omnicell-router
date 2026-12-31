@@ -275,6 +275,27 @@ resolve time rather than guessed.
   the harness skills/MCP adapters only — those runtimes still have no harness adapter. The
   console then floats live activity above that catalog order with the two-factor sort (latest
   traffic `lastActiveAt`, then latest hook `lastSetupAt`, catalog order as the stable tie-break).
+- **Model list on every config hook that can carry one (amended 2026-12-31).** The shared
+  model-list editor renders for every config hook whose file has a model-list key. Gemini CLI's
+  hook writes the OCR ids into `~/.gemini/settings.json` as native definitions under
+  `modelConfigs.modelDefinitions` (`tier: 'custom'`, `isVisible: true`, `dialogDescription:
+  'OmniCellRouter'` as the ownership marker) so they appear in the `/model` dialog, plus self
+  resolutions `modelConfigs.modelIdResolutions[id] = { default: id }` that stop Gemini CLI's
+  built-in `auto` / `pro` / `flash` aliases from rewriting an id elsewhere; `model.name` stays the
+  default. Setup keeps user-owned definitions and drops stale OCR ones; teardown strips only
+  OCR-marked definitions and their self resolutions. Gemini CLI reads `modelConfigs` at startup,
+  so a restart is required. Antigravity's config hook already carries its `models.list` (ADR-0027
+  amendment). Every config hook that writes a model row resolves its picker label through the
+  shared `hookDisplayName` (`model-meta.ts`): Antigravity, Gemini CLI, OpenClaw, Pi, OMP, Kilo
+  Code, Mimocode, Crush, Factory AI Droid, Qwen Code, MiniMax Code, Zed Editor, VS Code and Cline
+  (VS Code keeps its own friendly alias labels ahead of the helper). A client that draws only the
+  label and never the id would otherwise stack identical rows: every tier alias inherits its
+  leader model's catalog name, and one OCR provider entry serves many upstreams. Tier aliases keep
+  their bare routing-slot id; a provider-qualified id appends its upstream namespace
+  (`GLM-5.3-Flash · workbuddy-cn`); an unresolved or id-equal name stays the bare id. The remaining
+  clients have no model-list key upstream — Claude Code's five role
+  slots, Browser Kitten's two slots and Free Code's single `model` scalar — so they keep per-slot
+  pickers and never claim `supportsModelList`.
 - **Roots are measured through this process.** `adapter.skillRoots(ctx, scope)` answers candidate roots
   with `origin: 'default' | 'env-override'` and a precedence index; `OPENCODE_CONFIG_DIR` relocates
   opencode's root and `PI_CONFIG_DIR` relocates omp's (`DSH_HOME` relocates dsh's user skills

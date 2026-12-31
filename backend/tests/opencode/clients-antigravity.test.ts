@@ -5,15 +5,17 @@ import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import {
   AntigravityClientAdapter,
+  antigravityVersionFact,
   resolveAntigravityConfigPath,
 } from '../../src/cli/clients/antigravity.js';
 import { defaultGatewayPort } from '../../src/cli/clients/base.js';
+import { RUNTIME_METADATA } from '../../src/runtime/metadata.js';
 import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import { VIRTUAL_AUTO_IDS } from '../../src/cli/types.js';
 import { loadConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
-import type { CatalogProviderRecord } from '../../src/opencode/catalog/types.js';
+import type { CatalogModel, CatalogProviderRecord } from '../../src/opencode/catalog/types.js';
 
 function injectCatalog(models: CatalogProviderRecord['models']): void {
   const stub = {
@@ -103,16 +105,19 @@ describe('Antigravity client adapter — config hook', () => {
     ]);
     expect(cfg.models.list[0]).toEqual({
       modelId: 'prov/vision',
-      displayName: 'Vision Pro',
+      displayName: 'Vision Pro · prov',
       maxTokens: 200000,
       maxOutputTokens: 8192,
       supportsThinking: true,
       supportsImages: true,
     });
     // No context window means no maxTokens/maxOutputTokens; booleans omitted unless true.
-    expect(cfg.models.list[3]).toEqual({ modelId: 'prov/plain', displayName: 'Plain' });
-    // Virtual aliases carry id + display name and the declared thinking fact.
+    expect(cfg.models.list[3]).toEqual({ modelId: 'prov/plain', displayName: 'Plain · prov' });
+    // Virtual aliases stay their bare routing-slot id as the picker name — the
+    // resolved leader model would name every tier identically.
     expect(cfg.models.list[1].modelId).toBe('lite');
+    expect(cfg.models.list[1].displayName).toBe('lite');
+    expect(cfg.models.list[2].displayName).toBe('plus');
     expect(cfg.models.list[1].supportsThinking).toBe(true);
     expect(cfg.models.list[1].supportsImages).toBeUndefined();
     expect(cfg.models.list[1].maxOutputTokens).toBeUndefined();
@@ -130,7 +135,7 @@ describe('Antigravity client adapter — config hook', () => {
       await adapter.setup({ port: gwPort, models: { main: 'prov/big' }, apiKey: 'ocr-key', virtualModels: [] });
       return readJson().models.list[0];
     })();
-    expect(withoutOutput).toEqual({ modelId: 'prov/big', displayName: 'Big', maxTokens: 128000 });
+    expect(withoutOutput).toEqual({ modelId: 'prov/big', displayName: 'Big · prov', maxTokens: 128000 });
     expect(withoutOutput.maxOutputTokens).toBeUndefined();
   });
 
@@ -164,6 +169,77 @@ describe('Antigravity client adapter — config hook', () => {
     const status = await adapter.getStatus();
     expect(status.details).toContain('stale');
     expect(status.details).toContain('re-apply setup');
+  });
+
+  it('picker display names stay unique: tier aliases keep their id, provider ids carry the upstream namespace', async () => {
+    const stub = {
+      getModel: () => undefined,
+      getModelsByUpstreamName: () => [],
+      getCombos: () => [],
+      getVariantExposures: () => [],
+    } as unknown as ProviderRegistry;
+    const deps: GatewayMetaDeps = {
+      registry: stub,
+      catalogList: async () => [
+        {
+          id: 'acme', custom: true, connected: true, sources: [],
+          models: [{ id: 'glm-5.3-flash', name: 'GLM-5.3-Flash' } as any],
+        },
+        {
+          id: 'zeta', custom: true, connected: true, sources: [],
+          models: [{ id: 'glm-5.3-flash', name: 'GLM-5.3-Flash' } as any],
+        },
+      ],
+    };
+    setGatewayMetaDeps(() => deps);
+    const gwPort = defaultGatewayPort();
+
+    await adapter.setup({
+      port: gwPort,
+      models: { main: 'acme/glm-5.3-flash' },
+      apiKey: 'ocr-key',
+      virtualModels: ['plus', 'lite'],
+      extraModels: ['zeta/glm-5.3-flash'],
+    });
+
+    const list = readJson().models.list;
+    expect(list.map((m: any) => m.modelId)).toEqual([
+      'acme/glm-5.3-flash', 'lite', 'plus', 'zeta/glm-5.3-flash',
+    ]);
+    expect(list.map((m: any) => m.displayName)).toEqual([
+      'GLM-5.3-Flash · acme', 'lite', 'plus', 'GLM-5.3-Flash · zeta',
+    ]);
+    expect(new Set(list.map((m: any) => m.displayName)).size).toBe(list.length);
+  });
+
+  it('appends the registering provider to a bare id resolved through the registry', async () => {
+    const stub = {
+      getModel: (id: string) => id === 'legacy-model'
+        ? { id: 'legacy-model', provider: 'acme', upstreamModel: 'up-legacy' }
+        : undefined,
+      getModelsByUpstreamName: () => [],
+      getCombos: () => [],
+      getVariantExposures: () => [],
+    } as unknown as ProviderRegistry;
+    const deps: GatewayMetaDeps = {
+      registry: stub,
+      catalogList: async () => [{
+        id: 'acme', custom: true, connected: true, sources: [],
+        models: [{ id: 'legacy-model', name: 'Legacy' } satisfies CatalogModel],
+      }],
+    };
+    setGatewayMetaDeps(() => deps);
+
+    await adapter.setup({
+      port: defaultGatewayPort(),
+      models: { main: 'legacy-model' },
+      apiKey: 'ocr-key',
+      virtualModels: [],
+    });
+
+    const entry = readJson().models.list[0];
+    expect(entry.modelId).toBe('legacy-model');
+    expect(entry.displayName).toBe('Legacy · acme');
   });
 
   it('writes a placeholder key when no key is supplied and the config is new', async () => {
@@ -395,5 +471,45 @@ describe('Antigravity proxy mode — exclusivity with the config hook', () => {
     const pluginAdapter = new mod.AntigravityProxyClientAdapter({ ocrHome: () => 'x' } as any);
     expect(pluginAdapter.name).toBe('antigravity-proxy');
     expect([...pluginAdapter.exclusiveWith]).toContain('antigravity');
+  });
+});
+
+describe('Antigravity version and install detection', () => {
+  it('the config hook declares the shared agy probe and no unverified update source', () => {
+    const adapter = new AntigravityClientAdapter();
+    expect(adapter.versionCmd).toEqual(['agy', '--version']);
+    expect(adapter.updateSource).toBeUndefined();
+  });
+
+  it('keeps a desktop/IDE-only install unknown instead of not installed', () => {
+    expect(antigravityVersionFact({ state: 'missing', version: null }, true)).toEqual({
+      current: null,
+      state: 'unknown',
+      meetsMin: false,
+    });
+    expect(antigravityVersionFact({ state: 'missing', version: null }, false)).toBeUndefined();
+    expect(antigravityVersionFact({ state: 'ok', version: '1.6.1' }, true)).toBeUndefined();
+    expect(antigravityVersionFact({ state: 'unknown', version: null }, true)).toBeUndefined();
+  });
+
+  it('the runtime metadata row carries the same probe and the hook config file', () => {
+    const meta = RUNTIME_METADATA.antigravity;
+    expect(meta.versionCmd).toEqual(['agy', '--version']);
+    expect(meta.config[0]).toBe(resolveAntigravityConfigPath());
+    expect(meta.config).toContain(path.join(path.dirname(resolveAntigravityConfigPath()), 'mcp_config.json'));
+  });
+
+  it('the proxy hook reports unknown (never missing) without an agy banner when installed', async () => {
+    const adapterPath = path.resolve(import.meta.dirname, '../../../plugins/antigravity-gateway/adapter.ts');
+    if (!fs.existsSync(adapterPath)) return; // fresh checkout ships no plugins
+    const mod = await import('../../../plugins/antigravity-gateway/adapter.ts');
+    expect(mod.antigravityProxyVersionFact(true, null)).toEqual({
+      current: null,
+      state: 'unknown',
+      meetsMin: false,
+    });
+    expect(mod.antigravityProxyVersionFact(false, null)).toBeUndefined();
+    expect(mod.antigravityProxyVersionFact(true, '1.6.1')).toBeUndefined();
+    expect(mod.antigravityProxyVersionFact(false, '1.6.1')).toBeUndefined();
   });
 });

@@ -137,7 +137,7 @@ describe('Crush client adapter — crushrc managed block', () => {
     });
     const raw = fs.readFileSync(configPath, 'utf8');
     expect(raw).toContain(
-      "model add 'omnicell-router/prov/thinker' --name 'Thinker 9000' --context-window 64000 --default-max-tokens 4096"
+      "model add 'omnicell-router/prov/thinker' --name 'Thinker 9000 · prov' --context-window 64000 --default-max-tokens 4096"
     );
     expect(raw).toContain("model large 'omnicell-router/prov/thinker'");
     expect(raw).toContain("model small 'omnicell-router/prov/thinker'");
