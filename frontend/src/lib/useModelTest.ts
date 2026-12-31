@@ -95,8 +95,13 @@ export const apiErrorText = (err: unknown, providerId: string, t: TFn): string =
       credential: (e.body as any)?.credentialId ?? '',
       protocol: (e.body as any)?.protocol ?? '',
     });
-  if (code === 'pull_unreachable')
-    return t('op.probeUnreachable', { url: (e.body as any)?.url ?? '?', cause: (e.body as any)?.cause ?? '?' });
+  if (code === 'pull_unreachable') {
+    const b = (e.body ?? {}) as { url?: string; cause?: string };
+    if (b.url && b.cause) return t('op.probeUnreachable', { url: b.url, cause: b.cause });
+    // Older/partial producers may omit url or cause — surface the real server
+    // text instead of an unhelpful `Cannot reach ?: ?`.
+    return b.cause || e.message || String(err);
+  }
   if (code === 'pull_non_json') return t('op.pullNonJson', { url: (e.body as any)?.url ?? '?' });
   if (code === 'pull_http') {
     const b = (e.body ?? {}) as { url?: string; httpStatus?: number; upstreamBody?: string };
