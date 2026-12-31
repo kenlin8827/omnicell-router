@@ -11,6 +11,8 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
+import { Dialog } from '../components/Dialog';
+import { RadioGroup } from '../components/RadioGroup';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
 import { modelDisplayName, modelMark, modelRefParts } from '../lib/model-options';
 import { ProviderChip } from '../components/ProviderChip';
@@ -86,12 +88,14 @@ export const GuardrailsPage: React.FC = () => {
   const [breakerPageSize, setBreakerPageSize] = useState(BREAKER_PAGE_SIZE);
   const [isResetting, setIsResetting] = useState(false);
   const [resettingModel, setResettingModel] = useState<string | null>(null);
-  // Trip/reset panel — keyed by the card's own key.
-  const [tripPanelKey, setTripPanelKey] = useState<string | null>(null);
+  // Trip dialog — keyed by the card's own key; the card is looked up live from
+  // allItems so the 3s status poll never leaves a stale snapshot behind.
+  const [tripKey, setTripKey] = useState<string | null>(null);
   const [tripReason, setTripReason] = useState('');
   const [trippingKey, setTrippingKey] = useState<string | null>(null);
-  // Panel scope — 'model' keeps the legacy whole-model request shape.
+  // Dialog scope — 'model' keeps the legacy whole-model request shape.
   const [tripScope, setTripScope] = useState<BreakerTripScope>('model');
+  const [tripDurationMs, setTripDurationMs] = useState(TRIP_PRESETS[0].ms);
   const [resettingScope, setResettingScope] = useState(false);
   const [resettingCard, setResettingCard] = useState<string | null>(null);
   // Credential roster source: the bound store's masked credentials, fetched once
@@ -130,19 +134,21 @@ export const GuardrailsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openTripPanel = (c: ModelCredentialCard) => {
-    setTripPanelKey(c.key);
+  const openTripDialog = (c: ModelCredentialCard) => {
+    setTripKey(c.key);
     setTripReason('');
+    setTripDurationMs(TRIP_PRESETS[0].ms);
     // Single-credential columns (store chain of 1, or the config-baked key)
     // route through the no-prefix path — only the model breaker gates them.
     setTripScope(c.chainLen >= 2 ? 'model_credential' : 'model');
     loadStoreCredentials();
   };
 
-  const closeTripPanel = () => {
-    setTripPanelKey(null);
+  const closeTripDialog = () => {
+    setTripKey(null);
     setTripReason('');
     setTripScope('model');
+    setTripDurationMs(TRIP_PRESETS[0].ms);
   };
 
   const { testingIds, testResults, testOne, isBusy } = useModelTest();
@@ -176,6 +182,19 @@ export const GuardrailsPage: React.FC = () => {
       ),
     [modelBreakers, modelCredentialBreakers, storeCredentials, status, t]
   );
+
+  const tripCard = tripKey ? allItems.find((c) => c.key === tripKey) ?? null : null;
+  /** Blast-radius preview for the trip dialog: the model × credential cards the
+   *  chosen scope covers. Mirrors what the server walks: model = every
+   *  credential of the model; provider_credential = every model of the provider
+   *  on that credential; provider = every card of the provider. */
+  const tripAffected = useMemo(() => {
+    if (!tripCard) return 0;
+    if (tripScope === 'model') return allItems.filter((c) => c.modelId === tripCard.modelId).length;
+    if (tripScope === 'model_credential') return 1;
+    if (tripScope === 'provider_credential') return allItems.filter((c) => c.provider === tripCard.provider && c.prefix === tripCard.prefix).length;
+    return allItems.filter((c) => c.provider === tripCard.provider).length;
+  }, [allItems, tripCard, tripScope]);
 
   // KPI counters aligned with the tabs: derived from the CARDS via
   // effectiveState (tuple truth + takedowns), never from the two payload
@@ -352,9 +371,9 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Trip from a model-credential card at the panel's chosen scope. The card supplies the
+  /** Trip from the dialog's target card at the chosen scope. The card supplies the
    *  targets — model/provider_credential for the narrow scopes, provider for the
-   *  host-level takedown; the panel only picks the blast radius. */
+   *  host-level takedown; the dialog only picks the blast radius. */
   const handleTrip = async (c: ModelCredentialCard, cooldownMs: number) => {
     const scope = tripScope;
     setTrippingKey(c.key);
@@ -369,7 +388,7 @@ export const GuardrailsPage: React.FC = () => {
         toast.success(t('guardrails.tripScopeSuccess', { scope: t(SCOPE_LABEL_KEY[scope]), n: res.affected ?? 0 }));
       }
       loadStoreCredentials(true); // takedown badges / roster refresh
-      closeTripPanel();
+      closeTripDialog();
       void refreshStatus?.(); // immediate card refresh — don't wait for the 3s poll
     } catch (err: any) {
       toast.error(t('guardrails.tripFailed') + err.message);
@@ -378,7 +397,7 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Scoped reset from an open panel — the undo door for a model_credential/provider_credential/provider trip. */
+  /** Scoped reset from the trip dialog — the undo door for a model_credential/provider_credential/provider trip. */
   const handleResetScope = async (c: ModelCredentialCard) => {
     const scope = tripScope;
     if (scope === 'model') return;
@@ -745,114 +764,59 @@ export const GuardrailsPage: React.FC = () => {
             {cooldown > 0 && <span style={{ color: 'var(--accent-amber)', whiteSpace: 'nowrap' }}>{formatCooldown(cooldown)}</span>}
           </div>
 
-          {tripPanelKey === c.key ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px dashed var(--card-border)' }}>
-              {/* Single-credential columns hide model_credential/provider_credential (they
-                  collapse onto the model tuple) but keep provider — a host-level
-                  takedown is a distinct blast radius even for a chainless provider. */}
-              <span
-                style={{ display: 'inline-flex' }}
-                title={c.chainLen >= 2 ? t('guardrails.tripScopeTip') : `${t('guardrails.singleCredHint')} ${t('guardrails.tripScopeTip')}`}
+          <div style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'center', gap: '6px', minHeight: '26px', flexWrap: 'wrap', marginTop: 'auto' }}>
+            {pTest && (
+              <button
+                className="btn btn-sm"
+                style={{ whiteSpace: 'nowrap' }}
+                disabled={isBusy}
+                onClick={() => testOne(pTest)}
+                title={c.synthetic ? undefined : t('op.credentialTestTip')}
               >
-                <Combobox
-                  value={tripScope}
-                  onChange={(v) => setTripScope((TRIP_SCOPES as string[]).includes(v) ? (v as BreakerTripScope) : 'model')}
-                  options={c.chainLen >= 2 ? scopeOptions : scopeOptions.filter((o) => o.value === 'model' || o.value === 'provider')}
-                  style={{ fontSize: 'var(--text-xs)', padding: '4px 8px', width: '160px' }}
-                  panelMinWidth={210}
-                />
-              </span>
-              <input
-                type="text"
-                className="input"
-                aria-label={t('guardrails.tripReasonPlaceholder')}
-                style={{ fontSize: 'var(--text-sm)', padding: '6px 10px' }}
-                placeholder={t('guardrails.tripReasonPlaceholder')}
-                value={tripReason}
-                onChange={(e) => setTripReason(e.target.value)}
-              />
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                {TRIP_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    className="btn btn-sm btn-primary"
-                    disabled={trippingKey === c.key}
-                    onClick={() => handleTrip(c, p.ms)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-                {tripScope !== 'model' && (
-                  <button
-                    className="btn btn-sm"
-                    disabled={resettingScope || trippingKey === c.key}
-                    onClick={() => handleResetScope(c)}
-                    title={t('guardrails.tripScopeTip')}
-                  >
-                    <RotateCcw size={ICON_SIZE['xs']} />
-                    <span>{resettingScope ? t('guardrails.resetting') : t('guardrails.resetScope')}</span>
-                  </button>
-                )}
-                <button className="btn btn-sm" onClick={closeTripPanel}>
-                  {t('guardrails.tripCancel')}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'center', gap: '6px', minHeight: '26px', flexWrap: 'wrap', marginTop: 'auto' }}>
-              {pTest && (
-                <button
-                  className="btn btn-sm"
-                  style={{ whiteSpace: 'nowrap' }}
-                  disabled={isBusy}
-                  onClick={() => testOne(pTest)}
-                  title={c.synthetic ? undefined : t('op.credentialTestTip')}
-                >
-                  {testing ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
-                  <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
-                </button>
-              )}
-              {cardTripped ? (
-                <button
-                  className="btn btn-sm"
-                  disabled={resettingCard === c.key}
-                  onClick={() => handleRecoverCard(c)}
-                  title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
-                >
-                  <RotateCcw size={ICON_SIZE['xs']} />
-                  <span>
-                    {resettingCard === c.key
-                      ? t('guardrails.resetting')
-                      : c.snap?.scope === 'model'
-                        ? t('guardrails.resetModelLevel')
-                        : c.snap?.scope === 'provider'
-                          ? t('guardrails.resetProviderScope')
-                          : c.snap?.scope === 'provider_credential'
-                            ? t('guardrails.resetProviderCredentialScope')
-                            : t('guardrails.resetOne')}
-                  </span>
-                </button>
-              ) : modelTripped ? (
-                <button
-                  className="btn btn-sm"
-                  disabled={resettingModel === c.modelId}
-                  onClick={() => handleResetOne(c.modelId)}
-                  title={t('guardrails.modelLevel')}
-                >
-                  <RotateCcw size={ICON_SIZE['xs']} />
-                  <span>{resettingModel === c.modelId ? t('guardrails.resetting') : t('guardrails.resetModelLevel')}</span>
-                </button>
-              ) : (
-                <button
-                  className="btn btn-sm"
-                  onClick={() => openTripPanel(c)}
-                >
-                  <Ban size={ICON_SIZE['xs']} />
-                  <span>{t('guardrails.tripOne')}</span>
-                </button>
-              )}
-            </div>
-          )}
+                {testing ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
+                <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
+              </button>
+            )}
+            {cardTripped ? (
+              <button
+                className="btn btn-sm"
+                disabled={resettingCard === c.key}
+                onClick={() => handleRecoverCard(c)}
+                title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
+              >
+                <RotateCcw size={ICON_SIZE['xs']} />
+                <span>
+                  {resettingCard === c.key
+                    ? t('guardrails.resetting')
+                    : c.snap?.scope === 'model'
+                      ? t('guardrails.resetModelLevel')
+                      : c.snap?.scope === 'provider'
+                        ? t('guardrails.resetProviderScope')
+                        : c.snap?.scope === 'provider_credential'
+                          ? t('guardrails.resetProviderCredentialScope')
+                          : t('guardrails.resetOne')}
+                </span>
+              </button>
+            ) : modelTripped ? (
+              <button
+                className="btn btn-sm"
+                disabled={resettingModel === c.modelId}
+                onClick={() => handleResetOne(c.modelId)}
+                title={t('guardrails.modelLevel')}
+              >
+                <RotateCcw size={ICON_SIZE['xs']} />
+                <span>{resettingModel === c.modelId ? t('guardrails.resetting') : t('guardrails.resetModelLevel')}</span>
+              </button>
+            ) : (
+              <button
+                className="btn btn-sm"
+                onClick={() => openTripDialog(c)}
+              >
+                <Ban size={ICON_SIZE['xs']} />
+                <span>{t('guardrails.tripOne')}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -998,6 +962,99 @@ export const GuardrailsPage: React.FC = () => {
           onPageSizeChange={(s) => { setBreakerPageSize(s); setBreakerPage(1); }}
         />
       </div>
+      {tripCard ? (
+        <Dialog
+          title={t('guardrails.tripDialogTitle')}
+          subtitle={(
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontFamily: FONT_MONO, color: 'var(--text-main)', fontSize: 'var(--text-sm)' }}>
+                {modelDisplayName(tripCard.modelId, modelNameById[tripCard.modelId])}
+              </span>
+              {tripCard.provider && <ProviderChip ns={tripCard.provider} plain />}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-main)', fontWeight: 'var(--font-semibold)' }}>
+                <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+                <span>{tripCard.label}</span>
+              </span>
+            </span>
+          )}
+          onClose={closeTripDialog}
+          closeLabel={t('common.close')}
+          closeDisabled={trippingKey !== null}
+          width={520}
+          footerLeft={tripScope !== 'model' ? (
+            <button
+              className="btn btn-sm"
+              disabled={resettingScope || trippingKey !== null}
+              onClick={() => handleResetScope(tripCard)}
+              title={t('guardrails.tripScopeTip')}
+            >
+              <RotateCcw size={ICON_SIZE['xs']} />
+              <span>{resettingScope ? t('guardrails.resetting') : t('guardrails.resetScope')}</span>
+            </button>
+          ) : undefined}
+          footerRight={(
+            <>
+              <button className="btn btn-sm" disabled={trippingKey !== null} onClick={closeTripDialog}>
+                {t('guardrails.tripCancel')}
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={trippingKey !== null}
+                onClick={() => handleTrip(tripCard, tripDurationMs)}
+              >
+                <Ban size={ICON_SIZE['xs']} />
+                <span>{t('guardrails.tripConfirm')}</span>
+              </button>
+            </>
+          )}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {t('guardrails.tripScopeLabel')}
+              </span>
+              {/* Single-credential columns hide model_credential/provider_credential (they
+                  collapse onto the model tuple) but keep provider — a host-level
+                  takedown is a distinct blast radius even for a chainless provider. */}
+              <span style={{ display: 'inline-flex' }}>
+                <Combobox
+                  value={tripScope}
+                  onChange={(v) => setTripScope((TRIP_SCOPES as string[]).includes(v) ? (v as BreakerTripScope) : 'model')}
+                  options={tripCard.chainLen >= 2 ? scopeOptions : scopeOptions.filter((o) => o.value === 'model' || o.value === 'provider')}
+                  style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '100%', maxWidth: 320 }}
+                  panelMinWidth={210}
+                />
+              </span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {tripCard.chainLen >= 2 ? t('guardrails.tripScopeTip') : `${t('guardrails.singleCredHint')} ${t('guardrails.tripScopeTip')}`}
+              </span>
+              <span style={{ fontSize: 'var(--text-xs)', color: tripScope === 'model' ? 'var(--text-dim)' : 'var(--accent-amber)' }}>
+                {t('guardrails.tripBlastRadius', { n: tripAffected })}
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {t('guardrails.tripDurationLabel')}
+              </span>
+              <RadioGroup
+                value={String(tripDurationMs)}
+                onChange={(v) => setTripDurationMs(Number(v))}
+                options={TRIP_PRESETS.map((p) => ({ value: String(p.ms), label: p.label }))}
+                ariaLabel={t('guardrails.tripDurationLabel')}
+              />
+            </div>
+            <input
+              type="text"
+              className="input"
+              aria-label={t('guardrails.tripReasonPlaceholder')}
+              style={{ fontSize: 'var(--text-sm)', padding: '6px 10px' }}
+              placeholder={t('guardrails.tripReasonPlaceholder')}
+              value={tripReason}
+              onChange={(e) => setTripReason(e.target.value)}
+            />
+          </div>
+        </Dialog>
+      ) : null}
     </div>
   );
 };

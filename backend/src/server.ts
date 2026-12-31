@@ -1912,7 +1912,12 @@ export function createServer(
         registry.getCredentialChain(row.currentProvider ?? ''),
         row.boundKeyHashPrefix
       );
-      return { ...row, ...(bound.label ? { boundCredentialLabel: bound.label } : {}), ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}) };
+      return {
+        ...row,
+        ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+        ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
+        ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
+      };
     });
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
@@ -2077,6 +2082,7 @@ export function createServer(
       firstUserMessage: session.firstUserMessage ?? sessionTitleOf(traces),
       ...execution,
       ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+      ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
       ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
       traceCount: traces.length,
       recentTraces: traces.slice(-5),

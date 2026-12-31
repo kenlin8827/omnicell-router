@@ -2150,10 +2150,16 @@ export interface SessionRecord {
   boundAt?: number;
   /**
    * Operator label of the bound credential, resolved server-side from the
-   * live registry chain. Absent = unnamed or the credential left the chain —
-   * render `boundKeyHashPrefix` instead.
+   * live registry chain. Absent = unlabeled or the credential left the chain —
+   * render `boundCredentialMaskedKey`, else `boundKeyHashPrefix`.
    */
   boundCredentialLabel?: string;
+  /**
+   * Display-safe masked form of the bound credential's key, resolved
+   * server-side from the live registry chain. Shown when `boundCredentialLabel`
+   * is absent (before falling back to `boundKeyHashPrefix`).
+   */
+  boundCredentialMaskedKey?: string;
   /**
    * True when the bound credential is this machine's own CLI login: its name is fixed
    * and it has no stored label, so `boundCredentialLabel` is absent for it and the
@@ -10816,12 +10822,14 @@ export interface FailureEvent {
   keyHashPrefix?: string;
   /** Operator-set label of `keyHashPrefix`, joined from the provider's LIVE
    *  credential chain by the GET route at read time (backend
-   *  `FailureEvent.credentialLabel`). Absent = unnamed, or the credential is no
-   *  longer in that provider's chain — render the localized unnamed placeholder. */
+   *  `FailureEvent.credentialLabel`). Absent = unlabeled, or the credential is
+   *  no longer in that provider's chain — the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`. */
   credentialLabel?: string;
-  /** Display-safe masked key of that credential (`maskSecret()` output) —
-   *  hover-tooltip detail only, never the cell text — backend
-   *  `FailureEvent.credentialMaskedKey`. Absent when no chain entry matched. */
+  /** Display-safe masked key of that credential (`maskSecret()` output) — shown
+   *  when the credential has no operator label (fallback before `#prefix`) and
+   *  included in the hover tooltip — backend `FailureEvent.credentialMaskedKey`.
+   *  Absent when no chain entry matched. */
   credentialMaskedKey?: string;
   /** True when that credential is this machine's own CLI login (fixed name, no
    *  operator label) — backend `FailureEvent.credentialMachineLogin`. */

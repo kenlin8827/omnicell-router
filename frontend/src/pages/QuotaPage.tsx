@@ -12,7 +12,7 @@ import {
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur, fmtLatency } from '../lib/format';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../lib/defaults';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Dialog } from '../components/Dialog';
 import { SegGroup } from '../components/SegGroup';
@@ -340,11 +340,11 @@ export const QuotaPage: React.FC = () => {
     (row: ProviderCredentialQuotaRow): string => {
       // The machine login's row names itself: the backend flags it (`machineLogin`)
       // because it has no stored row and no label. Everything else goes through the
-      // ONE resolver, with the masked key as this surface's fallback (it has a key
-      // column, not an "unnamed" placeholder).
+      // ONE resolver, falling back to the masked key then `#prefix` (then the
+      // localized placeholder), never a bare "unnamed" wall.
       if (row.keyHashPrefix === CLI_LOGIN_QUOTA_PREFIX) return t('quotaPage.cliLogin');
       return credentialDisplayName(row, {
-        unnamed: row.maskedKey || `#${row.keyHashPrefix.slice(0, 6)}`,
+        unnamed: credentialFallbackName(row, t('op.credentialUnnamed')),
         machineLogin: t('op.credentialMachineLogin'),
       });
     },
@@ -363,7 +363,7 @@ export const QuotaPage: React.FC = () => {
       rows = rows.filter((r) =>
         // The visible name participates too, or a row whose name is generated (the
         // machine login) could never be found by what the operator reads.
-        `${r.providerId} ${r.keyHashPrefix} ${r.label ?? ''} ${credentialName(r)}`.toLowerCase().includes(needle)
+        `${r.providerId} ${r.keyHashPrefix} ${r.maskedKey ?? ''} ${r.label ?? ''} ${credentialName(r)}`.toLowerCase().includes(needle)
       );
     }
     // Urgency-first ordering (shared with the sidebar peek): the scarcest
@@ -525,7 +525,7 @@ export const QuotaPage: React.FC = () => {
                       <div style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.providerId}>
                         {row.providerId}
                       </div>
-                      <div style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${credentialName(row)} · #${row.keyHashPrefix}`}>
+                      <div style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={[credentialName(row), row.maskedKey && row.maskedKey !== credentialName(row) ? row.maskedKey : null, `#${row.keyHashPrefix}`].filter(Boolean).join(' · ')}>
                         {credentialName(row)}
                       </div>
                     </div>

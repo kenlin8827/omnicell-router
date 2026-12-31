@@ -62,10 +62,22 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥', machineLogin: 
   const c1 = cards.find((c) => c.prefix === 'k1')!;
   const c2 = cards.find((c) => c.prefix === 'k2')!;
   check('labeled row keeps its label', c1.label === 'Z-1 主力');
-  check('unlabeled row reads 未命名, never the credentialId', c2.label === '未命名');
+  check('unlabeled row falls back to #prefix, never the credentialId', c2.label === '#k2');
   check('model-credential breaker joins its card (snapSource=model_credential)', c1.snap === mc && c1.snapSource === 'model_credential');
   check('healthy sibling has no snap but keeps modelSnap', c2.snap === undefined && c2.modelSnap === model);
   check('healthy sibling stays CLOSED (fold never paints)', effectiveState(c2) === 'CLOSED');
+}
+// --- unlabeled row prefers its masked key over the prefix --------------------
+{
+  const model = snap({ modelId: 'p/m', provider: 'p' });
+  const cards = buildModelCredentialCards(
+    [model],
+    [],
+    [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1', maskedKey: 'sk-••••1234' })],
+    [],
+    LABELS
+  );
+  check('unlabeled row with a masked key shows the masked key', cards[0].label === 'sk-••••1234');
 }
 // --- single-account real-prefix tuple joins the card -------------------------
 {

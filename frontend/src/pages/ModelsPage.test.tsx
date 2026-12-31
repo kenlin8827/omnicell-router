@@ -9,7 +9,7 @@
  * missing switch. These tests pin the escape hatch's presence, not the axis pills'.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const listModels = vi.fn();
@@ -37,38 +37,17 @@ import { ConfirmProvider } from '../components/ConfirmProvider';
 import type { OpenCodeModelView } from '../lib/api';
 
 // jsdom ships no ResizeObserver, and `ScrollTable` (the page's default view) measures its
-// body through one — same stub as `FailuresPage.test.tsx`. The callbacks and their targets
-// are kept so a test can drive the table host's width (the source column's gate).
-const resizeObservers: { cb: ResizeObserverCallback; targets: Element[] }[] = [];
+// body through one — same stub as `FailuresPage.test.tsx`.
 if (!('ResizeObserver' in globalThis)) {
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      private readonly record: { cb: ResizeObserverCallback; targets: Element[] };
-      constructor(cb: ResizeObserverCallback) {
-        this.record = { cb, targets: [] };
-        resizeObservers.push(this.record);
-      }
-      observe(target: Element) {
-        this.record.targets.push(target);
-      }
+      observe() {}
       unobserve() {}
       disconnect() {}
     },
   );
 }
-
-/** Fire every live ResizeObserver at a host width — the page's table host reads the
- *  content box, and ScrollTable's own observer (which ignores its entries) gets the call too. */
-const resizeHosts = (width: number) => {
-  act(() => {
-    for (const { cb, targets } of resizeObservers) {
-      for (const target of targets) {
-        cb([{ target, contentRect: { width } as DOMRectReadOnly } as ResizeObserverEntry], {} as ResizeObserver);
-      }
-    }
-  });
-};
 
 /** A row whose capabilities the catalog NEVER stated: no `true`, no `false`, no
  *  `modalities` — which is exactly the thin data that hid the escape chip. */
@@ -100,7 +79,6 @@ const renderPage = (search = '') =>
 beforeEach(() => {
   localStorage.setItem('ocr_lang', 'en-US');
   localStorage.removeItem('models.view.v1');
-  resizeObservers.length = 0;
   Element.prototype.scrollIntoView = vi.fn();
   listModels.mockReset().mockResolvedValue({
     status: 'ok',
@@ -132,29 +110,5 @@ describe('ModelsPage capability filter', () => {
     // and no declared axis, an empty pill group would be noise.
     expect(screen.queryByRole('button', { name: /include undeclared/i })).toBeNull();
     expect(screen.getByText('m-a')).toBeTruthy();
-  });
-});
-
-describe('ModelsPage source column', () => {
-  it('drops the source column on a narrow host and restores it when wide', async () => {
-    renderPage();
-    await waitFor(() => expect(listModels).toHaveBeenCalled());
-    // Unlaid-out host (width 0) keeps the full table: narrow is a measured fact.
-    expect(screen.getByRole('columnheader', { name: 'Source' })).toBeTruthy();
-    expect(screen.getAllByText('Upstream Baseline')).toHaveLength(2);
-
-    resizeHosts(760);
-    await waitFor(() => expect(screen.queryByRole('columnheader', { name: 'Source' })).toBeNull());
-    expect(screen.queryByText('Upstream Baseline')).toBeNull();
-    expect(screen.getByRole('columnheader', { name: 'Capabilities' })).toBeTruthy();
-
-    // Still narrow above the sideways floor: the widened cut keeps the
-    // provenance badge out until the host has room for all seven columns.
-    resizeHosts(900);
-    expect(screen.queryByRole('columnheader', { name: 'Source' })).toBeNull();
-
-    resizeHosts(1060);
-    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Source' })).toBeTruthy());
-    expect(screen.getAllByText('Upstream Baseline')).toHaveLength(2);
   });
 });

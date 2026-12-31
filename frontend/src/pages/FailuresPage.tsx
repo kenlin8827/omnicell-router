@@ -22,7 +22,7 @@ import { modelIdentityMark } from '../lib/model-options';
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { ICON_SIZE } from '../lib/icon-size';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 /**
  * Model-call failure observability — the "which model × credential
  * failed, and why" plane. Two sections over the same failure_events ledger
@@ -42,15 +42,22 @@ const REFRESH_MS = 3000;
 // paused across reloads (same convention as the captures tail toggle).
 const AUTO_REFRESH_KEY = 'ocr.failures.autoRefresh';
 
+/** One hue per diagnosed cause, so two causes that co-occur on one card never
+ *  paint the distribution bar and the cause pills the same colour. The six
+ *  causes read the `--fail-*` tokens (index.css): theme hues leveled into one
+ *  chroma/lightness band with severity-ordered lightness, so the palette sits
+ *  inside the console's teal/slate world, critical classes carry the weight,
+ *  and the distribution bar still separates under CVD. MANUAL/UNKNOWN stay
+ *  neutral — they are the absence of a diagnosis, not a cause. */
 const CLASS_COLORS: Record<FailureErrorClass, string> = {
-  QUOTA_EXHAUSTED: 'var(--accent-rose)',
-  AUTHENTICATION_ERROR: 'var(--accent-rose)',
-  RATE_LIMITED: 'var(--accent-amber)',
-  SERVICE_UNAVAILABLE: 'var(--accent-amber)',
-  CLIENT_ERROR: 'var(--accent)',
-  MANUAL: 'var(--text-dim)',
+  QUOTA_EXHAUSTED: 'var(--fail-quota)',
+  AUTHENTICATION_ERROR: 'var(--fail-auth)',
+  RATE_LIMITED: 'var(--fail-rate)',
+  SERVICE_UNAVAILABLE: 'var(--fail-service)',
+  CLIENT_ERROR: 'var(--fail-client)',
+  MANUAL: 'var(--text-muted)',
   UNKNOWN: 'var(--text-dim)',
-  TIMEOUT: 'var(--accent-amber)',
+  TIMEOUT: 'var(--fail-timeout)',
 };
 
 /** Blast radius the breaker applied (mirrors backend `TripScope`) — reuses the
@@ -70,10 +77,14 @@ const TRIP_BASIS_KEY: Record<FailureScopeBasis, string> = {
   escalation: 'failuresPage.tripBasisEscalation',
 };
 
-const ROLE_COLORS: Record<FailureEventRole, string> = {
-  serving: 'var(--accent)',
-  'judge': 'var(--accent-violet)',
-  probe: 'var(--text-dim)',
+/** Role is provenance (which layer emitted the row), not cause: it carries no
+ *  hue, so the cause palette owns every colour on the page and a `serving` pill
+ *  can no longer read as a `CLIENT_ERROR` pill (both used to be --accent). */
+const ROLE_BADGE_STYLE: React.CSSProperties = {
+  background: 'transparent',
+  color: 'var(--text-muted)',
+  border: '1px solid var(--divider)',
+  maxWidth: '100%',
 };
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO, fontSize: 'var(--text-sm)' };
@@ -103,6 +114,10 @@ const TD: React.CSSProperties = {
   verticalAlign: 'middle',
   whiteSpace: 'nowrap',
 };
+
+/** Same cell box, content centered — the at-a-glance columns (time, role,
+ *  model, credential, cause, status) read as a centered ledger grid. */
+const CENTER_TD: React.CSSProperties = { ...TD, textAlign: 'center' };
 
 /** The drawer's main info is ONE bordered descriptions table (label / value
  *  cells), not a stack of label-over-value blocks: every value lives in a real
@@ -309,38 +324,45 @@ export const FailuresPage: React.FC = () => {
 
   // Credential identity of the failed call: the operator's label (joined from
   // the provider's live chain by the GET route, like session rows), the fixed
-  // machine-login name, else the localized unnamed placeholder. The masked key
-  // and the `#prefix` fingerprint are NEVER cell text — they live in the hover
-  // tooltip (`credentialTitle`), so a long key never crowds the column. An
-  // absent prefix means no credential could be attributed (chain-less provider,
-  // or the call failed before selection) — the row is model-scope.
+  // machine-login name, else the masked key the operator pasted, else the
+  // display-safe `#prefix` fingerprint. An absent prefix means no credential
+  // could be attributed (chain-less provider, or the call failed before
+  // selection) — the row is model-scope.
   const credentialCell = useCallback(
     (e: CredentialRef): string => {
       if (!e.keyHashPrefix) return '—';
       return credentialDisplayName(
         { label: e.credentialLabel, machineLogin: e.credentialMachineLogin },
-        { unnamed: t('op.credentialUnnamed'), machineLogin: t('op.credentialMachineLogin') },
+        {
+          unnamed: credentialFallbackName(
+            { maskedKey: e.credentialMaskedKey, keyHashPrefix: e.keyHashPrefix },
+            t('op.credentialUnnamed'),
+          ),
+          machineLogin: t('op.credentialMachineLogin'),
+        },
       );
     },
     [t]
   );
 
   // Hover identity: the name (when labeled / machine login), the display-safe
-  // masked key (the only place this surface shows it) and the `#prefix` the
-  // ledger and rate-limit/quota surfaces key on. An unnamed row omits the
-  // placeholder from the tooltip — the masked key and prefix answer "which
-  // credential" on their own.
+  // masked key and the `#prefix` the ledger and rate-limit/quota surfaces key
+  // on. The unnamed placeholder is omitted from the tooltip — the masked key
+  // and prefix answer "which credential" on their own.
   const credentialTitle = useCallback(
     (e: CredentialRef): string => {
       if (!e.keyHashPrefix) return t('failuresPage.credentialUnattributed');
       const parts: string[] = [];
-      const name = credentialCell(e);
+      const name = credentialDisplayName(
+        { label: e.credentialLabel, machineLogin: e.credentialMachineLogin },
+        { unnamed: t('op.credentialUnnamed'), machineLogin: t('op.credentialMachineLogin') },
+      );
       if (name !== t('op.credentialUnnamed')) parts.push(name);
       if (e.credentialMaskedKey && !e.credentialMachineLogin) parts.push(e.credentialMaskedKey);
       parts.push(`#${e.keyHashPrefix}`);
       return parts.join(' · ');
     },
-    [credentialCell, t]
+    [t]
   );
 
   const handleClear = useCallback(async () => {
@@ -470,14 +492,17 @@ export const FailuresPage: React.FC = () => {
     return [...set];
   }, [events]);
 
+  // Outline pill (the shared `.badge-*` language): transparent fill, border
+  // derived from the text hue — a tinted block beside every other page's
+  // outline badges read as a noise patch in a dense table.
   const classBadge = (c: FailureErrorClass) => (
     <span
       className="badge"
       title={classLabel(c)}
       style={{
-        background: `color-mix(in srgb, ${CLASS_COLORS[c]} 13%, transparent)`,
+        background: 'transparent',
         color: CLASS_COLORS[c],
-        border: `1px solid color-mix(in srgb, ${CLASS_COLORS[c]} 40%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${CLASS_COLORS[c]} 45%, transparent)`,
         maxWidth: '100%',
       }}
     >
@@ -490,16 +515,7 @@ export const FailuresPage: React.FC = () => {
   );
 
   const roleBadge = (r: FailureEventRole) => (
-    <span
-      className="badge"
-      title={roleLabel(r)}
-      style={{
-        background: `color-mix(in srgb, ${ROLE_COLORS[r]} 13%, transparent)`,
-        color: ROLE_COLORS[r],
-        border: `1px solid color-mix(in srgb, ${ROLE_COLORS[r]} 40%, transparent)`,
-        maxWidth: '100%',
-      }}
-    >
+    <span className="badge" title={roleLabel(r)} style={ROLE_BADGE_STYLE}>
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{roleLabel(r)}</span>
     </span>
   );
@@ -554,7 +570,7 @@ export const FailuresPage: React.FC = () => {
             aria-selected={activeTab === tab}
             aria-controls={`failures-panel-${tab}`}
             tabIndex={activeTab === tab ? 0 : -1}
-            className="failure-tab"
+            className="page-tab"
             onClick={() => setActiveTab(tab)}
           >
             {tab === 'overview' ? <LayoutGrid size={ICON_SIZE['sm']} aria-hidden="true" /> : <ListFilter size={ICON_SIZE['sm']} aria-hidden="true" />}
@@ -734,11 +750,11 @@ export const FailuresPage: React.FC = () => {
           fill
           columns={[
             { key: 'time', label: t('failuresPage.colTime'), width: COL_W.time },
-            { key: 'role', label: t('failuresPage.colRole'), width: COL_W.role },
-            { key: 'model', label: t('failuresPage.colModel'), width: COL_W.model },
-            { key: 'credential', label: t('failuresPage.colCredential'), width: COL_W.credential },
-            { key: 'class', label: t('failuresPage.colClass'), width: COL_W.errorClass },
-            { key: 'status', label: t('failuresPage.colStatus'), width: COL_W.status },
+            { key: 'role', label: t('failuresPage.colRole'), width: COL_W.role, align: 'center' },
+            { key: 'model', label: t('failuresPage.colModel'), width: COL_W.model, align: 'center' },
+            { key: 'credential', label: t('failuresPage.colCredential'), width: COL_W.credential, align: 'center' },
+            { key: 'class', label: t('failuresPage.colClass'), width: COL_W.errorClass, align: 'center' },
+            { key: 'status', label: t('failuresPage.colStatus'), width: COL_W.status, align: 'center' },
             { key: 'message', label: t('failuresPage.colMessage') },
             {
               key: 'actions',
@@ -773,13 +789,13 @@ export const FailuresPage: React.FC = () => {
                     {fmtTime(e.lastTs)}
                   </span>
                   {e.count > 1 && (
-                    <span style={{ flex: '0 0 auto', color: 'var(--accent-amber)' }}>×{e.count}</span>
+                    <span style={{ flex: '0 0 auto', color: 'var(--text-muted)' }}>×{e.count}</span>
                   )}
                 </span>
               </td>
-              <td style={{ ...TD, overflow: 'hidden' }}>{roleBadge(e.role)}</td>
-              <td style={{ ...TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis' }} title={e.model}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+              <td style={{ ...CENTER_TD, overflow: 'hidden' }}>{roleBadge(e.role)}</td>
+              <td style={{ ...CENTER_TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis' }} title={e.model}>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', minWidth: 0 }}>
                   {modelIdentityMark(e.model, e.provider)}
                   <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {e.model}
@@ -787,13 +803,13 @@ export const FailuresPage: React.FC = () => {
                 </span>
               </td>
               <td
-                style={{ ...TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis', color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
+                style={{ ...CENTER_TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis', color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
                 title={credentialTitle(e)}
               >
                 {credentialCell(e)}
               </td>
-              <td style={{ ...TD, overflow: 'hidden' }}>{classBadge(e.errorClass)}</td>
-              <td style={{ ...TD, ...MONO }}>{e.status ?? '—'}</td>
+              <td style={{ ...CENTER_TD, overflow: 'hidden' }}>{classBadge(e.errorClass)}</td>
+              <td style={{ ...CENTER_TD, ...MONO }}>{e.status ?? '—'}</td>
               {/* Session is NOT a column: nine columns already squeezed the
                   message out of the window, and the session id is a detail-lens
                   field (the drawer shows it, the search box still matches it). */}

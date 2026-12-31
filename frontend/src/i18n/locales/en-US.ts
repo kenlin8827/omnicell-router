@@ -1360,7 +1360,6 @@ export const enUS: TranslationDict = {
     thInput: 'Input $/M',
     thOutput: 'Output $/M',
     thCapabilities: 'Capabilities',
-    thSource: 'Source',
     badgeReasoning: 'thinking',
     badgeToolCall: 'tool calls',
     /** Hint shown under the effort ladder when reasoning is explicitly off. */
@@ -1472,6 +1471,16 @@ export const enUS: TranslationDict = {
     tripFailed: 'Manual trip failed: ',
     tripReasonPlaceholder: 'Reason (optional, e.g. provider billing issue)',
     tripCancel: 'Cancel',
+    /** Trip dialog title (scope + reason + cooldown form). */
+    tripDialogTitle: 'Manual trip',
+    /** Trip dialog field label over the scope Combobox. */
+    tripScopeLabel: 'Scope',
+    /** Trip dialog blast-radius preview: {n} = model × credential cards covered. */
+    tripBlastRadius: 'Trips {n} model × credential breaker(s)',
+    /** Trip dialog field label over the cooldown preset group. */
+    tripDurationLabel: 'Cooldown',
+    /** Trip dialog confirm button. */
+    tripConfirm: 'Confirm trip',
     catQuota: 'Quota exhausted',
     catAuth: 'Auth failure',
     catRate: 'Rate limited',

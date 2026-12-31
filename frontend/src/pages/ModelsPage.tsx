@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { RefreshCw, Search, Brain, Wrench, Eye, EyeOff, AudioLines, Video, Thermometer, Pencil, Zap, Loader2, Lock, LockOpen, Copy, PowerOff, LayoutGrid, List, X } from 'lucide-react';
 import { opencodeApi, type OpenCodeModelView } from '../lib/api';
@@ -41,16 +41,7 @@ const TABLE_MARK_SIZE = 24;
  *  character per line, so the body scrolls sideways instead. Measured against
  *  the table's own host width, not the viewport — the sidebar changes the
  *  content width without changing the viewport. */
-const TABLE_MIN_WIDTH = 820;
-/** The source column's share of that floor. When the source column is dropped
- *  the floor shrinks by exactly that share, so the six facts columns still fit
- *  without a sideways scroll. */
-const SOURCE_COLUMN_WIDTH = 140;
-/** Host width at which the source column is shown. Deliberately WIDER than the
- *  sideways floor: between the floor and this cut all seven columns still fit,
- *  but only by squeezing the model name and the six facts columns the page is
- *  read for — the provenance badge is the first thing to yield on a narrow host. */
-const SOURCE_COLUMN_MIN_WIDTH = 1000;
+const TABLE_MIN_WIDTH = 680;
 
 /** Bare icon button shared by every row/card action, so the card view cannot
  *  drift from the table's metrics. */
@@ -250,30 +241,6 @@ export const ModelsPage: React.FC = () => {
       /* storage disabled — the pick lasts for this session only */
     }
   };
-
-  /** The source column is provenance metadata (catalog baseline / custom /
-   *  mapped) — the lowest-value fact on the row. It is shown only while the
-   *  table host is at least SOURCE_COLUMN_MIN_WIDTH wide; below that it yields
-   *  so the other columns keep their room. Measured on the host element through
-   *  a ResizeObserver, the same probe HarnessSourcesDrawer uses for its narrow
-   *  table, because the sidebar changes the content width without the viewport
-   *  changing. */
-  const tableHostRef = useRef<HTMLDivElement>(null);
-  const [showSourceColumn, setShowSourceColumn] = useState(true);
-  useLayoutEffect(() => {
-    const el = tableHostRef.current;
-    if (!el) return;
-    const apply = (width: number) => {
-      // Zero is an unlaid-out host (jsdom, a hidden panel), not a narrow one.
-      if (width > 0) setShowSourceColumn(width >= SOURCE_COLUMN_MIN_WIDTH);
-    };
-    const cs = getComputedStyle(el);
-    apply(el.clientWidth - (Number.parseFloat(cs.paddingLeft) || 0) - (Number.parseFloat(cs.paddingRight) || 0));
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => apply(entry.contentRect.width));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   const load = async () => {
     setLoading(true);
@@ -686,7 +653,7 @@ export const ModelsPage: React.FC = () => {
           </button>
         </div>
       </section>
-      <div ref={tableHostRef} className="card table-surface" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <div className="card table-surface" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {error && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-rose) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', color: 'var(--accent-rose)', fontSize: 'var(--text-md)', marginBottom: '16px' }}>
             {error}
@@ -990,7 +957,7 @@ export const ModelsPage: React.FC = () => {
            them (blurry). 4 CSS px x 1 / 1.25 / 1.5 are all integers, so every border snaps. */
         <ScrollTable
           fill
-          minWidth={showSourceColumn ? TABLE_MIN_WIDTH : TABLE_MIN_WIDTH - SOURCE_COLUMN_WIDTH}
+          minWidth={TABLE_MIN_WIDTH}
           headCellStyle={{ ...thStyle, height: 40 }}
           columns={[
             { key: 'model', label: t('models.thModel') },
@@ -999,7 +966,6 @@ export const ModelsPage: React.FC = () => {
             { key: 'input', label: t('models.thInput') },
             { key: 'output', label: t('models.thOutput') },
             { key: 'capabilities', label: t('models.thCapabilities') },
-            ...(showSourceColumn ? [{ key: 'source', label: t('models.thSource') }] : []),
           ]}
         >
               {pagedModels.map((m) => {
@@ -1057,26 +1023,19 @@ export const ModelsPage: React.FC = () => {
                   </td>
                   <td style={{ ...tdStyle, fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>{fmtPrice(m.cost?.output)}</td>
                   <td style={tdStyle}>{capabilityBadges(m)}</td>
-                  {showSourceColumn && (
-                    <td style={tdStyle}>
-                      <span style={badgeStyle(SOURCE_BADGE[m.source]?.color ?? 'var(--text-dim)')}>
-                        {t(SOURCE_BADGE[m.source]?.labelKey ?? 'models.srcBuiltin')}
-                      </span>
-                    </td>
-                  )}
                 </tr>
                 );
               })}
               {filtered.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={showSourceColumn ? 7 : 6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
+                  <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
                     {emptyMessage}
                   </td>
                 </tr>
               )}
               {loading && (
                 <tr>
-                  <td colSpan={showSourceColumn ? 7 : 6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
+                  <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
                     {t('common.loading')}
                   </td>
                 </tr>

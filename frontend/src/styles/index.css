@@ -220,6 +220,38 @@
   --heat-4: #115e59;
 }
 
+/* Failure-cause palette (Failures page, ADR-0013). Derived from the theme's
+   own hues but leveled into one band so the data axis reads as a system
+   instead of the loudest Tailwind token winning by accident:
+     - chroma is normalised to ~52-62 for the five vivid causes (the theme's
+       --accent-violet is C=101, --accent-amber L*=81 — far outside each other),
+       and pulled down to ~22-28 for request-side CLIENT_ERROR, which should
+       read calm next to the accent's info teal it sits beside;
+     - lightness is ordered by severity inside each family (warm = your
+       credential/limit: quota deep -> auth -> rate light; cool = transport:
+       service deep -> timeout -> client light), which is also the only channel
+       deuteranopes/protanopes keep — the warm trio and the cool pair collapse
+       in hue under simulated CVD (violet/blue ΔE ~1), and the lightness steps
+       lift every pair back to ΔE >= 10;
+     - light inks stay >= 4.5:1 AA on --bg-elev, dark inks >= 5.2:1.
+   Neutral MANUAL/UNKNOWN reuse --text-muted / --text-dim. */
+:root {
+  --fail-quota: #fc7589;
+  --fail-auth: #fd8954;
+  --fail-rate: #eab64c;
+  --fail-service: #9d81dc;
+  --fail-timeout: #6cb4ff;
+  --fail-client: #6bbcaf;
+}
+[data-theme="light"] {
+  --fail-quota: #a40f38;
+  --fail-auth: #a52f1a;
+  --fail-rate: #966600;
+  --fail-service: #633a9a;
+  --fail-timeout: #2366c6;
+  --fail-client: #2a6861;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -4570,13 +4602,16 @@ tbody tr.is-current,
    metric row cannot wrap per-card and cards stay on a common baseline.
    Color budget (agreed after the gray→pastel→neutral oscillation): the card
    surface stays theme neutral (--bg-elev / --divider, hover/focus in --accent),
-   and semantic hue lives ONLY on the data axis — the 22px alert tile, the 4px
-   distribution bar, and the cause tags (12% soft-fill pills: rose / amber /
-   --accent teal for request-side 4xx / --text-dim). The failure total is a
-   large neutral figure: color encodes cause, not rank. */
+   and semantic hue lives ONLY on the data axis — the 24px alert tile, the 5px
+   distribution bar, and the cause tags. Every cause class has its OWN hue
+   (the --fail-* tokens in this file, wired through CLASS_COLORS in
+   FailuresPage.tsx), so two causes on one card never share a bar segment
+   colour; role/×N/time stay neutral — color encodes cause, never provenance
+   or rank. Pills are outline (transparent fill, hue border), the shared
+   `.badge-*` language, instead of tinted blocks. */
 .failure-target-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   grid-auto-rows: 1fr;
   gap: 10px;
   align-content: start;
@@ -4586,15 +4621,15 @@ tbody tr.is-current,
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 11px 13px 12px;
+  padding: 13px 15px 14px;
   text-align: start;
   font: inherit;
   color: inherit;
   background: var(--bg-elev);
   border: 1px solid var(--divider);
-  border-radius: 10px;
+  border-radius: 11px;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
@@ -4621,6 +4656,7 @@ tbody tr.is-current,
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-md);
+  line-height: var(--leading-20);
   font-weight: var(--font-semibold);
   color: var(--text-main);
   overflow: hidden;
@@ -4696,10 +4732,10 @@ tbody tr.is-current,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--target-color, var(--accent));
   background: transparent;
   border: 1px solid color-mix(in srgb, var(--target-color, var(--accent)) 35%, transparent);
@@ -4722,7 +4758,7 @@ tbody tr.is-current,
 .failure-target-bar {
   display: flex;
   gap: 2px;
-  height: 4px;
+  height: 5px;
   margin-top: 1px;
 }
 .failure-target-bar > span {
@@ -4743,12 +4779,12 @@ tbody tr.is-current,
   gap: 4px;
   max-width: 100%;
   min-width: 0;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--cause-color, var(--text-dim)) 28%, transparent);
-  background: color-mix(in srgb, var(--cause-color, var(--text-dim)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cause-color, var(--text-dim)) 45%, transparent);
+  background: transparent;
   font-size: var(--text-xs);
-  line-height: var(--leading-14);
+  line-height: var(--leading-16);
   color: var(--cause-color, var(--text-dim));
   white-space: nowrap;
 }
@@ -4768,7 +4804,7 @@ tbody tr.is-current,
    each segment is a real target (min width + larger type) instead of a tight
    chip. The active state tints from the theme accent (--accent-bg) rather
    than a second boxed surface. */
-.failure-tab {
+.page-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4785,14 +4821,16 @@ tbody tr.is-current,
   cursor: pointer;
   transition: color 0.15s ease, background 0.15s ease;
 }
-.failure-tab:hover {
+.page-tab:hover {
   color: var(--text-main);
 }
-.failure-tab[aria-selected='true'] {
+.page-tab[aria-selected='true'] {
   color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
   font-weight: var(--font-semibold);
 }
-.failure-tab svg {
+.page-tab svg {
   flex-shrink: 0;
 }
 

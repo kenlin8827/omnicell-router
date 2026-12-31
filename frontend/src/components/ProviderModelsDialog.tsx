@@ -5,7 +5,7 @@ import { opencodeApi, type OpenCodeModelView, type CredentialHealth } from '../l
 import { matchCatalogModel, catalogAutofillPatch, detectEffortLevel } from '../lib/catalogAutofill';
 import { effortOptionList } from '../lib/effort';
 import { modalityLabel } from '../lib/modality';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
@@ -297,7 +297,7 @@ export const ProviderModelsDialog: React.FC<{
   const credentialOptions = probeCredentials.map((c) => ({
     value: c.id,
     label: credentialDisplayName(c, {
-      unnamed: t('op.credentialUnnamed'),
+      unnamed: credentialFallbackName(c, t('op.credentialUnnamed')),
       machineLogin: t('op.credentialMachineLogin'),
     }),
     meta: c.maskedKey || undefined,
@@ -901,7 +901,7 @@ export const ProviderModelsDialog: React.FC<{
                               probe.kind,
                               probe.credential
                                 ? credentialDisplayName(probe.credential, {
-                                    unnamed: t('op.credentialUnnamed'),
+                                    unnamed: credentialFallbackName(probe.credential, t('op.credentialUnnamed')),
                                     machineLogin: t('op.credentialMachineLogin'),
                                   })
                                 : undefined,

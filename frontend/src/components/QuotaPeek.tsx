@@ -6,7 +6,7 @@ import { Wallet, RefreshCw } from 'lucide-react';
 import type { QuotaWindow, CredentialQuotaView, ProviderCredentialQuotaRow } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur } from '../lib/format';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { byQuotaUrgency, headlineWindow, quotaAlert } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
@@ -156,7 +156,7 @@ export const QuotaPeek: React.FC = () => {
 
   const credentialNameOf = (r: ProviderCredentialQuotaRow): string =>
     credentialDisplayName(r, {
-      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
+      unnamed: credentialFallbackName(r, t('op.credentialUnnamed')),
       machineLogin: t('op.credentialMachineLogin'),
     });
 
@@ -428,7 +428,7 @@ export const QuotaPeek: React.FC = () => {
                         key={`${r.providerId}#${r.keyHashPrefix}`}
                         className="quota-peek-row"
                         style={{ padding: '8px 10px', minWidth: 0 }}
-                        title={`${r.providerId}${credentialName ? ` · ${credentialName}` : ''}${failed ? ` — ${failed}` : ''}`}
+                        title={`${[r.providerId, credentialName, r.maskedKey && r.maskedKey !== credentialName ? r.maskedKey : null, `#${r.keyHashPrefix}`].filter(Boolean).join(' · ')}${failed ? ` — ${failed}` : ''}`}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', minWidth: 0 }}>
                           <span

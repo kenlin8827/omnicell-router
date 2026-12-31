@@ -1293,7 +1293,6 @@ export interface TranslationDict {
     thInput: string;
     thOutput: string;
     thCapabilities: string;
-    thSource: string;
     badgeReasoning: string;
     badgeToolCall: string;
     /** Hint shown under the effort ladder when reasoning is explicitly off. */
@@ -1404,6 +1403,16 @@ export interface TranslationDict {
     tripFailed: string;
     tripReasonPlaceholder: string;
     tripCancel: string;
+    /** Trip dialog title (scope + reason + cooldown form). */
+    tripDialogTitle: string;
+    /** Trip dialog field label over the scope Combobox. */
+    tripScopeLabel: string;
+    /** Trip dialog blast-radius preview: {n} = model × credential cards covered. */
+    tripBlastRadius: string;
+    /** Trip dialog field label over the cooldown preset group. */
+    tripDurationLabel: string;
+    /** Trip dialog confirm button. */
+    tripConfirm: string;
     catQuota: string;
     catAuth: string;
     catRate: string;

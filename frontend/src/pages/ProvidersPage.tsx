@@ -65,7 +65,7 @@ import { failureCaption } from '../lib/quotaFailure';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { ICON_SIZE } from '../lib/icon-size';
 /** Shared provider display sort: localized display name A→Z (case-insensitive),
  *  falling back to the id when a row carries no display name (def-only
@@ -648,11 +648,14 @@ function useCountdownClock(untilMax: number): number {
 
 /**
  * Local binding of the shared resolver (`lib/credential-name`). OCR never invents a
- * name, and the placeholder carries no fingerprint either — unlabeled rows are
- * already distinguished by their masked key, which is what the console shows.
+ * name: unlabeled rows name themselves by the masked key, then `#prefix`, and only
+ * a credential with neither falls through to the localized unnamed placeholder.
  */
 function credentialName(a: CredentialMeta, unnamed: string, machineLogin?: string): string {
-  return credentialDisplayName(a, { unnamed, ...(machineLogin ? { machineLogin } : {}) });
+  return credentialDisplayName(a, {
+    unnamed: credentialFallbackName(a, unnamed),
+    ...(machineLogin ? { machineLogin } : {}),
+  });
 }
 
 type CredentialZoomRowProps = {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Bot, GitBranch, Hand, KeyRound, Shuffle } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
-import { credentialDisplayName } from '../../../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../../../lib/credential-name';
 import { formatSessionId } from '../../../lib/format';
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
@@ -282,7 +282,13 @@ export const BoundCredentialChip: React.FC<{ s: SessionRecord; inline?: boolean 
           label: s.boundCredentialLabel,
           machineLogin: s.boundCredentialMachineLogin,
         },
-        { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
+        {
+          unnamed: credentialFallbackName(
+            { maskedKey: s.boundCredentialMaskedKey, keyHashPrefix: s.boundKeyHashPrefix },
+            t('op.credentialUnnamed'),
+          ),
+          machineLogin: t('op.credentialMachineLogin'),
+        },
       )}
     </span>
   );

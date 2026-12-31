@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { fmtLatency } from './format';
-import { credentialDisplayName } from './credential-name';
+import { credentialDisplayName, credentialFallbackName } from './credential-name';
 
 type TFn = (key: string, params?: Record<string, string | number>) => string;
 
@@ -76,7 +76,7 @@ export const composeProbeError = (r: TestProviderResult, t: TFn): string => {
       n: r.triedCredentials.length,
       credentials: r.triedCredentials
         .map((c) => credentialDisplayName(c, {
-          unnamed: t('op.credentialUnnamed'),
+          unnamed: credentialFallbackName(c, t('op.credentialUnnamed')),
           machineLogin: t('op.credentialMachineLogin'),
         }))
         .join(', '),
@@ -134,8 +134,10 @@ export interface ModelTestOutcome {
   errorShort?: string;
   /** Masked echo of the credential that produced the verdict: the pinned row
    *  (addressed probe) or the chain entry that answered (provider-level probe,
-   *  which rotates the enabled chain until one key works). */
-  credential?: { id: string; label?: string };
+   *  which rotates the enabled chain until one key works). The backend echoes
+   *  the full masked CredentialMeta (label, maskedKey, keyHashPrefix, machineLogin)
+   *  so every outcome surface can label an unlabeled row identically. */
+  credential?: TestProviderResult['credential'];
   /** Egress the probe actually used (backend vocabulary, api.ts). Absent =
    *  unknown: nothing reported an egress (a plugin that owns its socket, e.g. a
    *  spawned vendor daemon, cannot be observed by the core). */

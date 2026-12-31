@@ -1,5 +1,5 @@
 import type { BreakerInfo, CredentialHealth } from './api';
-import { credentialDisplayName } from './credential-name';
+import { credentialDisplayName, credentialFallbackName } from './credential-name';
 
 /**
  * Pure (model × credential) matrix builder for the guardrails grid
@@ -57,7 +57,8 @@ export interface CredentialHash {
 
 /** Injected display strings — the module stays i18n-free to stay testable. */
 export interface MatrixLabels {
-  /** Stand-in for an unlabeled store row (i18n key: credentialUnnamed). */
+  /** Last-resort stand-in when an unlabeled store row has neither a masked key
+   *  nor a `#prefix` (i18n key: credentialUnnamed). */
   unnamed: string;
   /** Display name for the provider's config-baked key. */
   configKey: string;
@@ -165,10 +166,13 @@ export function buildModelCredentialCards(
         provider: b.provider,
         prefix,
         credentialId: a.id,
-        // ProvidersPage convention (credentialName): unlabeled rows read the
-        // credentialUnnamed stand-in — never the raw internal credentialId,
-        // never an invented name.
-        label: credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin }),
+        // ProvidersPage convention (credentialName): an unlabeled row names
+        // itself by the masked key, then `#prefix` — never the raw internal
+        // credentialId, never an invented name.
+        label: credentialDisplayName(a, {
+          unnamed: credentialFallbackName({ maskedKey: a.maskedKey, keyHashPrefix: prefix }, labels.unnamed),
+          machineLogin: labels.machineLogin,
+        }),
         synthetic: false,
         maskedKey: a.maskedKey,
         suspect: a.suspect,
@@ -205,7 +209,13 @@ export function buildModelCredentialCards(
       prefix: p.keyHashPrefix,
       credentialId: a?.id,
       label: a
-        ? credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin })
+        ? credentialDisplayName(a, {
+            unnamed: credentialFallbackName(
+              { maskedKey: a.maskedKey, keyHashPrefix: a.keyHashPrefix ?? p.keyHashPrefix },
+              labels.unnamed,
+            ),
+            machineLogin: labels.machineLogin,
+          })
         : isServingKey ? labels.configKey : `#${p.keyHashPrefix}`,
       synthetic: false,
       unmatched: !a && !isServingKey,

@@ -125,8 +125,8 @@ describe('Failures page — row reading', () => {
 
     const search = screen.getByRole<HTMLInputElement>('textbox');
     fireEvent.change(search, { target: { value: 'sess-abc' } });
-    // The two openai/gpt-5 cards both read "unnamed" now; the tooltip on the
-    // credential chip is what still separates the two credentials by prefix.
+    // The two openai/gpt-5 cards are distinguished by their credential identity
+    // (the `#prefix` fallback); the tooltip on the credential chip matches it.
     const exactTarget = Array.from(overview.querySelectorAll<HTMLElement>('.failure-target-cred'))
       .find((el) => el.getAttribute('title') === '#abc123def456')!
       .closest('button') as HTMLButtonElement;
@@ -209,7 +209,7 @@ describe('Failures page — row reading', () => {
     expect(drawer.textContent).not.toContain('#abc123def456');
   });
 
-  it('shows the unnamed placeholder in the cell and keeps the masked key in the hover tooltip', async () => {
+  it('uses the masked key as the fallback cell text and keeps the prefix in the hover tooltip', async () => {
     getFailureEvents.mockResolvedValue({
       events: [{ ...EVENT, credentialMaskedKey: 'eyJh••••_pQA' }],
     });
@@ -218,9 +218,8 @@ describe('Failures page — row reading', () => {
     const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
     const model = await within(ledger).findByText(EVENT.model);
     const row = model.closest('tr') as HTMLElement;
-    const cell = within(row).getByText('unnamed');
+    const cell = within(row).getByText('eyJh••••_pQA');
     expect(row.textContent).not.toContain('#abc123def456');
-    expect(row.textContent).not.toContain('eyJh••••_pQA');
     expect(cell.closest('td')?.getAttribute('title')).toBe('eyJh••••_pQA · #abc123def456');
   });
 
@@ -237,10 +236,10 @@ describe('Failures page — row reading', () => {
     // Full text, untruncated (the table cell clamps to two lines).
     expect(drawer.textContent).toContain(LONG_MESSAGE);
     // The heading names the record (its handle); the subtitle names the target
-    // as '<provider>/<model> <credential>' — no dot separators. The unnamed
-    // credential's hash stays in the tooltip, never the subtitle text.
+    // as '<provider>/<model> <credential>' — no dot separators. An unlabeled
+    // credential falls back to its display-safe `#prefix` (never "unnamed").
     expect(drawer.querySelector('h3')?.textContent).toBe('Event details - ev-1');
-    expect(drawer.textContent).toContain('openai/gpt-5 unnamed');
+    expect(drawer.textContent).toContain('openai/gpt-5 #abc123def456');
     // Model-credential identity + the fields the table has no column for.
     expect(drawer.textContent).toContain('×8');
     expect(drawer.textContent).toContain('sess-abc');
