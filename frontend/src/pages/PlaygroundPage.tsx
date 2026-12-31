@@ -1849,6 +1849,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     () => (scopedModels === null ? catalog : mergeScopedModels(scopedModels, catalog)),
     [scopedModels, catalog],
   );
+  /** The shared catalog's id set as ONE comparable string: the scoped read
+   *  below re-runs when it changes, because a provider or model disabled
+   *  while this page stayed mounted only shows up as ids leaving the catalog
+   *  (the /v1/models membership would otherwise stay the pre-disable one). */
+  const catalogIdKey = useMemo(() => catalog.map((r) => r.id).join('\n'), [catalog]);
   /** Gateway ids (`local/<name>`) of live local models → their run status, for
    *  the picker's micro-badge. A local model is registered even while stopped,
    *  so this is the only fact that separates "callable now" from "start it
@@ -2588,7 +2593,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     return () => {
       alive = false;
     };
-  }, [activeKey, activationSeq]);
+  }, [activeKey, activationSeq, catalogIdKey]);
 
   // Live local runs → the picker's "Running" micro-badge. `/v1/models` keeps
   // every registered local model, stopped ones included, so the run list is
