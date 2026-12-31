@@ -22,6 +22,13 @@ import { ICON_SIZE } from '../lib/icon-size';
 const BREAKER_PAGE_SIZE = 20;
 const BREAKER_PAGE_SIZES = [10, 20, 50, 100, 200];
 
+/** Card identity rail: the model mark column, its gap to the content column and
+ *  the content-column offset every body row (reason, failures, actions) shares,
+ *  so nothing sits under the mark (same rail rule as the provider card). */
+const CARD_MARK_SIZE = 36;
+const CARD_MARK_GAP = 8;
+const CARD_TEXT_COLUMN = `${CARD_MARK_SIZE + CARD_MARK_GAP}px`;
+
 /** Credential drill-down option value — provider-scoped like the backend
  *  credential identity (`providerId::keyHashPrefix`): the same fingerprint can
  *  exist under two providers and must stay two filter options, not one. */
@@ -560,19 +567,43 @@ export const GuardrailsPage: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 auto' }}>
-            {modelMark(c.modelId, modelName ?? '', 36)}
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: CARD_MARK_GAP, minWidth: 0, flex: '1 1 auto' }}>
+            {modelMark(c.modelId, modelName ?? '', CARD_MARK_SIZE)}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', minWidth: 0, flex: '1 1 auto' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
                 <span
                   style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', fontFamily: FONT_MONO, overflowWrap: 'anywhere' }}
                   // Name leads like every other catalog row — the model segment or its def
-                  // name, never the provider prefix; the provider stacks beneath it in its
-                  // own row and the full id (the breaker's storage key) stays one hover away.
+                  // name, never the provider prefix; the provider and credential share the
+                  // caption line beneath it and the full id (the breaker's storage key)
+                  // stays one hover away.
                   title={displayName ? `${c.modelId} · ${displayName}` : c.modelId}
                 >
                   {displayName ?? modelParts.model}
                 </span>
+                {tier && (
+                  // Pool-membership tag (ADR-0003): which `auto`/effort pool this
+                  // model serves — rides the model name (the Sessions badge
+                  // convention) instead of the action footer, so the badge reads
+                  // as a model attribute. A known tier uses the shared colored
+                  // tier micro-badge; an unexpected tier string prints verbatim.
+                  boardTier ? (
+                    <span
+                      className={`badge ${TIER_BADGE[boardTier]}`}
+                      style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                      title={t('guardrails.tierBadge')}
+                    >
+                      {t(TIER_LABEL[boardTier])}
+                    </span>
+                  ) : (
+                    <span
+                      style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                      title={t('guardrails.tierBadge')}
+                    >
+                      {tier}
+                    </span>
+                  )
+                )}
                 {res && (
                   <span
                     style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', color: res.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}
@@ -582,7 +613,52 @@ export const GuardrailsPage: React.FC = () => {
                   </span>
                 )}
               </div>
-              {provider && <ProviderChip ns={provider} plain />}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
+                {provider && <ProviderChip ns={provider} plain />}
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    minWidth: 0,
+                    fontWeight: 'var(--font-semibold)',
+                    color: 'var(--text-main)',
+                  }}
+                  // The row prints the credential NAME; its key hash prefix and masked
+                  // key stay one hover away (the raw key never leaves the password-gated
+                  // reveal route). An unmatched prefix has no name — the orphan contract
+                  // falls back to `#prefix` and explains itself on hover.
+                  title={
+                    c.unmatched
+                      ? t('guardrails.unmatchedHint')
+                      : c.synthetic
+                        ? c.maskedKey
+                        : t('guardrails.keyHashBadge', { prefix: c.prefix }) + (c.maskedKey ? ` · ${c.maskedKey}` : '')
+                  }
+                >
+                  <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
+                </span>
+                {singlePoint && c.snap?.state !== 'OPEN' && (
+                  // Model-level heads-up: after excluding THIS card's own tuple, the
+                  // model is one failure away from total outage. Hidden only when the
+                  // card's OWN tuple is OPEN (risk materialized; HALF_OPEN still
+                  // routes and is exactly the danger window the badge exists for).
+                  <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap' }} title={t('guardrails.singlePointTip')}>
+                    {t('guardrails.singlePoint')}
+                  </span>
+                )}
+                {c.suspect && (
+                  <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={t('op.credentialSuspectTip')}>
+                    <AlertTriangle size={ICON_SIZE['xs']} />
+                  </span>
+                )}
+                {c.disabled && (
+                  <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={c.disabledReason || t('op.credentialDisabledTip')}>
+                    <Ban size={ICON_SIZE['xs']} />
+                  </span>
+                )}
+              </div>
             </div>
           </div>
           <span
@@ -601,249 +677,183 @@ export const GuardrailsPage: React.FC = () => {
             {c.disabled ? t('op.credentialDisabled') : c.suspect ? t('op.credentialSuspectBadge') : stateLabel(state)}
           </span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              minWidth: 0,
-              fontWeight: 'var(--font-semibold)',
-              color: 'var(--text-main)',
-            }}
-            // The row prints the credential NAME; its key hash prefix and masked
-            // key stay one hover away (the raw key never leaves the password-gated
-            // reveal route). An unmatched prefix has no name — the orphan contract
-            // falls back to `#prefix` and explains itself on hover.
-            title={
-              c.unmatched
-                ? t('guardrails.unmatchedHint')
-                : c.synthetic
-                  ? c.maskedKey
-                  : t('guardrails.keyHashBadge', { prefix: c.prefix }) + (c.maskedKey ? ` · ${c.maskedKey}` : '')
-            }
-          >
-            <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
-          </span>
-          {singlePoint && c.snap?.state !== 'OPEN' && (
-            // Model-level heads-up: after excluding THIS card's own tuple, the
-            // model is one failure away from total outage. Hidden only when the
-            // card's OWN tuple is OPEN (risk materialized; HALF_OPEN still
-            // routes and is exactly the danger window the badge exists for).
-            <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap' }} title={t('guardrails.singlePointTip')}>
-              {t('guardrails.singlePoint')}
-            </span>
-          )}
-          {c.suspect && (
-            <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={t('op.credentialSuspectTip')}>
-              <AlertTriangle size={ICON_SIZE['xs']} />
-            </span>
-          )}
-          {c.disabled && (
-            <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={c.disabledReason || t('op.credentialDisabledTip')}>
-              <Ban size={ICON_SIZE['xs']} />
-            </span>
-          )}
-        </div>
+        {/* Body rows share the content column beside the mark (the provider-card
+            rail rule): reason, failures and actions never sit under the logo. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginLeft: CARD_TEXT_COLUMN }}>
 
-        {cardTripped && c.snap?.reason && (
-          <div
-            style={{
-              fontSize: 'var(--text-xs)',
-              color: c.snap.state === 'OPEN' ? 'var(--accent-rose)' : 'var(--accent-amber)',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              lineHeight: 'var(--leading-snug)',
-            }}
-          >
-            {statSnap?.category && (
-              <span
-                className="badge badge-warning"
-                style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
-              >
-                {categoryLabel(statSnap.category)}
-              </span>
-            )}
-            {c.snap.scope && c.snap.scope !== 'model_credential' && (
-              <span
-                className="badge badge-warning"
-                style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
-                title={t(SCOPE_LABEL_KEY[c.snap.scope])}
-              >
-                {t(SCOPE_LABEL_KEY[c.snap.scope])}
-              </span>
-            )}
-            {formatReason(c.snap.reasonCode, c.snap.reasonParams, c.snap.reason, t)}
-          </div>
-        )}
-        {modelTripped && !cardTripped && c.modelSnap?.reason && (
-          <div
-            title={c.modelSnap.reason}
-            style={{
-              fontSize: 'var(--text-xs)',
-              color: 'var(--text-dim)',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              lineHeight: 'var(--leading-snug)',
-            }}
-          >
-            {c.modelSnap?.category && (
-              <span
-                className="badge badge-warning"
-                style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
-              >
-                {categoryLabel(c.modelSnap.category)}
-              </span>
-            )}
-            {t('guardrails.modelLevel')}: {formatReason(c.modelSnap.reasonCode, c.modelSnap.reasonParams, c.modelSnap.reason, t)}
-          </div>
-        )}
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-            <span>{t('guardrails.failures', { count: statSnap?.consecutiveFailures ?? 0 })}</span>
-          </span>
-          {cooldown > 0 && <span style={{ color: 'var(--accent-amber)', whiteSpace: 'nowrap' }}>{formatCooldown(cooldown)}</span>}
-        </div>
-
-        {tripPanelKey === c.key ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px dashed var(--card-border)' }}>
-            {/* Single-credential columns hide model_credential/provider_credential (they
-                collapse onto the model tuple) but keep provider — a host-level
-                takedown is a distinct blast radius even for a chainless provider. */}
-            <span
-              style={{ display: 'inline-flex' }}
-              title={c.chainLen >= 2 ? t('guardrails.tripScopeTip') : `${t('guardrails.singleCredHint')} ${t('guardrails.tripScopeTip')}`}
+          {cardTripped && c.snap?.reason && (
+            <div
+              style={{
+                fontSize: 'var(--text-xs)',
+                color: c.snap.state === 'OPEN' ? 'var(--accent-rose)' : 'var(--accent-amber)',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+                lineHeight: 'var(--leading-snug)',
+              }}
             >
-              <Combobox
-                value={tripScope}
-                onChange={(v) => setTripScope((TRIP_SCOPES as string[]).includes(v) ? (v as BreakerTripScope) : 'model')}
-                options={c.chainLen >= 2 ? scopeOptions : scopeOptions.filter((o) => o.value === 'model' || o.value === 'provider')}
-                style={{ fontSize: 'var(--text-xs)', padding: '4px 8px', width: '160px' }}
-                panelMinWidth={210}
-              />
-            </span>
-            <input
-              type="text"
-              className="input"
-              aria-label={t('guardrails.tripReasonPlaceholder')}
-              style={{ fontSize: 'var(--text-sm)', padding: '6px 10px' }}
-              placeholder={t('guardrails.tripReasonPlaceholder')}
-              value={tripReason}
-              onChange={(e) => setTripReason(e.target.value)}
-            />
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-              {TRIP_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  className="btn btn-sm btn-primary"
-                  disabled={trippingKey === c.key}
-                  onClick={() => handleTrip(c, p.ms)}
+              {statSnap?.category && (
+                <span
+                  className="badge badge-warning"
+                  style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
                 >
-                  {p.label}
+                  {categoryLabel(statSnap.category)}
+                </span>
+              )}
+              {c.snap.scope && c.snap.scope !== 'model_credential' && (
+                <span
+                  className="badge badge-warning"
+                  style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
+                  title={t(SCOPE_LABEL_KEY[c.snap.scope])}
+                >
+                  {t(SCOPE_LABEL_KEY[c.snap.scope])}
+                </span>
+              )}
+              {formatReason(c.snap.reasonCode, c.snap.reasonParams, c.snap.reason, t)}
+            </div>
+          )}
+          {modelTripped && !cardTripped && c.modelSnap?.reason && (
+            <div
+              title={c.modelSnap.reason}
+              style={{
+                fontSize: 'var(--text-xs)',
+                color: 'var(--text-dim)',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+                lineHeight: 'var(--leading-snug)',
+              }}
+            >
+              {c.modelSnap?.category && (
+                <span
+                  className="badge badge-warning"
+                  style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
+                >
+                  {categoryLabel(c.modelSnap.category)}
+                </span>
+              )}
+              {t('guardrails.modelLevel')}: {formatReason(c.modelSnap.reasonCode, c.modelSnap.reasonParams, c.modelSnap.reason, t)}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+              <span>{t('guardrails.failures', { count: statSnap?.consecutiveFailures ?? 0 })}</span>
+            </span>
+            {cooldown > 0 && <span style={{ color: 'var(--accent-amber)', whiteSpace: 'nowrap' }}>{formatCooldown(cooldown)}</span>}
+          </div>
+
+          {tripPanelKey === c.key ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px dashed var(--card-border)' }}>
+              {/* Single-credential columns hide model_credential/provider_credential (they
+                  collapse onto the model tuple) but keep provider — a host-level
+                  takedown is a distinct blast radius even for a chainless provider. */}
+              <span
+                style={{ display: 'inline-flex' }}
+                title={c.chainLen >= 2 ? t('guardrails.tripScopeTip') : `${t('guardrails.singleCredHint')} ${t('guardrails.tripScopeTip')}`}
+              >
+                <Combobox
+                  value={tripScope}
+                  onChange={(v) => setTripScope((TRIP_SCOPES as string[]).includes(v) ? (v as BreakerTripScope) : 'model')}
+                  options={c.chainLen >= 2 ? scopeOptions : scopeOptions.filter((o) => o.value === 'model' || o.value === 'provider')}
+                  style={{ fontSize: 'var(--text-xs)', padding: '4px 8px', width: '160px' }}
+                  panelMinWidth={210}
+                />
+              </span>
+              <input
+                type="text"
+                className="input"
+                aria-label={t('guardrails.tripReasonPlaceholder')}
+                style={{ fontSize: 'var(--text-sm)', padding: '6px 10px' }}
+                placeholder={t('guardrails.tripReasonPlaceholder')}
+                value={tripReason}
+                onChange={(e) => setTripReason(e.target.value)}
+              />
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {TRIP_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    className="btn btn-sm btn-primary"
+                    disabled={trippingKey === c.key}
+                    onClick={() => handleTrip(c, p.ms)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                {tripScope !== 'model' && (
+                  <button
+                    className="btn btn-sm"
+                    disabled={resettingScope || trippingKey === c.key}
+                    onClick={() => handleResetScope(c)}
+                    title={t('guardrails.tripScopeTip')}
+                  >
+                    <RotateCcw size={ICON_SIZE['xs']} />
+                    <span>{resettingScope ? t('guardrails.resetting') : t('guardrails.resetScope')}</span>
+                  </button>
+                )}
+                <button className="btn btn-sm" onClick={closeTripPanel}>
+                  {t('guardrails.tripCancel')}
                 </button>
-              ))}
-              {tripScope !== 'model' && (
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'center', gap: '6px', minHeight: '26px', flexWrap: 'wrap', marginTop: 'auto' }}>
+              {pTest && (
                 <button
                   className="btn btn-sm"
-                  disabled={resettingScope || trippingKey === c.key}
-                  onClick={() => handleResetScope(c)}
-                  title={t('guardrails.tripScopeTip')}
+                  style={{ whiteSpace: 'nowrap' }}
+                  disabled={isBusy}
+                  onClick={() => testOne(pTest)}
+                  title={c.synthetic ? undefined : t('op.credentialTestTip')}
                 >
-                  <RotateCcw size={ICON_SIZE['xs']} />
-                  <span>{resettingScope ? t('guardrails.resetting') : t('guardrails.resetScope')}</span>
+                  {testing ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
+                  <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
                 </button>
               )}
-              <button className="btn btn-sm" onClick={closeTripPanel}>
-                {t('guardrails.tripCancel')}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px', minHeight: '26px', flexWrap: 'wrap', marginTop: 'auto' }}>
-            {tier && (
-              // Pool-membership tag (ADR-0003): which `auto`/effort pool this
-              // model serves — bottom-left corner of the card, in the footer
-              // row, opposite the action buttons (`marginRight: auto` anchors
-              // it left). Fixed slot: the trip category now lives on the
-              // reason row, so this corner never swaps content. A known tier
-              // uses the shared colored tier micro-badge (the Sessions badge
-              // convention); an unexpected tier string still prints verbatim.
-              boardTier ? (
-                <span
-                  className={`badge ${TIER_BADGE[boardTier]}`}
-                  style={{ fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', marginRight: 'auto' }}
-                  title={t('guardrails.tierBadge')}
+              {cardTripped ? (
+                <button
+                  className="btn btn-sm"
+                  disabled={resettingCard === c.key}
+                  onClick={() => handleRecoverCard(c)}
+                  title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
                 >
-                  {t(TIER_LABEL[boardTier])}
-                </span>
+                  <RotateCcw size={ICON_SIZE['xs']} />
+                  <span>
+                    {resettingCard === c.key
+                      ? t('guardrails.resetting')
+                      : c.snap?.scope === 'model'
+                        ? t('guardrails.resetModelLevel')
+                        : c.snap?.scope === 'provider'
+                          ? t('guardrails.resetProviderScope')
+                          : c.snap?.scope === 'provider_credential'
+                            ? t('guardrails.resetProviderCredentialScope')
+                            : t('guardrails.resetOne')}
+                  </span>
+                </button>
+              ) : modelTripped ? (
+                <button
+                  className="btn btn-sm"
+                  disabled={resettingModel === c.modelId}
+                  onClick={() => handleResetOne(c.modelId)}
+                  title={t('guardrails.modelLevel')}
+                >
+                  <RotateCcw size={ICON_SIZE['xs']} />
+                  <span>{resettingModel === c.modelId ? t('guardrails.resetting') : t('guardrails.resetModelLevel')}</span>
+                </button>
               ) : (
-                <span
-                  style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', marginRight: 'auto' }}
-                  title={t('guardrails.tierBadge')}
+                <button
+                  className="btn btn-sm"
+                  onClick={() => openTripPanel(c)}
                 >
-                  {tier}
-                </span>
-              )
-            )}
-            {pTest && (
-              <button
-                className="btn btn-sm"
-                style={{ whiteSpace: 'nowrap' }}
-                disabled={isBusy}
-                onClick={() => testOne(pTest)}
-                title={c.synthetic ? undefined : t('op.credentialTestTip')}
-              >
-                {testing ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
-                <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
-              </button>
-            )}
-            {cardTripped ? (
-              <button
-                className="btn btn-sm"
-                disabled={resettingCard === c.key}
-                onClick={() => handleRecoverCard(c)}
-                title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
-              >
-                <RotateCcw size={ICON_SIZE['xs']} />
-                <span>
-                  {resettingCard === c.key
-                    ? t('guardrails.resetting')
-                    : c.snap?.scope === 'model'
-                      ? t('guardrails.resetModelLevel')
-                      : c.snap?.scope === 'provider'
-                        ? t('guardrails.resetProviderScope')
-                        : c.snap?.scope === 'provider_credential'
-                          ? t('guardrails.resetProviderCredentialScope')
-                          : t('guardrails.resetOne')}
-                </span>
-              </button>
-            ) : modelTripped ? (
-              <button
-                className="btn btn-sm"
-                disabled={resettingModel === c.modelId}
-                onClick={() => handleResetOne(c.modelId)}
-                title={t('guardrails.modelLevel')}
-              >
-                <RotateCcw size={ICON_SIZE['xs']} />
-                <span>{resettingModel === c.modelId ? t('guardrails.resetting') : t('guardrails.resetModelLevel')}</span>
-              </button>
-            ) : (
-              <button
-                className="btn btn-sm"
-                onClick={() => openTripPanel(c)}
-              >
-                <Ban size={ICON_SIZE['xs']} />
-                <span>{t('guardrails.tripOne')}</span>
-              </button>
-            )}
-          </div>
-        )}
+                  <Ban size={ICON_SIZE['xs']} />
+                  <span>{t('guardrails.tripOne')}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     );
   };
