@@ -16,6 +16,7 @@ import {
   IdSourceBadge,
   LastActiveCell,
   ModelRefInline,
+  PromptBadge,
   TierBadge,
   TokenStatRow,
   speedTip,
@@ -52,7 +53,6 @@ export const SessionRow: React.FC<{
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
-  const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
   const rowRef = useScrollHighlight<HTMLTableRowElement>(!!highlight);
   const handleSelectClick = (e: React.MouseEvent<HTMLTableRowElement>) => {
     if (isSelectionIgnoredClick(e.target)) return;
@@ -182,13 +182,11 @@ export const SessionRow: React.FC<{
               <CapabilityLatchChips s={s} />
             </div>
           )}
-          {/* Meta line: the former standalone apps and current-model columns
-              share ONE wrapping line (mirrors the card's meta row), so neither
-              value sits alone on a stray row. No inner labels — the chips and
-              the model's own family mark (falling back to the serving
-              provider's mark, then its initial) name themselves — and an empty
-              value drops its fragment instead of rendering a placeholder. */}
-          {(hasOrigin || s.currentModel !== null || Boolean(s.boundKeyHashPrefix)) && (
+          {/* Model line: the serving model + bound credential, its own row
+              (mirrors the card's Model meta span). The family mark falls back
+              to the serving provider's mark, then its initial; the tier badge
+              rides the model ref. */}
+          {(s.currentModel !== null || Boolean(s.boundKeyHashPrefix)) && (
             <div
               style={{
                 display: 'flex',
@@ -199,11 +197,6 @@ export const SessionRow: React.FC<{
                 fontFamily: 'var(--font-sans)',
               }}
             >
-              {hasOrigin && (
-                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '4px', minWidth: 0, whiteSpace: 'normal' }}>
-                  <OriginChips s={s} />
-                </span>
-              )}
               {s.currentModel !== null && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <ModelFamilyLogo
@@ -229,25 +222,50 @@ export const SessionRow: React.FC<{
               the identity/model block: the machine facts sit above, the human
               subject reads last. */}
           {s.firstUserMessage && (
-            <div
-              title={s.firstUserMessage}
-              style={{
-                fontSize: 'var(--text-xs)',
-                color: 'var(--text-dim)',
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical',
-                whiteSpace: 'normal',
-                overflow: 'hidden',
-                overflowWrap: 'anywhere',
-                cursor: 'copy',
-              }}
-              onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
-            >
-              {s.firstUserMessage}
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
+              {/* Line-box wrapper: the chip centres on the prompt's FIRST text
+                  line (font-size × inherited leading), not on the two-line
+                  clamp box; wrapped lines align under the text, not the chip. */}
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  flex: 'none',
+                  height: 'calc(var(--text-xs) * var(--leading-normal))',
+                }}
+              >
+                <PromptBadge t={t} />
+              </span>
+              <div
+                title={s.firstUserMessage}
+                style={{
+                  flex: '1 1 auto',
+                  minWidth: 0,
+                  fontSize: 'var(--text-xs)',
+                  color: 'var(--text-dim)',
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  whiteSpace: 'normal',
+                  overflow: 'hidden',
+                  overflowWrap: 'anywhere',
+                  cursor: 'copy',
+                }}
+                onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
+              >
+                {s.firstUserMessage}
+              </div>
             </div>
           )}
         </div>
+      </td>
+      {/* App identity column: the app-key / client-family chips (OriginChips)
+          — TEXT-bearing chips, so they get a track of their own instead of
+          stacking inside the identity block. `stack` puts ONE chip per line,
+          capped to the column; a session with neither renders the blank-line
+          placeholder like every other unmeasured figure. */}
+      <td style={{ padding: '10px 10px', textAlign: 'center', fontFamily: 'var(--font-sans)' }}>
+        <OriginChips s={s} stack />
       </td>
       <td style={{ padding: '10px 8px', textAlign: 'center' }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>

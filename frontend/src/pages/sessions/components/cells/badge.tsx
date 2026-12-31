@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Copy, Server, SquareTerminal, Wrench } from 'lucide-react';
+import { Check, Copy, MessageCircle, Server, SquareTerminal, Wrench } from 'lucide-react';
 import type { Translate } from '../../../../lib/reason';
 import { copyToClipboard } from '../../../../lib/clipboard';
 import { lastActiveParts } from '../../../../lib/format';
@@ -131,6 +131,36 @@ export function IdSourceBadge({
       }}
     >
       <Icon size={ICON_SIZE['xs']} strokeWidth={2.2} />
+    </span>
+  );
+}
+
+/**
+ * Quiet glyph labelling the identity cell's title line as the conversation's
+ * opening user prompt (`firstUserMessage`). BARE glyph, no chip chrome: the
+ * cell already carries one boxed micro-badge (`IdSourceBadge` on the id line),
+ * and a second box read as its sibling instead of a marker on the prompt.
+ * Tooltip and aria-label carry the sentence. The glyph is `MessageCircle`, NOT
+ * `MessagesSquare`: the row's action bar already owns `MessagesSquare`
+ * (`openMessages`), and a matching glyph would read as a second button.
+ */
+export function PromptBadge({ t, style }: { t: Translate; style?: React.CSSProperties }) {
+  const label = t('sessions.promptBadgeTip');
+  return (
+    <span
+      title={label}
+      role="img"
+      aria-label={label}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flex: 'none',
+        color: 'var(--text-dim)',
+        ...style,
+      }}
+    >
+      <MessageCircle size={12} strokeWidth={2} />
     </span>
   );
 }

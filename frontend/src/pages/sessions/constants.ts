@@ -69,12 +69,15 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 // as an ellipsis. With a px floor the cells keep their honest widths and the
 // body scrolls sideways below it (ScrollTable mirrors scrollLeft onto the
 // head).
+//   apps     the app-key / client-family chips (thApps). Restored as its own
+//            column: 132px fits one key / client chip per line, and a session
+//            carrying both stacks two lines while the row height is still
+//            driven by the identity block. The former `model` (186) column
+//            stays merged into the identity block as a stacked line.
 //   session  the whole identity block, multi-line: id + client-ref chips +
-//            prompt + labeled apps line (app-key / client badges) + labeled
-//            current-model line (model id, serving provider, tier badge,
-//            bound credential). The former standalone `apps` (88) and `model`
-//            (186) columns merged here as stacked lines — two sparse
-//            single-line columns cost ~270px of horizontal floor.
+//            prompt + labeled current-model line (model id, serving
+//            provider, tier badge, bound credential) — apps no longer lives
+//            here.
 //   tokens   the 1×4 volume stack (In / Cached / Out / Hit): one metric
 //            per line — a 2×2 half-column proved too narrow for label +
 //            value, so the full width belongs to each row now
@@ -98,8 +101,11 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 // cost and leaves the table's total width (i.e. how much it scrolls
 // sideways) unchanged.
 export const COL_W = {
-  // Merged identity block: id/prompt/chips plus the labeled apps and
-  // current-model lines (formerly 156 + 88 + 186 as three columns).
+  // App-key / client-family chips (OriginChips): one chip per line — the
+  // chips carry text (key name, client family name) and can stack.
+  apps: 132,
+  // Merged identity block: id/prompt/chips plus the labeled current-model
+  // line (the former standalone 186px `model` column).
   session: 320,
   // Decision-mode icon sits inline before the switch count; 68 covers the
   // 12px icon + gap + GitBranch icon + ×N on one line.
@@ -120,5 +126,5 @@ export const COL_W = {
   actions: 188,
 } as const;
 export const colMinWidth =
-  COL_W.session + COL_W.switches + COL_W.turns +
+  COL_W.apps + COL_W.session + COL_W.switches + COL_W.turns +
   COL_W.requests + COL_W.tokens + COL_W.speed + COL_W.cost + COL_W.active + COL_W.actions;

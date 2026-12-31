@@ -1782,6 +1782,9 @@ export const enUS: TranslationDict = {
     boundCredentialTip: 'This session is pinned to the credential with fingerprint {prefix} (bound {time}).',
     copiedSessionId: 'Full Session ID copied',
     copiedPrompt: 'Prompt copied',
+    /** Tooltip / accessible label of the micro-badge on the session title
+     *  line: the conversation's opening user prompt. */
+    promptBadgeTip: 'First user prompt of this conversation',
     /** Toast after copying the client-minted conversation id (alias half). */
     copiedClientRef: 'Client conversation ID copied',
     /** Tooltip on the client conversation id under the gateway session id. */

@@ -1706,6 +1706,9 @@ export interface TranslationDict {
     boundCredentialTip: string;
     copiedSessionId: string;
     copiedPrompt: string;
+    /** Tooltip / accessible label of the micro-badge on the session title
+     *  line: the conversation's opening user prompt. */
+    promptBadgeTip: string;
     /** Toast after copying the client-minted conversation id (alias half). */
     copiedClientRef: string;
     /** Tooltip on the client conversation id under the gateway session id. */

@@ -1511,6 +1511,7 @@ export const jaJP: TranslationDict = {
     boundCredentialTip: 'このセッションは指紋 {prefix} の認証情報に固定されています（バインド {time}）。',
     copiedSessionId: '完全なセッション ID をコピーしました',
     copiedPrompt: 'プロンプトをコピーしました',
+    promptBadgeTip: 'この会話の最初のユーザー入力',
     copiedClientRef: 'クライアント会話 ID をコピーしました',
     clientRefTooltip: 'クライアント側の会話 id（{kind}）: {id}。ルーティングは上のゲートウェイセッション id を使用します。',
     subagentChip: 'サブエージェント · {id}',

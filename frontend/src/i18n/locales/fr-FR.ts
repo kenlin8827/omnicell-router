@@ -1511,6 +1511,7 @@ export const frFR: TranslationDict = {
     boundCredentialTip: 'Cette session est épinglée à l’identifiant d’empreinte {prefix} (lié {time}).',
     copiedSessionId: 'ID de session complet copié',
     copiedPrompt: 'Prompt copié',
+    promptBadgeTip: "Premier message de l'utilisateur dans cette conversation",
     copiedClientRef: 'ID de conversation client copié',
     clientRefTooltip: 'ID de conversation côté client ({kind}) : {id}. Le routage utilise l\'ID de session de la passerelle ci-dessus.',
     subagentChip: 'Branche d’agent · {id}',

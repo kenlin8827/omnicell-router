@@ -29,6 +29,7 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
       fill
       columns={[
         { key: 'session', label: t('sessions.thSession'), width: COL_W.session },
+        { key: 'apps', label: t('sessions.thApps'), width: COL_W.apps, align: 'center' },
         { key: 'switches', label: t('sessions.thSwitches'), width: COL_W.switches, align: 'center' },
         {
           key: 'turns',

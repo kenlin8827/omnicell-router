@@ -1509,6 +1509,7 @@ export const esES: TranslationDict = {
     boundCredentialTip: 'Esta sesión está fijada a la credencial con huella {prefix} (vinculada {time}).',
     copiedSessionId: 'ID de sesión completo copiado',
     copiedPrompt: 'Prompt copiado',
+    promptBadgeTip: 'Primer mensaje del usuario en esta conversación',
     copiedClientRef: 'ID de conversación del cliente copiado',
     clientRefTooltip: 'ID de conversación del lado cliente ({kind}): {id}. El enrutado usa el id de sesión de la pasarela de arriba.',
     subagentChip: 'Rama de agente · {id}',

@@ -1511,6 +1511,7 @@ export const ptBR: TranslationDict = {
     boundCredentialTip: 'Esta sessão está fixada à credencial de impressão digital {prefix} (vinculada {time}).',
     copiedSessionId: 'ID de sessão completo copiado',
     copiedPrompt: 'Prompt copiado',
+    promptBadgeTip: 'Primeira mensagem do usuário nesta conversa',
     copiedClientRef: 'ID de conversa do cliente copiado',
     clientRefTooltip: 'ID de conversa do lado do cliente ({kind}): {id}. O roteamento usa o ID de sessão do gateway acima.',
     subagentChip: 'Ramificação de agente · {id}',

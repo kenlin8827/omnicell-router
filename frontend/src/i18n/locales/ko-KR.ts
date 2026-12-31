@@ -1511,6 +1511,7 @@ export const koKR: TranslationDict = {
     boundCredentialTip: '이 세션은 지문 {prefix} 의 자격 증명에 고정되어 있습니다 (바인딩 {time}).',
     copiedSessionId: '전체 세션 ID 복사됨',
     copiedPrompt: '프롬프트 복사됨',
+    promptBadgeTip: '이 대화의 첫 사용자 프롬프트',
     copiedClientRef: '클라이언트 대화 ID를 복사했습니다',
     clientRefTooltip: '클라이언트 측 대화 ID({kind}): {id}. 라우팅에는 위의 게이트웨이 세션 ID 를 사용합니다.',
     subagentChip: '에이전트 분기 · {id}',

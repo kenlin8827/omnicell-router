@@ -1503,6 +1503,7 @@ export const zhCN: TranslationDict = {
     boundCredentialTip: '该会话已锁定在指纹为 {prefix} 的凭证上（绑定于 {time}）。',
     copiedSessionId: '完整会话 ID 已复制',
     copiedPrompt: '提问已复制',
+    promptBadgeTip: '该会话的首条用户提问',
     copiedClientRef: '客户端会话 ID 已复制',
     clientRefTooltip: '客户端侧会话 ID（{kind}）：{id}。路由使用上方的网关会话 ID。',
     subagentChip: '子代理 · {id}',

@@ -1511,6 +1511,7 @@ export const deDE: TranslationDict = {
     boundCredentialTip: 'Diese Session ist an das Credential mit Fingerprint {prefix} gepinnt (gebunden {time}).',
     copiedSessionId: 'Vollständige Session-ID kopiert',
     copiedPrompt: 'Prompt kopiert',
+    promptBadgeTip: 'Erste Nutzereingabe dieser Unterhaltung',
     copiedClientRef: 'Client-Konversations-ID kopiert',
     clientRefTooltip: 'Clientseitige Konversations-ID ({kind}): {id}. Das Routing nutzt die Gateway-Session-ID oben.',
     subagentChip: 'Agent-Zweig · {id}',
