@@ -56,6 +56,10 @@ export type ClientHookKind = 'config' | 'launcher' | 'service-env' | 'proxy-conf
 export interface ClientHookStatus {
   name: string;
   displayName: string;
+  /** Metadata-only roster row: the runtime appears in the Clients list from
+   *  `runtime/metadata.ts` but has no client hook adapter (config metadata is
+   *  read-only; setup/teardown actions are unavailable). */
+  metadataOnly?: boolean;
   /** Where the hook lands, stamped by the registry from `ClientAdapter.hookKind`
    *  (`getStatus` does not produce it). */
   hookKind: ClientHookKind;

@@ -316,6 +316,7 @@ export class OpenAIResponsesEventEncoder {
   ) {}
 
   public encode(event: StreamEvent, model: string, finalResponse?: CanonicalResponse): Record<string, unknown>[] {
+    if (this.terminal) return [];
     assertCanonicalStreamEventSupported(event, PROTOCOL);
     if ((event.candidateIndex ?? 0) !== 0) return [];
     if (event.type === 'response.created') {

@@ -79,13 +79,13 @@ const AUTH_401: ErrorDiagnosis = {
   category: 'AUTHENTICATION_ERROR', isRetriable: true, isInPlaceRetriable: false,
   shouldTripBreaker: true, hardTrip: true, minCooldownMs: 60_000,
   reason: '401 invalid_api_key', reasonCode: 'breaker.auth', reasonParams: { model: 'p/x', provider: 'p' },
-  tripScope: 'credential', credentialSuspect: true,
+  tripScope: 'provider_credential', credentialSuspect: true,
 };
-// Retry-After 30s > the default 2000ms boundary -> hard trip by today's shape.
+// Retry-After 60s > the default in-place wait budget (30s) -> hard trip.
 const RA_LONG_429: ErrorDiagnosis = {
   category: 'RATE_LIMITED', isRetriable: true, isInPlaceRetriable: false,
-  shouldTripBreaker: true, hardTrip: true, minCooldownMs: 30_000, retryAfterSeconds: 30,
-  reason: '429 Retry-After: 30s', reasonCode: 'breaker.rate_limit', reasonParams: { model: 'p/x', retry_after: 30 },
+  shouldTripBreaker: true, hardTrip: true, minCooldownMs: 60_000, retryAfterSeconds: 60,
+  reason: '429 Retry-After: 60s', reasonCode: 'breaker.rate_limit', reasonParams: { model: 'p/x', retry_after: 60 },
 };
 // No Retry-After at all: counted statistical failure (countedness has no toggle).
 const NO_RA_429: ErrorDiagnosis = {
@@ -128,8 +128,8 @@ describe('(a) rule-toggle matrix: OFF semantics per switch (manager gate)', () =
     const { manager } = makeManager({ trip: { auth: { enabled: false } } });
     manager.recordFailureScoped('p/x', AUTH_401, 'p', 'K1'); // credential scope, real 401 shape
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getSnapshot().totalRequests).toBe(0);
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getSnapshot().totalRequests).toBe(0);
     expect(manager.getSnapshot('p/x')?.state).toBe('CLOSED');
     expect(manager.canExecute('p/x').allowed).toBe(true);
   });
@@ -143,8 +143,8 @@ describe('(a) rule-toggle matrix: OFF semantics per switch (manager gate)', () =
     const { manager, credentialState } = makeManager({ trip: { auth: { enabled: false } } });
     manager.recordFailureScoped('p/x', AUTH_401, 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED'); // no trip
-    expect(manager.getPairBreaker('p/x', 'K1')?.getSnapshot().totalRequests).toBe(0); // no count
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED'); // no trip
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getSnapshot().totalRequests).toBe(0); // no count
     expect(credentialState.isSuspect('p', 'K1')).toBe(false); // no flag: markSuspect fires on trip only
 
     // Invariant 2 boundary: disabling the rule neither sets nor clears
@@ -158,7 +158,7 @@ describe('(a) rule-toggle matrix: OFF semantics per switch (manager gate)', () =
     const { manager, credentialState } = makeManager({ trip: { auth: { enabled: true } } });
     manager.recordFailureScoped('p/x', AUTH_401, 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(credentialState.isSuspect('p', 'K1')).toBe(true);
   });
 
@@ -166,7 +166,7 @@ describe('(a) rule-toggle matrix: OFF semantics per switch (manager gate)', () =
     const { manager, credentialState } = makeManager({ trip: { auth: { enabled: true, markSuspect: false } } });
     manager.recordFailureScoped('p/x', AUTH_401, 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // trip unchanged
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // trip unchanged
     expect(credentialState.isSuspect('p', 'K1')).toBe(false); // new flag suppressed
   });
 
@@ -465,7 +465,7 @@ describe('(c) invariant 3: the gate never mutates the diagnosis handed onward', 
 describe('(d) rule-driven scope overrides steer the blast radius', () => {
   const chain = ['K1', 'K2'];
   const tupleScope = (manager: CircuitBreakerManager, m: string, k: string) =>
-    manager.snapshotsWithPairs().find((s) => s.modelId === m && s.keyHashPrefix === k)?.scope;
+    manager.snapshotsWithModelCredentials().find((s) => s.modelId === m && s.keyHashPrefix === k)?.scope;
 
   it('consecutiveFailures.scope=provider WIDENS a counted 5xx (auto would be model) to every model of the provider', () => {
     const { manager } = makeManager({ trip: { consecutiveFailures: { scope: 'provider' } } }, { failureThreshold: 2 });
@@ -476,10 +476,10 @@ describe('(d) rule-driven scope overrides steer the blast radius', () => {
     manager.recordFailureScoped('p/x', NET_503, 'p', 'K1', chain);
     manager.recordFailureScoped('p/x', NET_503, 'p', 'K1', chain);
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/y', 'K2')?.getState()).toBe('OPEN'); // widened to the sibling model
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', 'K2')?.getState()).toBe('OPEN'); // widened to the sibling model
     expect(tupleScope(manager, 'p/y', 'K2')).toBe('provider');
-    expect(manager.getPairBreaker('q/z', 'K1')).toBeUndefined(); // provider boundary holds
+    expect(manager.getModelCredentialBreaker('q/z', 'K1')).toBeUndefined(); // provider boundary holds
   });
 
   it('consecutiveFailures.scope=model NARROWS a host-level provider diagnosis to the failing model (rule outranks diagnosis)', () => {
@@ -490,23 +490,23 @@ describe('(d) rule-driven scope overrides steer the blast radius', () => {
     manager.recordFailureScoped('p/x', hostDown, 'p', 'K1', chain);
     manager.recordFailureScoped('p/x', hostDown, 'p', 'K1', chain);
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(tupleScope(manager, 'p/x', 'K1')).toBe('model');
-    expect(manager.getPairBreaker('p/y', 'K1')).toBeUndefined(); // narrowed: sibling NOT cooled
-    expect(manager.getPairBreaker('p/y', '')).toBeUndefined();
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')).toBeUndefined(); // narrowed: sibling NOT cooled
+    expect(manager.getModelCredentialBreaker('p/y', '')).toBeUndefined();
   });
 
-  it('consecutiveFailures.scope=pair NARROWS a model-scope 5xx to the attributed tuple only', () => {
-    const { manager } = makeManager({ trip: { consecutiveFailures: { scope: 'pair' } } }, { failureThreshold: 2 });
+  it('consecutiveFailures.scope=model_credential NARROWS a model-scope 5xx to the attributed tuple only', () => {
+    const { manager } = makeManager({ trip: { consecutiveFailures: { scope: 'model_credential' } } }, { failureThreshold: 2 });
     const modelScope: ErrorDiagnosis = { ...NET_503, tripScope: 'model' };
 
     manager.recordFailureScoped('p/x', modelScope, 'p', 'K1');
     manager.recordFailureScoped('p/x', modelScope, 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(tupleScope(manager, 'p/x', 'K1')).toBe('pair');
-    expect(manager.getPairBreaker('p/x', 'K2')).toBeUndefined(); // no model-wide fan-out
-    expect(manager.getPairBreaker('p/x', '')).toBeUndefined(); // sentinel untouched
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(tupleScope(manager, 'p/x', 'K1')).toBe('model_credential');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')).toBeUndefined(); // no model-wide fan-out
+    expect(manager.getModelCredentialBreaker('p/x', '')).toBeUndefined(); // sentinel untouched
   });
 
   it('quota.scope=provider widens a 402 HARD trip across the provider (no threshold needed)', () => {
@@ -516,21 +516,21 @@ describe('(d) rule-driven scope overrides steer the blast radius', () => {
 
     manager.recordFailureScoped('p/x', QUOTA_402, 'p', 'K1', ['K1']);
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // hard trip, immediate
-    expect(manager.getPairBreaker('p/y', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // hard trip, immediate
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN');
     expect(tupleScope(manager, 'p/y', 'K1')).toBe('provider');
-    expect(manager.getPairBreaker('q/z', 'K1')).toBeUndefined();
+    expect(manager.getModelCredentialBreaker('q/z', 'K1')).toBeUndefined();
   });
 
-  it('a pair/credential override WITHOUT attribution degenerates to model (never an undefined-key tuple)', () => {
-    const { manager } = makeManager({ trip: { consecutiveFailures: { scope: 'pair' } } }, { failureThreshold: 2 });
-    // No selection prefix and no diagnosis stamp: there is no pair to scope into.
+  it('a model_credential/credential override WITHOUT attribution degenerates to model (never an undefined-key tuple)', () => {
+    const { manager } = makeManager({ trip: { consecutiveFailures: { scope: 'model_credential' } } }, { failureThreshold: 2 });
+    // No selection prefix and no diagnosis stamp: there is no model-credential to scope into.
     manager.recordFailureScoped('p/x', NET_503, 'p');
     manager.recordFailureScoped('p/x', NET_503, 'p');
 
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN'); // safe model-sentinel degeneration
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN'); // safe model-sentinel degeneration
     expect(tupleScope(manager, 'p/x', '')).toBe('model');
-    expect(manager.snapshotsWithPairs().every((s) => s.keyHashPrefix !== 'undefined')).toBe(true);
+    expect(manager.snapshotsWithModelCredentials().every((s) => s.keyHashPrefix !== 'undefined')).toBe(true);
   });
 
   it('failureRate.scope=provider steers the rate-window detector too (the second statistical slot)', () => {
@@ -544,9 +544,9 @@ describe('(d) rule-driven scope overrides steer the blast radius', () => {
 
     for (let i = 0; i < 3; i++) manager.recordFailureScoped('p/x', NET_503, 'p', 'K1', chain);
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getSnapshot().reasonCode).toBe('breaker.rate_window');
-    expect(manager.getPairBreaker('p/y', 'K2')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getSnapshot().reasonCode).toBe('breaker.rate_window');
+    expect(manager.getModelCredentialBreaker('p/y', 'K2')?.getState()).toBe('OPEN');
     expect(tupleScope(manager, 'p/y', 'K2')).toBe('provider');
   });
 
@@ -558,7 +558,7 @@ describe('(d) rule-driven scope overrides steer the blast radius', () => {
     manager.recordFailureScoped('p/x', hostDown, 'p', 'K1', chain);
     manager.recordFailureScoped('p/x', hostDown, 'p', 'K1', chain);
 
-    expect(manager.getPairBreaker('p/y', 'K2')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', 'K2')?.getState()).toBe('OPEN');
     expect(tupleScope(manager, 'p/y', 'K2')).toBe('provider');
   });
 });

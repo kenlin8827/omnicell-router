@@ -69,7 +69,12 @@ describe('OpenClaw client adapter', () => {
     expect(provider.apiKey).toBe('ocr-key-123');
     const ids = provider.models.map((m: any) => m.id);
     expect(ids).toEqual(['auto', 'lite', 'plus', 'pro', 'ultra', 'combo-x']);
-    expect(provider.models[0]).toEqual({ id: 'auto', name: 'auto' });
+    expect(provider.models[0]).toEqual({
+      id: 'auto',
+      name: 'auto',
+      reasoning: true,
+      contextWindow: 200_000,
+    });
     expect(data.agents.defaults.model.primary).toBe('omnicell-router/auto');
     // Unrelated user config rides through untouched.
     expect(data.channels.telegram.enabled).toBe(true);

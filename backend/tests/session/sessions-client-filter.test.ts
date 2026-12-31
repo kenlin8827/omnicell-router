@@ -41,6 +41,8 @@ const PI_SESSION = `sess_client_pi_${SUFFIX}`;
 const OPENCODE_SESSION = `sess_client_opencode_${SUFFIX}`;
 const ANTHROPIC_SESSION = `sess_client_anthropic_${SUFFIX}`;
 const PLAYGROUND_SESSION = `sess_client_playground_${SUFFIX}`;
+const WORKBUDDY_SESSION = `sess_client_workbuddy_${SUFFIX}`;
+const GENERIC_IDE_SESSION = `sess_client_generic_ide_${SUFFIX}`;
 
 describe('client-family filter on GET /api/admin/sessions (?client=)', () => {
   let app: FastifyInstance;
@@ -80,6 +82,36 @@ describe('client-family filter on GET /api/admin/sessions (?client=)', () => {
       payload: { model: 'auto', messages: [{ role: 'user', content: 'Hello from playground' }] },
     });
     assert.strictEqual(pg.statusCode, 200, 'playground call must route');
+
+    // WorkBuddy's agent CLI strips the User-Agent from its model fetch (the
+    // gateway sees Node's generic `node`) and declares its identity through
+    // the vendor IDE headers instead — the session must still classify.
+    const wb = await app.inject({
+      headers: {
+        ...authHeaders('node'),
+        'x-ide-name': 'WorkBuddy',
+        'x-ide-type': 'WorkBuddy',
+        'x-session-id': WORKBUDDY_SESSION,
+      },
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: { model: 'auto', messages: [{ role: 'user', content: 'Hello from workbuddy' }] },
+    });
+    assert.strictEqual(wb.statusCode, 200, 'workbuddy call must route');
+
+    // A generic IDE identity value the family table does not know must never
+    // claim the request: the User-Agent still classifies it.
+    const generic = await app.inject({
+      headers: {
+        ...authHeaders('opencode/0.4.2'),
+        'x-ide-type': 'CLI',
+        'x-session-id': GENERIC_IDE_SESSION,
+      },
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: { model: 'auto', messages: [{ role: 'user', content: 'Hello from generic ide' }] },
+    });
+    assert.strictEqual(generic.statusCode, 200, 'generic-ide call must route');
   });
 
   after(async () => {
@@ -104,6 +136,14 @@ describe('client-family filter on GET /api/admin/sessions (?client=)', () => {
 
     const anthropic = body.data.find(s => s.id === ANTHROPIC_SESSION);
     assert.deepEqual(anthropic!.clientFamilies?.map(f => f.id), ['anthropic-sdk']);
+
+    const workbuddy = body.data.find(s => s.id === WORKBUDDY_SESSION);
+    assert.ok(workbuddy, 'workbuddy session listed');
+    assert.deepEqual(workbuddy!.clientFamilies?.map(f => f.id), ['workbuddy']);
+
+    const generic = body.data.find(s => s.id === GENERIC_IDE_SESSION);
+    assert.ok(generic, 'generic-ide session listed');
+    assert.deepEqual(generic!.clientFamilies?.map(f => f.id), ['opencode']);
   });
 
   it('returns all observed client options independently of filters and pagination', async () => {

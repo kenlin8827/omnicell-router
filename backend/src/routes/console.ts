@@ -8,6 +8,7 @@ import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
+import { deciderCandidates, resolveDecider } from '../providers/decider-candidates.js';
 import {
   isAutoTier,
   materializeTiersForMutation,
@@ -93,7 +94,8 @@ import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
 import { isUsageGroupBy, USAGE_GROUP_BYS, type TraceTracker, type UsageFilters, type UsageGroupBy } from '../trace/tracker.js';
 import type { OpenCodeProviderView } from '../opencode/user-config.js';
-import { maskSecret, isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById } from '../opencode/user-config.js';
+import { maskSecret, isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById, getProviderModelDefs } from '../opencode/user-config.js';
+import { findModelReferences } from '../opencode/model-references.js';
 import { listOpenCodeAgentsLive } from '../opencode/agents.js';
 import {
   listApiKeys,
@@ -115,7 +117,7 @@ import {
 } from '../cli/clients/follow-catalog-sync.js';
 import { validateRateLimitRules, getRateLimiter, credentialSubject } from '../ratelimit/rate-limiter.js';
 import { getQuotaProber } from '../quota/prober.js';
-import { getQuotaStore } from '../quota/store.js';
+import { getQuotaStore, providerCredentialKey } from '../quota/store.js';
 import { getQuotaEventLog } from '../quota/events.js';
 import type { QuotaBadgeState, QuotaProbeFailure, QuotaSource, QuotaWindow } from '../quota/types.js';
 import {
@@ -212,6 +214,9 @@ function bodyToModelDef(body: any): Record<string, any> {
   const caps: Record<string, any> = {};
   if (body?.capabilities?.tools != null) caps.tools = Boolean(body.capabilities.tools);
   else if (body?.toolCall != null) caps.tools = Boolean(body.toolCall);
+  if (typeof body?.capabilities?.reasoning === 'boolean') caps.reasoning = body.capabilities.reasoning;
+  const structuredCap = body?.capabilities?.structuredOutput ?? body?.capabilities?.structured_output;
+  if (typeof structuredCap === 'boolean') caps.structuredOutput = structuredCap;
   const inList = body?.capabilities?.input ?? body?.modalities?.input;
   if (Array.isArray(inList)) {
     const vals = inList.map((x: any) => String(x)).filter(Boolean);
@@ -228,6 +233,10 @@ function bodyToModelDef(body: any): Record<string, any> {
   const limit: Record<string, number> = {};
   if (body?.contextLimit) limit.context = Number(body.contextLimit);
   if (body?.outputLimit) limit.output = Number(body.outputLimit);
+  if (body?.inputLimit != null) limit.input = Number(body.inputLimit);
+  else if (body?.limit && typeof body.limit === 'object' && body.limit.input != null) {
+    limit.input = Number(body.limit.input);
+  }
   if (Object.keys(limit).length > 0) def.limit = limit;
 
   if (body?.cost && typeof body.cost === 'object') {
@@ -261,6 +270,15 @@ function bodyToModelDef(body: any): Record<string, any> {
   if (body?.reasoning === 'true' || body?.reasoning === true) def.reasoning = true;
   else if (body?.reasoning === 'false' || body?.reasoning === false) def.reasoning = false;
   else if (body?.reasoning === null) def.reasoning = null;
+
+  if (typeof body?.reasoningDisableable === 'boolean') def.reasoningDisableable = body.reasoningDisableable;
+  if (typeof body?.attachment === 'boolean') def.attachment = body.attachment;
+  const structured = body?.structured_output ?? body?.structuredOutput;
+  if (typeof structured === 'boolean') def.structured_output = structured;
+  if (body?.interleaved && typeof body.interleaved === 'object' && !Array.isArray(body.interleaved)) {
+    def.interleaved = { ...body.interleaved };
+  }
+  if (typeof body?.defaultEffort === 'string' && body.defaultEffort) def.defaultEffort = body.defaultEffort;
 
   // supported thinking levels (def top level, models.dev `reasoningOptions`
   // shape): non-empty → effort list; empty list → NO explicit level control.
@@ -599,7 +617,7 @@ export interface CredentialQuotaView {
   lastFailureAt?: number;
   /** WHY the last attempt produced nothing (transport reason + HTTP status +
    *  the upstream's short message). Present whenever an attempt failed —
-   *  including on a pair that never succeeded, where it is the ONLY honest
+   *  including on a credential that never succeeded, where it is the ONLY honest
    *  answer to "covered, but empty". Display-only. */
   lastFailure?: QuotaProbeFailure;
   /** Entry that produced (or would produce) this — built-in id,
@@ -609,10 +627,13 @@ export interface CredentialQuotaView {
   ttlMs?: number;
 }
 
-/** Compute the overlay for one pair, joining the live plan (coverage/TTL)
+/** Compute the overlay for one provider credential, joining the live plan (coverage/TTL)
  *  with the store (snapshot + failure verdict). Undefined = provider not covered. */
 function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuotaView | undefined {
   if (!keyHashPrefix) return undefined;
+  // Operator-disabled providers are outside quota tracking: no badge, no
+  // stored snapshot surfaced, until the provider is re-enabled.
+  if (getProviderTakedownStore().isDisabled(providerId)) return undefined;
   const prober = getQuotaProber();
   // ttlMs is defined exactly when the LIVE plan covers the provider.
   const ttlMs = prober?.getTtlFor(providerId);
@@ -654,11 +675,23 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
 }
 
 /**
- * One row of the QUOTA PAGE directory (GET /api/admin/quota.pairs): every
- * CONNECTED pair — the bound credential store's credentials UNION the registry
+ * Attributed usage for one (provider × credential) row from the trace ring.
+ */
+export interface ProviderCredentialQuotaUsage {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  unpricedRequests: number;
+}
+
+/**
+ * One row of the QUOTA PAGE directory (GET /api/admin/quota.credentials): every
+ * CONNECTED provider credential — the bound credential store's credentials UNION the registry
  * chains and config-baked inference keys (display-safe prefixes only) — joined
- * with its quota view and its per-pair trace usage. This is the "all connected
- * pairs, each with its quota" cross-provider surface; ProvidersPage keeps the
+ * with its quota view and its per-credential trace usage. This is the "all connected
+ * credentials, each with its quota" cross-provider surface; ProvidersPage keeps the
  * per-credential inline badge, this page owns the overview.
  *
  * The store is the PRIMARY source on purpose (ADR-0009 §1): quota activation is
@@ -666,7 +699,7 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
  * through `registry.getAllModels()` silently hid every connected provider whose
  * model list is still empty — the store has the keys, so the row must exist.
  */
-interface QuotaPairRow {
+export interface ProviderCredentialQuotaRow {
   providerId: string;
   keyHashPrefix: string;
   /** Operator-set credential name. ABSENT = unnamed — the console then shows
@@ -676,7 +709,7 @@ interface QuotaPairRow {
   /** `maskSecret()` output for this credential — the sanctioned display-safe
    *  identity when no label is set (never the raw key). */
   maskedKey?: string;
-  /** This pair IS the provider's own CLI login (`cli-login`): it has no stored row and
+  /** This row IS the provider's own CLI login (`cli-login`): it has no stored row and
    *  no operator-set name, so the console renders its fixed localized name. */
   machineLogin?: boolean;
   /** Live-plan coverage (built-in table / adapter / config entry). */
@@ -686,25 +719,25 @@ interface QuotaPairRow {
   openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   /** Attributed usage from the trace ring (undefined = nothing attributed
    *  yet — turns recorded before the attribution field, or chain-less). */
-  usage?: { requests: number; inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number; unpricedRequests: number };
+  usage?: ProviderCredentialQuotaUsage;
 }
 
-async function buildQuotaPairRows(
+async function buildProviderCredentialQuotaRows(
   registry: ProviderRegistry,
   traceTracker: TraceTracker
-): Promise<QuotaPairRow[]> {
-  const pairs = new Map<string, QuotaPairRow>();
+): Promise<ProviderCredentialQuotaRow[]> {
+  const rows = new Map<string, ProviderCredentialQuotaRow>();
   const add = (
     providerId: string,
     keyHashPrefix: string,
     label: string | undefined,
     maskedKey: string | undefined,
-    /** The pair IS the provider's own CLI login (no stored row, no name of its own). */
+    /** The row IS the provider's own CLI login (no stored row, no name of its own). */
     machineLogin = false,
   ) => {
-    const id = `${providerId}#${keyHashPrefix}`;
-    if (pairs.has(id)) return;
-    pairs.set(id, {
+    const id = providerCredentialKey(providerId, keyHashPrefix);
+    if (rows.has(id)) return;
+    rows.set(id, {
       providerId,
       keyHashPrefix,
       ...(label ? { label } : {}),
@@ -745,7 +778,7 @@ async function buildQuotaPairRows(
       if (providerUsesCliLogin(o.providerId)) continue;
       for (const m of metas) {
         if (!m.keyHashPrefix) continue;
-        // The machine-login marker is NOT a second account: the `cli-login` pair above
+        // The machine-login marker is NOT a second account: the `cli-login` row above
         // already represents it, and probing it would send a marker as a token.
         if (m.machineLogin) continue;
         add(o.providerId, m.keyHashPrefix, m.label, m.maskedKey);
@@ -757,9 +790,9 @@ async function buildQuotaPairRows(
 
   // 2. Registry view: boot-baked chains, plus the config-baked inference key
   //    when a provider registered no chain (the chain-less degeneracy). Union
-  //    with (1) — `add` dedupes by pair id, so a store row keeps its identity.
+  //    with (1) — `add` dedupes by provider-credential key, so a store row keeps its identity.
   for (const m of registry.getAllModels()) {
-    // No machine-login pair here ON PURPOSE: the machine login lives only in the
+    // No machine-login row here ON PURPOSE: the machine login lives only in the
     // credential store (the connect door is its only writer), so step 1 already
     // covers every claimed login. A registry fallback would re-enable monitoring for
     // a login the operator never claimed — a loaded plugin is a capability, not a
@@ -781,16 +814,15 @@ async function buildQuotaPairRows(
     }
   }
 
-  // Per-pair usage join (trace ring GROUP BY provider×prefix — the step-1
-  // aggregation surface).
-  const usageRows = traceTracker.getCredentialPairUsageStats();
+  // Per-credential usage join (trace ring GROUP BY provider×prefix).
+  const usageRows = traceTracker.getProviderCredentialUsageStats();
   for (const row of usageRows) {
-    const p = pairs.get(`${row.provider}#${row.keyHashPrefix}`);
-    if (p) {
-      if (p.openCodeBilling && row.openCodeBalanceCostUsd !== undefined) {
-        p.openCodeBilling.observedCostUsd = row.openCodeBalanceCostUsd;
+    const target = rows.get(providerCredentialKey(row.provider, row.keyHashPrefix));
+    if (target) {
+      if (target.openCodeBilling && row.openCodeBalanceCostUsd !== undefined) {
+        target.openCodeBilling.observedCostUsd = row.openCodeBalanceCostUsd;
       }
-      p.usage = {
+      target.usage = {
         requests: row.requests,
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
@@ -802,24 +834,29 @@ async function buildQuotaPairRows(
   }
   for (const event of getQuotaEventLog().list()) {
     if (event.statusCode !== 402 || !event.keyHashPrefix) continue;
-    const billing = pairs.get(`${event.providerId}#${event.keyHashPrefix}`)?.openCodeBilling;
+    const billing = rows.get(providerCredentialKey(event.providerId, event.keyHashPrefix))?.openCodeBilling;
     if (billing && (billing.lastPaymentFailureAt ?? -Infinity) < event.ts) {
       billing.lastPaymentFailureAt = event.ts;
     }
   }
-  return [...pairs.values()].sort(
-    (a, b) => a.providerId.localeCompare(b.providerId) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
-  );
+  // Operator-disabled providers are outside quota tracking: their credentials
+  // keep stored snapshots on disk but render no directory row while disabled.
+  const takedowns = getProviderTakedownStore();
+  return [...rows.values()]
+    .filter((row) => !takedowns.isDisabled(row.providerId))
+    .sort(
+      (a, b) => a.providerId.localeCompare(b.providerId) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Per-credential write surface (activate / rename / disconnect routes)
 // ---------------------------------------------------------------------------
 
-/** Masked credential meta + the P3-step3 store-status overlay keys (badge shape). */
+/** Masked credential meta + the store-status overlay keys (badge shape). */
 type CredentialHealth = CredentialMeta & {
   suspect: boolean;
-  openPairs: number;
+  openModelBreakers: number;
   cooldownUntilMs?: number;
   /** Operator takedown (the `disabled` section of the credential state file). */
   disabled: boolean;
@@ -1228,9 +1265,9 @@ export function registerConsoleRoutes(
   // 3. Status Aggregation API for Console
   const handleStatus = async () => {
     const cbManager = registry.getCircuitBreakerManager();
-    // `pairs` is additive: the model-only counts above
+    // `modelCredentials` is additive: the model-only counts above
     // stay exactly as every existing consumer reads them; the guardrails view
-    // renders the credential-scoped layer from this block.
+    // renders the model-credential layer from this block.
     // `rules` is additive too (circuit-breaker rules spec): the EFFECTIVE
     // (startup-resolved) ruleset + the five-switch banner state the /guardrails
     // page renders ("automatic tripping: on / partly off / all off / shadow").
@@ -1238,7 +1275,7 @@ export function registerConsoleRoutes(
     // manager.applyConfig swaps rule sets, never live state machines).
     const cbSummary = {
       ...cbManager.getSummary(),
-      pairs: cbManager.getPairSummary(),
+      modelCredentials: cbManager.getModelCredentialSummary(),
       rules: cbManager.getRulesStatus(),
       // Static read-only reference: the classifier's fixed error-class mapping
       // (ADR-0004 §1), single-sourced from CLASSIFIER_TAXONOMY. The console's
@@ -1251,7 +1288,7 @@ export function registerConsoleRoutes(
     const config = loadConfig();
 
     // Runtime credential directory (hash prefixes ONLY — the same display-safe
-    // form pair snapshots already carry): lets the guardrails view name an
+    // form breaker snapshots already carry): lets the guardrails view name an
     // orphan breaker's owner (e.g. the inline config-baked default credential, which
     // lives outside the store roster) instead of a bare #hash. Union of the
     // bound store (the connected roster — independent of model registration)
@@ -2353,12 +2390,15 @@ export function registerConsoleRoutes(
   app.get('/api/admin/quota', async () => {
     const prober = getQuotaProber();
     const plan = prober?.getPlan();
+    const takedowns = getProviderTakedownStore();
     const coverage = plan
-      ? Array.from(plan.byProvider.entries()).map(([providerId, target]) => ({
-        providerId,
-        kind: target.kind,
-        entryId: target.kind === 'dsl' ? target.entry.id : `adapter:${target.adapter.id}`,
-      }))
+      ? Array.from(plan.byProvider.entries())
+        .filter(([providerId]) => !takedowns.isDisabled(providerId))
+        .map(([providerId, target]) => ({
+          providerId,
+          kind: target.kind,
+          entryId: target.kind === 'dsl' ? target.entry.id : `adapter:${target.adapter.id}`,
+        }))
       : [];
     return {
       status: 'ok',
@@ -2367,16 +2407,17 @@ export function registerConsoleRoutes(
       enabled: prober !== undefined && (getRuntimeConfigRef() ?? loadConfig()).quota?.enabled !== false,
       coverage,
       rejected: plan?.rejected ?? [],
-      pairs: await buildQuotaPairRows(registry, orchestrator.getTraceTracker()),
+      credentials: await buildProviderCredentialQuotaRows(registry, orchestrator.getTraceTracker()),
       events: getQuotaEventLog().list().slice(0, 100),
     };
   });
 
-  // Console "refresh now": invalidate (one pair, or the whole schedule), then
+  // Console "refresh now": invalidate (one provider credential, or the whole schedule), then
   // run ONE bounded probe cycle INSIDE the request — the page awaits this and
   // re-reads the snapshot, so fresh numbers land before it repaints. The
-  // interval tick and its due-based cadence are untouched; the engine-level
-  // 429 gate still wins (active gate refuses, mid-cycle 429 stops the cycle).
+  // interval tick and its due-based cadence are untouched; the per-provider
+  // 429 gate still wins (a gated scope refuses, a mid-cycle 429 leaves that
+  // provider's remaining credentials due for the next tick).
   app.post('/api/admin/quota/refresh', async (req) => {
     const body = req.body as { providerId?: string; keyHashPrefix?: string };
     const prober = getQuotaProber();
@@ -2404,13 +2445,13 @@ export function registerConsoleRoutes(
     };
   });
 
-  // Last raw HTTP exchange for one pair (memory-only capture — the quota
+  // Last raw HTTP exchange for one provider credential (memory-only capture — the quota
   // endpoint's own response, display-safe: url/status/body, never headers;
   // starts empty after a restart by design).
   app.get('/api/admin/quota/last-probe', async (req) => {
     const { providerId, keyHashPrefix } = req.query as { providerId?: string; keyHashPrefix?: string };
     if (!providerId || !keyHashPrefix) return { status: 'ok', http: null };
-    return { status: 'ok', http: getQuotaStore().getLastHttp(`${providerId}#${keyHashPrefix}`) ?? null };
+    return { status: 'ok', http: getQuotaStore().getLastHttp(providerCredentialKey(providerId, keyHashPrefix)) ?? null };
   });
 
   // 3D. Route-entry experience table (ADR-0011): browse, hand-edit (lands as
@@ -2637,14 +2678,37 @@ export function registerConsoleRoutes(
     const mode =
       modelMode === 'follow' || modelMode === 'custom' || modelMode === 'default' ? modelMode : undefined;
     const keyId = typeof apiKeyId === 'string' && apiKeyId.trim() ? apiKeyId.trim() : undefined;
-    if (mode || keyId || cleaned || agentModelsPayload || (Number.isFinite(cw) && cw > 0)) {
+    // A console setup carries the complete form mode: stamp the fields it
+    // applied verbatim (including undefined for fields the form omitted), so a
+    // later metadata-only resync replays the same selection — never stale
+    // extra/virtual/agent values left by a previous mode. Non-console callers
+    // keep the additive patch behavior.
+    const consoleForm = mode !== undefined;
+    if (
+      consoleForm ||
+      keyId ||
+      cleaned ||
+      agentModelsPayload ||
+      cleanedExtra !== undefined ||
+      cleanedVirtual !== undefined ||
+      (Number.isFinite(cw) && cw > 0)
+    ) {
       stampClientProfileMemory(client, {
         ...(mode ? { modelMode: mode } : {}),
         ...(keyId ? { apiKeyId: keyId } : {}),
-        ...(cleaned ? { models: cleaned } : {}),
-        ...(agentModelsPayload ? { agentModels: agentModelsPayload } : {}),
-        ...(cleanedExtra ? { extraModels: cleanedExtra } : {}),
-        ...(cleanedVirtual !== undefined ? { virtualModels: cleanedVirtual } : {}),
+        ...(consoleForm
+          ? {
+              models: cleaned,
+              agentModels: agentModelsPayload,
+              extraModels: cleanedExtra,
+              virtualModels: cleanedVirtual,
+            }
+          : {
+              ...(cleaned ? { models: cleaned } : {}),
+              ...(agentModelsPayload ? { agentModels: agentModelsPayload } : {}),
+              ...(cleanedExtra !== undefined ? { extraModels: cleanedExtra } : {}),
+              ...(cleanedVirtual !== undefined ? { virtualModels: cleanedVirtual } : {}),
+            }),
         ...(Number.isFinite(cw) && cw > 0 ? { contextWindow: Math.floor(cw) } : {}),
       });
     }
@@ -2666,33 +2730,13 @@ export function registerConsoleRoutes(
   app.post('/api/admin/client/:client/setup', handleSetup);
   app.post('/api/admin/client/:client/teardown', handleTeardown);
 
-  /**
-   * Resolve a console decider PICK to the PHYSICAL model that answers it.
-   * Deliberately the SAME cascade the /v1/systemone surface applies (ADR-0008),
-   * so a name means one thing console-wide: a registered id, or a combo (its
-   * leader member answers — the same leader pick the routing path uses), is
-   * used as-is; a bare tier alias projects onto the leading model of its healthy
-   * DECISION-SURFACE pool (the read that keeps systemone-wire models in view);
-   * bare `auto` means `systemone.defaultModel`. Undefined = nothing routable
-   * behind the name (unknown id, combo without members, empty/all-unhealthy
-   * pool, unset default) — callers must refuse, never silently fall back.
-   */
-  const resolveDecider = (raw: string): ModelRegistration | undefined => {
-    const direct = registry.getModel(raw);
-    if (direct) return direct;
-    if (registry.isCombo(raw)) {
-      const members = registry.resolveCombo(raw);
-      return members.length > 0 ? registry.pickComboLeader(raw, members) : undefined;
-    }
-    if (raw === 'auto') {
-      const fallback = (loadConfig().systemone?.defaultModel || '').trim();
-      return fallback ? registry.getModel(fallback) : undefined;
-    }
-    if ((MEMBER_TIER_ORDER as readonly string[]).includes(raw)) {
-      return registry.getCandidateModelsForTier(raw as TierLevel, true, { decisionSurface: true })[0];
-    }
-    return undefined;
-  };
+  // Console decider picks resolve through the ONE decision-plane cascade
+  // (`providers/decider-candidates.ts`, shared with the routing judge): a
+  // registered id as-is, a combo's first member, a bare tier alias's healthy
+  // decision-surface pool head, `auto` → `systemone.defaultModel`. Undefined =
+  // nothing routable behind the name; callers refuse, never silently fall back.
+  // The combo head comes from config order rather than `pickComboLeader`, so
+  // resolving a decider never consumes a chat rotation slot.
 
   /** Compact context window: 200000 → '200k', 1_048_576 → '1M'. */
   const fmtContext = (n: number): string =>
@@ -2818,10 +2862,10 @@ export function registerConsoleRoutes(
     if (targets.length === 0) return reply.status(400).send({ success: false, message: 'targets must not be empty' });
     if (candidates.length === 0) return reply.status(400).send({ success: false, message: 'candidates must not be empty' });
 
-    // Resolve the pick to a PHYSICAL model through the SAME cascade the
-    // /v1/systemone surface applies (see resolveDecider): physical id / combo
-    // leader / tier-alias pool head / `auto` → systemone.defaultModel.
-    const model = resolveDecider(decider);
+    // Resolve the pick to a PHYSICAL model through the SAME cascade the routing
+    // judge walks (providers/decider-candidates.ts): physical id / combo head /
+    // tier-alias pool head / `auto` → systemone.defaultModel.
+    const model = resolveDecider(registry, decider);
     if (!model) {
       return reply.status(400).send({
         success: false,
@@ -2949,13 +2993,21 @@ export function registerConsoleRoutes(
   app.get('/api/admin/decider/resolve', async (req, reply) => {
     const raw = String((req.query as { model?: string })?.model || '').trim();
     if (!raw) return reply.status(400).send({ success: false, message: 'model is required' });
-    const model = resolveDecider(raw);
-    if (!model) {
+    const candidates = deciderCandidates(registry, raw);
+    if (candidates.length === 0) {
       return reply
         .status(404)
         .send({ success: false, message: `Decider '${raw}' does not resolve to a routable model` });
     }
-    return { success: true, model: raw, resolved: model.id };
+    // `resolved` stays the head the console already renders; `candidates` is the
+    // full ordered chain a decision call would walk, so a combo or a tier alias
+    // never reads as a single blind choice.
+    return {
+      success: true,
+      model: raw,
+      resolved: candidates[0].model.id,
+      candidates: candidates.map(c => ({ id: c.model.id, available: c.available })),
+    };
   });
 
   // 4a. OpenCode agent inventory (agent model-binding UI): live v2 service
@@ -3214,6 +3266,11 @@ export function registerConsoleRoutes(
     }
     const result = saveConfig(body);
     if (!result.success) return reply.status(400).send(result);
+    // Profile-memory-only writes are the console's post-setup form snapshot,
+    // not a model/routing change: rebuilding the pool would schedule the
+    // metadata resync immediately after every manual setup.
+    const profileMemoryOnly =
+      Object.keys(body).length > 0 && Object.keys(body).every((key) => key === 'clientProfileMemory');
     // Hot-applied config sections: proxy policy (module singleton per call),
     // the capture recorder (enabled/toggles take effect immediately, no
     // gateway restart needed), custom model combos (registry re-reads the
@@ -3245,11 +3302,13 @@ export function registerConsoleRoutes(
     applyStreamingPosture(loadConfig().streaming); // streaming posture: both axes are read per request, so a save lands immediately
     orchestrator.getRegistry().applyCombos(loadConfig().combos);
     orchestrator.getRegistry().applyTierConfigNow(); // tier member lists commit immediately (no restart)
-    try {
-      await refreshDirectPool(orchestrator.getRegistry()); // provider-def sync: models/wires/chains match the defs file (no restart)
-    } catch (err) {
-      // Fail-open, but never silent: the registry keeps serving and may drift.
-      console.warn(`[console] pool resync after config save failed (registry may drift): ${(err as Error).message}`);
+    if (!profileMemoryOnly) {
+      try {
+        await refreshDirectPool(orchestrator.getRegistry()); // provider-def sync: models/wires/chains match the defs file (no restart)
+      } catch (err) {
+        // Fail-open, but never silent: the registry keeps serving and may drift.
+        console.warn(`[console] pool resync after config save failed (registry may drift): ${(err as Error).message}`);
+      }
     }
     warnOnEmptyTierPools(); // no residual tier → an empty pool is now possible
     orchestrator
@@ -3677,6 +3736,12 @@ export function registerConsoleRoutes(
     if (!result.success) return reply.status(400).send(result);
     registry.applyCombos(loadConfig().combos);
     registry.applyTierConfigNow();
+    try {
+      await refreshDirectPool(registry);
+    } catch (err) {
+      // Fail-open, but never silent: the registry keeps serving and may drift.
+      console.warn(`[console] pool resync after tier membership-mode change failed (registry may drift): ${(err as Error).message}`);
+    }
     warnOnEmptyTierPools();
     return {
       status: 'ok',
@@ -4093,7 +4158,7 @@ export function registerConsoleRoutes(
     if (!parsed.ok) return reply.status(400).send({ success: false, message: parsed.error });
     const models = parsed.models;
 
-    const model = resolveDecider(decider);
+    const model = resolveDecider(registry, decider);
     if (!model) {
       return reply.status(400).send({
         success: false,
@@ -4170,18 +4235,18 @@ export function registerConsoleRoutes(
    * THE credential-list shape the
    * console renders (GET credential-store + the per-credential write routes),
    * so the frontend never relearns a second variant:
-   *   suspect        administrative flag (reconnect or Push lifts it)
-   *   openPairs      this credential's pair breakers currently OPEN (any model)
-   *   cooldownUntilMs latest OPEN pair breaker's cooldown end (epoch ms, only when openPairs>0)
-   *   disabled       operator takedown — outranks every runtime signal, lifted
-   *                  ONLY by the matching enable route (never by cooldown,
-   *                  reconnect, Push or a breaker reset)
+   *   suspect           administrative flag (reconnect or Push lifts it)
+   *   openModelBreakers this credential's model-credential breakers currently OPEN (any model)
+   *   cooldownUntilMs   latest OPEN breaker's cooldown end (epoch ms, only when openModelBreakers>0)
+   *   disabled          operator takedown — outranks every runtime signal, lifted
+   *                     ONLY by the matching enable route (never by cooldown,
+   *                     reconnect, Push or a breaker reset)
    * Masked CredentialMeta fields ride through untouched (additive keys only).
    */
   const withCredentialHealth = (providerId: string, metas: CredentialMeta[]): CredentialHealth[] => {
     const cb = registry.getCircuitBreakerManager();
     const credentialState = cb.getCredentialStateStore();
-    const pairSnaps = cb.snapshotsWithPairs().filter((s) => s.keyHashPrefix !== undefined);
+    const breakerSnaps = cb.snapshotsWithModelCredentials().filter((s) => s.keyHashPrefix !== undefined);
     // Rate-limit overlay (config `credentials:`): the active rules per prefix, so
     // every credential row carries its caps beside breaker state — ProvidersPage
     // stays the single credential panel, no second surface learns this join.
@@ -4201,10 +4266,10 @@ export function registerConsoleRoutes(
       const suspect = meta.keyHashPrefix ? credentialState.isSuspect(providerId, meta.keyHashPrefix) : false;
       const disabled = meta.keyHashPrefix ? credentialState.isDisabled(providerId, meta.keyHashPrefix) : false;
       const disabledReason = disabled && meta.keyHashPrefix ? credentialState.getDisabled(providerId, meta.keyHashPrefix)?.reason : undefined;
-      const pairs = meta.keyHashPrefix
-        ? pairSnaps.filter((s) => s.keyHashPrefix === meta.keyHashPrefix && s.provider === providerId)
+      const modelBreakers = meta.keyHashPrefix
+        ? breakerSnaps.filter((s) => s.keyHashPrefix === meta.keyHashPrefix && s.provider === providerId)
         : [];
-      const open = pairs.filter((s) => s.state === 'OPEN');
+      const open = modelBreakers.filter((s) => s.state === 'OPEN');
       const limitEntry = meta.keyHashPrefix
         ? limitOverlay.find(
           (e) => (e.keyHashPrefix ?? '').toLowerCase() === meta.keyHashPrefix!.toLowerCase()
@@ -4218,7 +4283,7 @@ export function registerConsoleRoutes(
         ...(disabledReason ? { disabledReason } : {}),
         ...(limitEntry?.limits?.length ? { limits: limitEntry.limits } : {}),
         ...(quota ? { quota } : {}),
-        openPairs: open.length,
+        openModelBreakers: open.length,
         ...(open.length > 0
           ? {
             cooldownUntilMs: Math.max(
@@ -4450,7 +4515,7 @@ export function registerConsoleRoutes(
       }
       const id = String(body.id);
       // Provider ids are lowercase slugs: they key the defs file, credential
-      // store, quota (provider x keyHashPrefix) pairs, breaker state and
+      // store, quota (provider x keyHashPrefix) rows, breaker state and
       // modelRef strings verbatim, and every built-in/catalog vocabulary id is
       // lowercase. Refuse anything else so a mixed-case id can never fork the
       // namespace (the form normalizes input live; direct API callers get the
@@ -5101,8 +5166,8 @@ export function registerConsoleRoutes(
      * Async protocol detection for the custom-provider form: ask each core wire's DIAL
      * endpoint at an UNSAVED baseURL which protocols the host actually serves. Advisory
      * by design — it writes nothing and never consults the credential store, so the
-     * S-03 refusal that `test` must apply (a stored key × a body URL) has no pairing
-     * to guard here: the only secret that can leave is the inline key the operator
+     * S-03 refusal that `test` must apply (a stored key × a body URL) has no such
+     * binding to guard here: the only secret that can leave is the inline key the operator
      * typed, going to the URL they typed. `assertAllowedUpstream` still gates the
      * destination (metadata, link-local, self-loop, cleartext to a public host).
      */
@@ -5174,7 +5239,7 @@ export function registerConsoleRoutes(
      * The create-form route above takes both facts from the request body, because
      * neither exists yet. Here they do exist, and neither is accepted from the caller:
      * the URL is the def's own saved baseURL and the key comes from the bound
-     * credential store. That pairing IS the security property — Security S-03 (the rule
+     * credential store. That binding IS the security property — Security S-03 (the rule
      * `test` applies) refuses a body baseURL so a caller cannot aim a STORED key at a
      * destination of their choosing, and a probe that let the body name the URL would
      * be the same exfiltration with five endpoints instead of one. No other body field
@@ -5360,7 +5425,7 @@ export function registerConsoleRoutes(
       // routing-pool predicate); the unfiltered head/first def stays the last
       // resort so all-non-text providers remain probeable and behavior for
       // modality-less providers is identical to before.
-      const isTextPair = (mods?: { input?: string[]; output?: string[] }): boolean => {
+      const isTextModality = (mods?: { input?: string[]; output?: string[] }): boolean => {
         const ok = (a?: string[]) => !Array.isArray(a) || a.length === 0 || a.includes('text');
         return ok(mods?.input) && ok(mods?.output);
       };
@@ -5370,14 +5435,14 @@ export function registerConsoleRoutes(
           ? (() => {
             const textDefs = defIds.filter((k) => {
               const cm = cat?.models.find((mm) => mm.id === upstreamId(k));
-              return !cm || isTextPair(cm.modalities);
+              return !cm || isTextModality(cm.modalities);
             });
             const list = textDefs.length > 0 ? textDefs : [defIds[0]];
             return list.map(upstreamId);
           })()
           : (() => {
             const text = (cat?.models ?? [])
-              .filter((mm) => mm.disabled !== true && isTextPair(mm.modalities))
+              .filter((mm) => mm.disabled !== true && isTextModality(mm.modalities))
               .map((mm) => mm.id);
             return text.length > 0 ? text : (cat?.models ?? []).slice(0, 1).map((mm) => mm.id);
           })();
@@ -5830,6 +5895,24 @@ export function registerConsoleRoutes(
       return { status: 'ok', success: true, model: modelId };
     },
 
+    /** Config references to one maintained model — the delete confirmation's
+     *  warning list. Advisory: the delete route never blocks on it. */
+    modelReferences: async (req: any, reply: any) => {
+      const { id, modelId } = req.params as { id: string; modelId: string };
+      const defs = getProviderModelDefs(id);
+      if (defs === undefined || !(modelId in defs)) {
+        return reply.status(404).send({
+          success: false,
+          error:
+            defs === undefined
+              ? `Provider '${id}' is not defined in the provider defs file`
+              : `Model '${modelId}' is not defined for provider '${id}'`,
+        });
+      }
+      const model = `${id}/${modelId}`;
+      return { status: 'ok', model, references: findModelReferences(loadConfig(), model) };
+    },
+
     /**
      * Reorder one provider's model map. Body: `{ ids: string[] }` — the target
      * order of the models this provider owns (unknown ids ignored, omitted ids
@@ -5902,7 +5985,7 @@ export function registerConsoleRoutes(
       const status = await getCredentialStoreStatus();
       const store = await getCredentialStore();
       // ADDITIVE keys only — old consumers ignore them:
-      // per-credential pair health via the shared overlay (one shape everywhere).
+      // per-credential health via the shared overlay (one shape everywhere).
       // The provider SET comes from a LIVE `credentialsOverview()`, not from
       // `status.credentials` (a bind-time snapshot): a provider connected after
       // boot would otherwise never list its credentials at all, which is exactly
@@ -5989,7 +6072,7 @@ export function registerConsoleRoutes(
 
     /**
      * Manual sync: run one direction or both for one client and record the
-     * outcomes. Write-converged pairs lift their SUSPECT flag.
+     * outcomes. Write-converged credentials lift their SUSPECT flag.
      */
     credentialSyncRun: async (req: any, reply: any) => {
       const body = (req.body || {}) as { clientId?: string; direction?: string; provider?: string };
@@ -6421,7 +6504,7 @@ export function registerConsoleRoutes(
      * so it is deliberately NOT gated on `writesBlocked` or on any store
      * capability — the same reasoning as the admin suspect-clear door
      * (Decision 6). Enforcement happens at the single shared out-of-service
-     * predicate (`isPairOut`), which selection, the prober plan and model
+     * predicate (`isModelCredentialOut`), which selection, the prober plan and model
      * availability all read — one guard, every caller.
      */
     credentialSetDisabled: async (req: any, reply: any, disabled: boolean) => {
@@ -6516,6 +6599,7 @@ export function registerConsoleRoutes(
 
     // Per-provider model maintenance (config-defined providers only)
     app.get(`${prefix}/providers/:id/models`, ocHandlers.modelsGet);
+    app.get(`${prefix}/providers/:id/models/:modelId/references`, ocHandlers.modelReferences);
     app.post(`${prefix}/providers/:id/models`, withPoolSync(registry, ocHandlers.modelAdd));
     app.patch(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelUpdate));
     app.delete(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelRemove));
@@ -6764,11 +6848,34 @@ export function registerConsoleRoutes(
       pluginId: string,
     ): Promise<Array<{ client: string; ok: boolean; message: string }>> => {
       const { getAllClientAdapters } = await import('../cli/clients/index.js');
+      const adapters = getAllClientAdapters().filter(
+        (adapter) => adapter.catalogPlugin === pluginId && !!adapter.refreshModelSurface,
+      );
       const rows: Array<{ client: string; ok: boolean; message: string }> = [];
-      for (const adapter of getAllClientAdapters()) {
-        if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
+      let catalogFailure: string | undefined;
+      try {
+        const { getGatewayChatServices } = await import('../surfaces/gateway-chat.js');
+        const services = getGatewayChatServices();
+        if (services?.refreshCatalog) {
+          try {
+            await services.refreshCatalog();
+          } catch (err) {
+            catalogFailure = err instanceof Error ? err.message : String(err);
+          }
+        }
+      } catch {
+        // No live gateway chat seam: adapter refresh remains usable.
+      }
+      if (catalogFailure) {
+        return adapters.map((adapter) => ({
+          client: adapter.name,
+          ok: false,
+          message: `catalog projection unavailable: ${catalogFailure}`,
+        }));
+      }
+      for (const adapter of adapters) {
         try {
-          const result = await adapter.refreshModelSurface();
+          const result = await adapter.refreshModelSurface!();
           rows.push({ client: adapter.name, ok: result.success, message: result.message });
         } catch (err) {
           rows.push({ client: adapter.name, ok: false, message: err instanceof Error ? err.message : String(err) });
@@ -6856,8 +6963,15 @@ export function registerConsoleRoutes(
         const { getGatewayClientModels } = await import('../plugins/gateways.js');
         const result = await applyPluginConfig(id, body.values as Record<string, unknown>);
         const surfaces = await refreshOwnedModelSurfaces(id);
+        const warnings = [...result.warnings];
+        if (
+          surfaces.some((row) => !row.ok && row.message.startsWith('catalog projection unavailable:')) &&
+          !warnings.some((w) => w.includes('catalog projection'))
+        ) {
+          warnings.push('catalog projection unavailable; client model surfaces were not rewritten');
+        }
         const clientModels = await getGatewayClientModels(id);
-        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces, clientModels };
+        return { status: 'ok', values: result.values, warnings, surfaces, clientModels };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Unknown/unloaded plugin = 404 (same as GET); schema/value problems = 400.
@@ -7484,7 +7598,9 @@ export function registerConsoleRoutes(
     // newly active or reshaped constraints start empty — the response reflects
     // exactly what the reloaded engine enforces.
     const subject = credentialSubject(provider, prefix);
-    const windows = getRateLimiter().snapshot().filter((w) => w.subject === subject);
+    const windows = getRateLimiter()
+      .snapshot()
+      .filter((w) => w.subject === subject || w.subject.startsWith(`${subject}#`));
     return { status: 'ok', success: true, limits: rules.length > 0 ? rules : undefined, windows };
   };
   app.put('/api/admin/credentials/limits', handleSetCredentialLimits);

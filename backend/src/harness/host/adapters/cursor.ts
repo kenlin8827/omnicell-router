@@ -10,8 +10,6 @@ import type { PluginSpec, SkillsSpec } from './types.js';
 export class CursorAdapter extends BaseHostAdapter {
   readonly id = 'cursor' as const;
   readonly extensionDir = '.cursor-plugin';
-  readonly presence = { command: 'cursor', dir: path.join(home(), '.cursor') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(home(), '.cursor', 'skills'),
     project: UNIVERSAL_SKILLS.project,

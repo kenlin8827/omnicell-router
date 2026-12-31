@@ -15,6 +15,17 @@ import { WorkBuddyClientAdapter } from './workbuddy.js';
 import { ClineClientAdapter } from './cline.js';
 import { VSCodeClientAdapter } from './vscode.js';
 import { BrowserKittenClientAdapter } from './browserkitten.js';
+import { KiloCodeClientAdapter } from './kilo-code.js';
+import { MimocodeClientAdapter } from './mimocode.js';
+import { CrushClientAdapter } from './crush.js';
+import { GooseClientAdapter } from './goose.js';
+import { FreeCodeClientAdapter } from './free-code.js';
+import { ZedClientAdapter } from './zed.js';
+import { FactoryClientAdapter } from './factory.js';
+import { QwenCodeClientAdapter } from './qwen-code.js';
+import { GeminiCliClientAdapter } from './gemini-cli.js';
+import { MinimaxCodeClientAdapter } from './minimax-code.js';
+import { AntigravityClientAdapter } from './antigravity.js';
 
 /**
  * The hooks this BUILD ships — one instance per client id.
@@ -53,4 +64,15 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   cline: new ClineClientAdapter(),
   vscode: new VSCodeClientAdapter(),
   browserkitten: new BrowserKittenClientAdapter(),
+  'kilo-code': new KiloCodeClientAdapter(),
+  mimocode: new MimocodeClientAdapter(),
+  crush: new CrushClientAdapter(),
+  goose: new GooseClientAdapter(),
+  'free-code': new FreeCodeClientAdapter(),
+  zed: new ZedClientAdapter(),
+  factory: new FactoryClientAdapter(),
+  'qwen-code': new QwenCodeClientAdapter(),
+  'gemini-cli': new GeminiCliClientAdapter(),
+  'minimax-code': new MinimaxCodeClientAdapter(),
+  antigravity: new AntigravityClientAdapter(),
 };

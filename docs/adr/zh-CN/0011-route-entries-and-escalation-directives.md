@@ -165,6 +165,10 @@ assistant 文本、system 提示同样被抹除但**永不生效**——否则�
 - 优先级（高 → 低）：客户端显式 `model` / `force_tier` / combo → `@ocr-*` 指令 → 采纳判官（tier，
   以及高于下界的 effort）→ plus 默认兜底梯队 → 经验表。显式客户端选择优先于指令
   （`directive_ignored {cause: 'explicit_choice'}`）。
+- 梯队指令对当轮所有自动升档机制具有优先权：当它生效（任意钉住，或确实移动了梯队的步进）
+  时，上下文溢出升级尾部、lite 先行 Schema 校验级联（5A/5B）与跨梯队能力搜寻
+  （`findCapableModelsAcrossTiers`）在当轮一律关闭，所选梯队按原样服务或诚实失败，
+  不会被自动机制覆盖。
 - 若一条纯指令 prompt 会令消息链中不再有任何 user 消息，则直接 400。
 
 ### 6. 自动机制永不降档

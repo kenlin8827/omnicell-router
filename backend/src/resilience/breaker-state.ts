@@ -12,6 +12,7 @@ import {
   CircuitBreakerState,
   ERROR_CATEGORIES,
   BREAKER_REASON_CODES,
+  ThrottleObservationRecord,
 } from './types.js';
 
 /**
@@ -20,7 +21,7 @@ import {
  * Before this the whole circuit-breaker state machine lived only in process
  * memory: a restart cleared every cooldown, so a gateway could re-hammer an
  * credential still inside its 12h quota cooldown minutes after booting. This
- * store persists the FULL state of every model and pair breaker
+ * store persists the FULL state of every model-credential breaker
  * (`<OCR_HOME>/breaker-state.<env>.json`, per environment so an env switch
  * cannot rewrite the other book-set's memory) and replays it at boot.
  *
@@ -107,13 +108,33 @@ function sanitizeRecord(raw: unknown): BreakerRecord | null {
     }
     if (Object.keys(clean).length) rec.reasonParams = clean as BreakerRecord['reasonParams'];
   }
-  // Scope label: closed four-value vocabulary — anything else is a hand-edit
-  // artifact and drops losslessly.
-  if (r.scope === 'pair' || r.scope === 'credential' || r.scope === 'model' || r.scope === 'provider') rec.scope = r.scope;
+  // Scope label: closed four-value vocabulary (accepts historical `'pair'` and
+  // `'credential'` as read-only input aliases for `'model_credential'` and
+  // `'provider_credential'`). Anything else drops losslessly.
+  if (r.scope === 'pair') rec.scope = 'model_credential';
+  else if (r.scope === 'credential') rec.scope = 'provider_credential';
+  else if (r.scope === 'model_credential' || r.scope === 'provider_credential' || r.scope === 'model' || r.scope === 'provider') {
+    rec.scope = r.scope;
+  }
   if (typeof r.category === 'string' && (ERROR_CATEGORIES as readonly string[]).includes(r.category)) {
     rec.category = r.category as BreakerRecord['category'];
   }
   return rec;
+}
+
+function sanitizeThrottleObservations(raw: unknown): ThrottleObservationRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ThrottleObservationRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.provider !== 'string' || !r.provider) continue;
+    if (typeof r.keyHashPrefix !== 'string') continue;
+    if (typeof r.modelId !== 'string' || !r.modelId) continue;
+    if (typeof r.atMs !== 'number' || !Number.isFinite(r.atMs) || r.atMs < 0) continue;
+    out.push({ provider: r.provider, keyHashPrefix: r.keyHashPrefix, modelId: r.modelId, atMs: r.atMs });
+  }
+  return out;
 }
 
 export class BreakerStateStore {
@@ -142,22 +163,32 @@ export class BreakerStateStore {
     if (this.loaded) return this.file;
     this.loaded = true;
     const outcome = this.doc.load((parsed) => {
-      const file = parsed as Partial<BreakerStateFile> | null | undefined;
-      if (typeof file !== 'object' || file === null) return null;
-      if (file.version !== 1 || !Array.isArray(file.models) || !Array.isArray(file.pairs)) return null;
-      return file as BreakerStateFile;
+      if (typeof parsed !== 'object' || parsed === null) return null;
+      const raw = parsed as Record<string, unknown>;
+      if ((raw.version === 2 || raw.version === 3) && Array.isArray(raw.breakers)) {
+        return {
+          savedAt: raw.savedAt,
+          records: raw.breakers as unknown[],
+          observations: raw.version === 3 ? raw.throttleObservations : undefined,
+        };
+      }
+      // Read-only backward compatibility for version 1 files (`pairs[]`).
+      if (raw.version === 1 && Array.isArray(raw.pairs)) {
+        return { savedAt: raw.savedAt, records: raw.pairs as unknown[] };
+      }
+      return null;
     });
     if (outcome.status !== 'ok') return null;
-    const file = outcome.value;
-    const models = file.models.map(sanitizeRecord).filter((r): r is BreakerRecord => r !== null);
-    const pairs = file.pairs
+    const breakers = outcome.value.records
       .map(sanitizeRecord)
       .filter((r): r is BreakerRecord => r !== null && r.keyHashPrefix !== undefined);
     this.file = {
-      version: 1,
-      savedAt: typeof file.savedAt === 'number' && Number.isFinite(file.savedAt) ? file.savedAt : 0,
-      models,
-      pairs,
+      version: 3,
+      savedAt: typeof outcome.value.savedAt === 'number' && Number.isFinite(outcome.value.savedAt) ? outcome.value.savedAt : 0,
+      breakers,
+      throttleObservations: sanitizeThrottleObservations(
+        'observations' in outcome.value ? outcome.value.observations : undefined
+      ),
     };
     return this.file;
   }

@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Check, Loader2, Wand2 } from 'lucide-react';
+import { Check, Loader2, Trash2, Wand2 } from 'lucide-react';
 import { opencodeApi } from '../lib/api';
+import { deleteModelReferenceWarning } from '../lib/model-references';
 import { matchCatalogModel, catalogAutofillPatch, detectEffortLevel } from '../lib/catalogAutofill';
 import { effortOptionList, EFFORT_LADDER, effectiveEffortLadder } from '../lib/effort';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
+import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
 import { Field, FieldRow, FormSection } from '../components/Form';
@@ -98,6 +100,7 @@ export const ModelEditDialog: React.FC<{
 }> = ({ providerId, modelId, blur = false, onClose, onSaved }) => {
   const { t } = useI18n();
   const toast = useToast();
+  const confirmDialog = useConfirm();
   // Body scroll lock lives in the shared Dialog shell.
 
   const [form, setForm] = useState<ModelFormState | null>(null);
@@ -106,6 +109,7 @@ export const ModelEditDialog: React.FC<{
   const defFlags = React.useRef<{ reasoning?: boolean; temperature?: boolean }>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [filling, setFilling] = useState(false);
 
   /** Auto-fill blank form fields from the best catalog match (never overwrites entered values). */
@@ -254,7 +258,46 @@ export const ModelEditDialog: React.FC<{
     }
   };
 
+  /** Remove this model from the provider's `models` map (the same defs write
+   *  the provider dialog's delete uses). The confirm lists every config
+   *  reference to the model first — advisory only: the operator may delete to
+   *  clean up references too. */
+  const handleDelete = async () => {
+    let warning: string | undefined;
+    try {
+      const res = await opencodeApi.modelReferences(providerId, modelId);
+      warning = deleteModelReferenceWarning(res.references || [], t);
+    } catch {
+      /* the reference read is advisory — a failed read never blocks the delete */
+    }
+    const ok = await confirmDialog({
+      title: t('op.pmDeleteConfirm', { id: modelId }),
+      description: warning,
+      danger: true,
+      confirmLabel: t('common.delete'),
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await opencodeApi.deleteProviderModel(providerId, modelId);
+      toast.success(t('op.pmDeleted', { id: modelId }));
+      onSaved?.();
+      onClose();
+    } catch (err: any) {
+      toast.error(t('common.failed') + err.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const spin: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+  const deleteButton = !form ? undefined : (
+    <button className="btn btn-danger" disabled={saving || deleting} onClick={() => void handleDelete()}>
+      {deleting ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Trash2 size={ICON_SIZE['xs']} />}
+      <span>{t('common.delete')}</span>
+    </button>
+  );
 
   const footer = !form ? undefined : (
     <>
@@ -274,15 +317,16 @@ export const ModelEditDialog: React.FC<{
       subtitle={<span style={{ fontFamily: FONT_MONO }}>{providerId}</span>}
       headerActions={
         <button
-          className="btn btn-xs"
+          className="btn"
           title={t('op.pmAutofillTip')}
           disabled={filling}
           onClick={handleAutofill}
         >
           {filling ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Wand2 size={ICON_SIZE['sm']} />}
-          <span style={{ fontSize: 'var(--text-xs)' }}>{t('op.pmAutofill')}</span>
+          <span>{t('op.pmAutofill')}</span>
         </button>
       }
+      footerLeft={deleteButton}
       footerRight={footer}
       onClose={onClose}
       closeLabel={t('op.pmCancel')}

@@ -1,3 +1,5 @@
+import { parseRetryAfterSeconds } from '../utils/retry-after.js';
+
 /**
  * Failure vocabulary shared by every reader, plus the English sentence that stands in for it, plus
  * the ONE retry policy a market read applies before it reports that sentence.
@@ -159,14 +161,11 @@ const JITTER = 0.2;
 
 /**
  * The server's own "ask again after N seconds", or 0 when the answer carries no usable
- * `Retry-After` (an HTTP-date is not parsed — the plain backoff applies then, bounded by the
- * budget like everything else).
+ * `Retry-After` (delegates to the shared RFC 9110 §10.2.3 parser, HTTP-dates included).
  */
 function retryAfterMs(res: Response): number {
-  const raw = res.headers.get('retry-after');
-  if (!raw) return 0;
-  const seconds = Number(raw);
-  return Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
+  const seconds = parseRetryAfterSeconds(res.headers.get('retry-after'));
+  return seconds !== undefined ? Math.max(0, Math.round(seconds * 1000)) : 0;
 }
 
 export interface RetryDeps {

@@ -60,6 +60,7 @@ describe('capture-protocol (session-list protocol badge + decision titles)', () 
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/responses/compact HTTP/1.1'), 'openai-responses');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1beta/models/gemini-2.5-pro:generateContent?key=k HTTP/1.1'), 'google-gemini', 'path-addressed Gemini ingress');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse HTTP/1.1'), 'google-gemini', 'absolute-form Gemini ingress');
+    assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1beta/models/workbuddy-cn/hy4flash-free:streamGenerateContent?alt=sse HTTP/1.1'), 'google-gemini', 'unencoded provider/model ingress');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/systemone HTTP/1.1'), 'systemone');
     assert.equal(CaptureRecorder.protocolFromRequestLine('CONNECT host:443 HTTP/1.1'), undefined, 'non-inference lines stay unbadged');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1beta/models/gemini-2.5-pro:countTokens HTTP/1.1'), undefined, 'non-inference Gemini action stays unbadged');

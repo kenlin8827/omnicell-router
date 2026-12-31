@@ -54,7 +54,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const payload = canonicalToAnthropicPayload(
-      degradePortableChatRequest(request).request,
+      degradePortableChatRequest(request, 'anthropic-messages').request,
       model,
       model.compatibility ?? this.config.compatibility,
     );
@@ -82,7 +82,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const payload = canonicalToAnthropicPayload(
-      degradePortableChatRequest(request).request,
+      degradePortableChatRequest(request, 'anthropic-messages').request,
       model,
       model.compatibility ?? this.config.compatibility,
     );

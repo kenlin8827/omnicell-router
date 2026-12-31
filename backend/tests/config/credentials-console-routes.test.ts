@@ -11,6 +11,7 @@ import {
   writeCredentialStoreState,
 } from '../../src/opencode/credentials/factory.js';
 import { setProviderTakedownStoreForTests } from '../../src/providers/provider-takedown.js';
+import { QuotaProber, setQuotaProber } from '../../src/quota/prober.js';
 
 /**
  * Console credential routes through the BOUND store.
@@ -94,7 +95,7 @@ mock.module('../../src/opencode/catalog/auto-pull.js', () => ({
 const baseConfig = loadConfig();
 baseConfig.host = '127.0.0.1';
 baseConfig.webAuth = { enabled: false };
-// registry too: P3 step 3 tests drive pair breakers / SUSPECT flags through it.
+// registry too: P3 step 3 tests drive model-credential breakers / SUSPECT flags through it.
 const { app, registry } = createServer(baseConfig, true);
 
 // ---------------------------------------------------------------------------
@@ -1263,6 +1264,57 @@ describe('every connected provider is model-manageable — the defs node is the 
     expect(Object.keys(list.json().models)).toEqual(['glm-manual']);
   });
 
+  it('add and update persist capability, limit and reasoning declarations', async () => {
+    const p = credPaths();
+    seedOcr(p, { zedprov: [{ id: 'c1', key: 'sk-managed-key' }] });
+    writeJsonc(p, { providers: { zedprov: { package: '@opencode-ai/provider/openai-compatible' } } });
+    bindStore(p);
+    const payload = {
+      id: 'cap-model',
+      name: 'Cap Model',
+      capabilities: {
+        tools: true,
+        reasoning: true,
+        structuredOutput: true,
+        input: ['text', 'image'],
+        output: ['text'],
+      },
+      inputLimit: 64000,
+      reasoningDisableable: false,
+      attachment: true,
+      structured_output: true,
+      interleaved: { field: 'reasoning_content' },
+      defaultEffort: 'high',
+    };
+    const add = await app.inject({
+      method: 'POST',
+      url: '/api/admin/providers/zedprov/models',
+      payload,
+    });
+    expect(add.statusCode).toBe(200);
+    let node = readJsoncProviders(p).zedprov;
+    let model = node.models['cap-model'];
+    expect(model.capabilities).toEqual(payload.capabilities);
+    expect(model.limit).toEqual({ input: 64000 });
+    expect(model.reasoningDisableable).toBe(false);
+    expect(model.attachment).toBe(true);
+    expect(model.structured_output).toBe(true);
+    expect(model.interleaved).toEqual({ field: 'reasoning_content' });
+    expect(model.defaultEffort).toBe('high');
+
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/providers/zedprov/models/cap-model',
+      payload: { reasoningDisableable: true, defaultEffort: 'low', inputLimit: 32000 },
+    });
+    expect(patch.statusCode).toBe(200);
+    node = readJsoncProviders(p).zedprov;
+    model = node.models['cap-model'];
+    expect(model.reasoningDisableable).toBe(true);
+    expect(model.defaultEffort).toBe('low');
+    expect(model.limit).toEqual({ input: 32000 });
+  });
+
   it('PATCH model preserves an operator-authored suppressReasoningEffort', async () => {
     // The edit dialog manages ONLY `reasoningField` but always submits the
     // compatibility block, and the route's "presence = full replace" would
@@ -1401,15 +1453,15 @@ describe('GET /api/admin/providers — masked store views', () => {
 });
 
 // ---------------------------------------------------------------------------
-// pair-health overlay on the credential-store status and
+// model-credential-health overlay on the credential-store status and
 // the SUSPECT lifecycle (reconnect / Push clear it; nothing else does).
 // ---------------------------------------------------------------------------
 
-describe('GET /api/admin/credential-store — pair-health overlay (additive)', () => {
-  it('adds suspect/openPairs/cooldownUntilMs per credential; old fields untouched; masked-only', async () => {
+describe('GET /api/admin/credential-store — model-credential-health overlay (additive)', () => {
+  it('adds suspect/openModelBreakers/cooldownUntilMs per credential; old fields untouched; masked-only', async () => {
     const p = credPaths();
-    const keyA = 'sk-pair-health-A';
-    const keyB = 'sk-pair-health-B';
+    const keyA = 'sk-cred-health-A';
+    const keyB = 'sk-cred-health-B';
     seedOcr(p, {
       anthropic: [
         { id: 'c-a', key: keyA, active: true },
@@ -1420,8 +1472,8 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
     const cb = registry.getCircuitBreakerManager();
     const prefixA = keyHashPrefix(keyA);
     const prefixB = keyHashPrefix(keyB);
-    // B cooling in one pair; A administratively suspect (never auto-returns).
-    cb.tripPair('mock-lite', prefixB, { cooldownMs: 600000 }, 'anthropic');
+    // B cooling in one model-credential; A administratively suspect (never auto-returns).
+    cb.tripModelCredential('mock-lite', prefixB, { cooldownMs: 600000 }, 'anthropic');
     cb.getCredentialStateStore().mark('anthropic', prefixA, 'confirmed-bad key (test)');
     try {
       const res = await app.inject({ method: 'GET', url: '/api/admin/credential-store' });
@@ -1432,10 +1484,10 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
       const b = anthropic.credentials.find((x: { id: string }) => x.id === 'c-b');
 
       expect(a.suspect).toBe(true);
-      expect(a.openPairs).toBe(0);
+      expect(a.openModelBreakers).toBe(0);
       expect(a.cooldownUntilMs).toBeUndefined();
       expect(b.suspect).toBe(false);
-      expect(b.openPairs).toBe(1);
+      expect(b.openModelBreakers).toBe(1);
       expect(typeof b.cooldownUntilMs).toBe('number');
       expect(b.cooldownUntilMs).toBeGreaterThan(Date.now() - 1000);
 
@@ -1452,7 +1504,7 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
     }
   });
 
-  it('credentials without a keyHash (keyless rows) get suspect:false + openPairs:0', async () => {
+  it('credentials without a keyHash (keyless rows) get suspect:false + openModelBreakers:0', async () => {
     const p = credPaths();
     seedOcr(p, { zen: [{ id: 'c-keyless', key: '' }] });
     bindStore(p);
@@ -1461,7 +1513,7 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
       .json()
       .store.credentials.find((a: { providerId: string }) => a.providerId === 'zen');
     expect(zen.credentials[0].suspect).toBe(false);
-    expect(zen.credentials[0].openPairs).toBe(0);
+    expect(zen.credentials[0].openModelBreakers).toBe(0);
   });
 });
 
@@ -1632,6 +1684,39 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
     expect((await modelRows()).every((m) => m.providerDisabled === false)).toBe(true);
   });
 
+  it('quota overlay and quota directory omit the provider while disabled and restore on enable', async () => {
+    const p = credPaths();
+    seedOcr(p, { deepseek: [{ id: 'c-ds', key: 'sk-quota-disabled-provider' }] });
+    bindStore(p);
+    setQuotaProber(new QuotaProber({
+      registry: { getCredentialChain: () => undefined, getProviderApiKey: () => undefined, getProviderBaseUrl: () => undefined },
+      config: () => baseConfig,
+    }));
+    try {
+      const dsRow = async () =>
+        (await app.inject({ method: 'GET', url: '/api/admin/credential-store' }))
+          .json()
+          .store.credentials.find((a: { providerId: string }) => a.providerId === 'deepseek');
+      const quotaRowPresent = async () =>
+        (await app.inject({ method: 'GET', url: '/api/admin/quota' }))
+          .json()
+          .credentials.some((r: { providerId: string }) => r.providerId === 'deepseek');
+
+      expect((await dsRow()).credentials[0].quota).toBeDefined();
+      expect(await quotaRowPresent()).toBe(true);
+
+      await app.inject({ method: 'POST', url: step('deepseek', 'disable'), payload: { reason: 'maintenance' } });
+      expect((await dsRow()).credentials[0].quota).toBeUndefined();
+      expect(await quotaRowPresent()).toBe(false);
+
+      await app.inject({ method: 'POST', url: step('deepseek', 'enable') });
+      expect((await dsRow()).credentials[0].quota).toBeDefined();
+      expect(await quotaRowPresent()).toBe(true);
+    } finally {
+      setQuotaProber(undefined);
+    }
+  });
+
   it('404 unknown provider / 400 invalid id (and no ledger row is written)', async () => {
     const p = credPaths();
     bindStore(p);
@@ -1735,7 +1820,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     // refreshed inline list = store-status overlay shape (P3-step3 keys present)
     expect(body.credentials.map((a: { id: string }) => a.id)).toEqual(['c-b', 'c-a']);
     expect(body.credentials[0].suspect).toBe(false);
-    expect(body.credentials[0].openPairs).toBe(0);
+    expect(body.credentials[0].openModelBreakers).toBe(0);
     // masked-only wire contract (Decision 1 risk branch)
     expect(res.body).not.toContain(keyA);
     expect(res.body).not.toContain(keyB);

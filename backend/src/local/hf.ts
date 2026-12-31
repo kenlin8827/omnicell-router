@@ -29,6 +29,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readGgufMetaFromBytes, ggufFileTypeTag } from './gguf.js';
+import { parseRetryAfterSeconds } from '../utils/retry-after.js';
 import { localTransport } from './transport.js';
 import { launchableEngines, engineDeclaresHubCompat, enginePackSuffixesFor, engineServedArches } from './engines.js';
 import { catalogVersionFor, effectiveCatalog } from './engine-catalog-store.js';
@@ -120,12 +121,9 @@ const HF_RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 /** Retry-After as milliseconds, capped so one header can never eat the whole
  *  read deadline. Accepts delta-seconds and an HTTP date. */
 function parseRetryAfter(raw: string | null, maxMs: number): number | null {
-  if (!raw) return null;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, maxMs);
-  const at = Date.parse(raw);
-  if (Number.isNaN(at)) return null;
-  return Math.min(Math.max(at - Date.now(), 0), maxMs);
+  const seconds = parseRetryAfterSeconds(raw);
+  if (seconds === undefined) return null;
+  return Math.min(seconds * 1000, maxMs);
 }
 
 function retryAfterMs(res: Response): number | null {

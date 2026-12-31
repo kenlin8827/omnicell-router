@@ -92,14 +92,20 @@ describe('Hermes client adapter', () => {
     expect(data.model.api_key).toBe('ocr-key-123');
     expect(data.model.default).toBe('auto');
     // The curated model list — main first, then the default virtual block;
-    // entries are dicts (context overrides), bare when no gateway metadata
-    // source is live (the CLI path). `discover_models` is NOT a hermes key
+    // virtual aliases carry their declared windows even without a live
+    // metadata source (the CLI path). `discover_models` is NOT a hermes key
     // (the normalizer warns on it) — never written.
     expect(data.providers['omnicell-router']).toEqual({
       name: 'OmniCellRouter',
       base_url: 'http://127.0.0.1:4321/v1',
       api_key: 'ocr-key-123',
-      models: { auto: {}, lite: {}, plus: {}, pro: {}, ultra: {} },
+      models: {
+        auto: { context_length: 200000 },
+        lite: { context_length: 128000 },
+        plus: { context_length: 200000 },
+        pro: { context_length: 400000 },
+        ultra: { context_length: 1000000 },
+      },
     });
     // No catalog source in this suite — nothing proves image input, so the
     // agent section stays untouched.
@@ -131,11 +137,11 @@ describe('Hermes client adapter', () => {
     const data = parseYaml(fs.readFileSync(configPath, 'utf8'));
     expect(data.providers['omnicell-router'].models).toEqual({
       'kimi/kimi-k2-thinking': {},
-      auto: {},
-      lite: {},
-      plus: {},
-      pro: {},
-      ultra: {},
+      auto: { context_length: 200000 },
+      lite: { context_length: 128000 },
+      plus: { context_length: 200000 },
+      pro: { context_length: 400000 },
+      ultra: { context_length: 1000000 },
       'qoder/glm-5': {},
       'minimax/minimax-m2': {},
     });
@@ -231,7 +237,10 @@ describe('Hermes client adapter', () => {
       virtualModels: ['auto', 'pro'],
     });
     let data = parseYaml(fs.readFileSync(configPath, 'utf8'));
-    expect(data.providers['omnicell-router'].models).toEqual({ auto: {}, pro: {} });
+    expect(data.providers['omnicell-router'].models).toEqual({
+      auto: { context_length: 200000 },
+      pro: { context_length: 400000 },
+    });
 
     await adapter().teardown();
     fs.writeFileSync(configPath, ORIGINAL_CONFIG, 'utf8');
@@ -243,8 +252,8 @@ describe('Hermes client adapter', () => {
     });
     data = parseYaml(fs.readFileSync(configPath, 'utf8'));
     expect(data.providers['omnicell-router'].models).toEqual({
-      auto: {},
-      plus: {},
+      auto: { context_length: 200000 },
+      plus: { context_length: 200000 },
       'kimi/kimi-k2-thinking': {},
     });
   });
@@ -433,7 +442,11 @@ describe('Hermes client adapter', () => {
     expect(data.delegation.model).toBe('lite');
     // The tier alias is already in the virtual block — not duplicated.
     expect(data.providers['omnicell-router'].models).toEqual({
-      auto: {}, lite: {}, plus: {}, pro: {}, ultra: {},
+      auto: { context_length: 200000 },
+      lite: { context_length: 128000 },
+      plus: { context_length: 200000 },
+      pro: { context_length: 400000 },
+      ultra: { context_length: 1000000 },
     });
   });
 

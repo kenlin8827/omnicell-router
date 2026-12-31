@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type SessionSummary } from '../../../lib/api';
-import type { SessionQueryParams } from '../types';
+import { sessionQueryOptionsOf, type SessionQueryParams } from '../types';
 
 export interface SessionSummariesOptions extends SessionQueryParams {
   /** Bumping this re-runs the fetch with the same parameters (post-mutation /
@@ -60,17 +60,19 @@ export function useSessionSummaries(options: SessionSummariesOptions): SessionSu
     const seq = ++seqRef.current;
     setLoading(true);
     try {
-      const res = await api.getSessionSummaries({
-        q: filter || undefined,
-        apiKey: apiKeyFilter || undefined,
-        client: clientFilter || undefined,
-        tier: tierFilter || undefined,
-        activeAfter: daysFilter ? Date.now() - Number(daysFilter) * 86_400_000 : undefined,
-        hideInternal,
-        hideOneShot,
-        hideSubagents,
-        hasChildren,
-      });
+      const res = await api.getSessionSummaries(
+        sessionQueryOptionsOf({
+          filter,
+          apiKeyFilter,
+          clientFilter,
+          tierFilter,
+          daysFilter,
+          hideInternal,
+          hideOneShot,
+          hideSubagents,
+          hasChildren,
+        }),
+      );
       if (seq !== seqRef.current) return;
       setSummaries(res.summaries);
       setTotal(res.total);

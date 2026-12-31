@@ -46,13 +46,13 @@ export const EndpointTestDialog: React.FC = () => {
           actionLabel={urlBatch.running
             ? t('proxy.testUrlBatchRunning', { done: urlBatch.done, n: urlBatch.total })
             : t('proxy.testUrlBatch')}
-          actionIcon={urlBatch.running ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
+          actionIcon={urlBatch.running ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
           onAction={() => void probeEveryUrl()}
           actionDisabled={(probeRoute === 'tunnel' && !coreReady) || urlBatch.running}
           actionTitle={probeRoute === 'tunnel' && !coreReady ? t('proxy.testNeedsCore') : undefined}
         />
-        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={openPresetManager}>
-          <SlidersHorizontal size={ICON_SIZE['xs']} />
+        <button className="btn" style={{ marginLeft: 'auto' }} onClick={openPresetManager}>
+          <SlidersHorizontal size={ICON_SIZE['sm']} />
           <span>{t('proxy.testManagePresets')}</span>
         </button>
       </div>
@@ -67,7 +67,7 @@ export const EndpointTestDialog: React.FC = () => {
       {probeRoute === 'tunnel' && !coreReady && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
           <span>{t('proxy.testNeedsCore')}</span>
-          <button className="btn btn-sm" onClick={() => setTab('general')}>{t('proxy.tabGeneral')}</button>
+          <button className="btn" onClick={() => setTab('general')}>{t('proxy.tabGeneral')}</button>
         </div>
       )}
       {probeRoute === 'machine' && (
@@ -81,14 +81,14 @@ export const EndpointTestDialog: React.FC = () => {
           closeLabel={t('common.close')}
           width={540}
           footerLeft={
-            <button className="btn btn-sm" onClick={() => setPresetDraftIds([...DEFAULT_TEST_PRESET_IDS])}>
+            <button className="btn" onClick={() => setPresetDraftIds([...DEFAULT_TEST_PRESET_IDS])}>
               {t('proxy.testManageReset')}
             </button>
           }
           footerRight={
             <>
-              <button className="btn btn-sm" onClick={() => setPresetManagerOpen(false)}>{t('common.cancel')}</button>
-              <button className="btn btn-sm btn-primary" onClick={savePresetSelection}>{t('common.save')}</button>
+              <button className="btn" onClick={() => setPresetManagerOpen(false)}>{t('common.cancel')}</button>
+              <button className="btn btn-primary" onClick={savePresetSelection}>{t('common.save')}</button>
             </>
           }
         >
@@ -187,14 +187,14 @@ export const EndpointTestDialog: React.FC = () => {
           onChange={e => setCustomTestUrl(e.target.value)}
         />
         <button
-          className="btn btn-sm"
+          className="btn"
           disabled={(probeRoute === 'tunnel' && !coreReady) || !customTestUrl.trim() || probeOf(customTestUrl.trim())?.state === 'testing'}
           title={probeRoute === 'tunnel' && !coreReady
             ? t('proxy.testNeedsCore')
             : probeOf(customTestUrl.trim())?.state === 'testing' ? t('proxy.testUrlRunning') : undefined}
           onClick={() => void probeUrl(customTestUrl.trim())}
         >
-          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
+          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
           <span>{t('proxy.testUrlBtn')}</span>
         </button>
       </div>

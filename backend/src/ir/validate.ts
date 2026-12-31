@@ -285,6 +285,9 @@ export function assertCanonicalRequestSupported(
   if (protocol !== 'google-gemini') {
     const gemini = ir.vendor?.['google-gemini'];
     if (gemini?.safetySettings !== undefined) fail(protocol, 'safety_settings', 'Gemini safetySettings');
+    // `includeThoughts` is output-shaping, never prompt content: the portable
+    // projection drops it before this gate on foreign wires (ADR-0033). The
+    // strict gate still refuses an unprojected request.
     if (gemini?.includeThoughts !== undefined) fail(protocol, 'include_thoughts', 'Gemini includeThoughts');
     if (gemini?.imageConfig !== undefined) fail(protocol, 'image_config', 'Gemini imageConfig');
     if (gemini?.speechConfig !== undefined && !isLosslessAudioSpeechConfig(gemini.speechConfig)) {

@@ -668,6 +668,8 @@ describe('review proof: round-4 self-proved defects', () => {
           usage: { inputTokens: 20, outputTokens: 15 },
         };
       },
+      admitExecution: () => ({ credential: undefined, keyHashPrefix: undefined }),
+      getCircuitBreakerManager: () => ({ recordSuccessScoped: () => {}, recordFailureScoped: () => {} }),
     };
     const decision = await runSystemoneDecision(
       fakeRegistry as never,
@@ -745,7 +747,7 @@ describe('review proof: round-4 self-proved defects', () => {
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' as const },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' as const },
       },
     };
     const registry = new ProviderRegistry({ providers: {}, models: [anthModel, chatModel], tiers: config.tiers } as never);
@@ -1099,7 +1101,7 @@ describe('review proof: goal pass-4 surfaces, capture migration, IPv6 CSRF, and 
     expect(completion['X-OCR-Tier']).toBe('pro-escalated');
   });
 
-  it('V1ToV2Migrate replays structural turn boundaries over legacy OpenAI Responses and Anthropic payloads when recorded prompt pairs are absent', () => {
+  it('V1ToV2Migrate replays structural turn boundaries over legacy OpenAI Responses and Anthropic payloads when recorded prompt cursors are absent', () => {
     const step = new V1ToV2Migrate();
     const lines: Record<string, unknown>[] = [
       {
@@ -1345,7 +1347,7 @@ describe('review proof: goal pass-5 opencode def materialization, package normal
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' as const },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' as const },
       },
     };
     const registry = new ProviderRegistry({ providers: {}, models: [anthModel, chatModel], tiers: config.tiers } as never);

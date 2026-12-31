@@ -3,10 +3,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Wallet, RefreshCw } from 'lucide-react';
-import type { QuotaWindow, CredentialQuotaView, QuotaPairRow } from '../lib/api';
+import type { QuotaWindow, CredentialQuotaView, ProviderCredentialQuotaRow } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur } from '../lib/format';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { byQuotaUrgency, headlineWindow, quotaAlert } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
@@ -24,7 +24,7 @@ import { ICON_SIZE } from '../lib/icon-size';
  * full quota directory. Display-only, like the quota page itself: nothing
  * here gates routing.
  *
- * Row anatomy (a compact usage-meter card per covered pair — the standard
+ * Row anatomy (a compact usage-meter card per covered credential — the standard
  * quota-widget pattern where the REMAINING-quota bar spans the full row width,
  * so every meter shares the exact same track): line 1 = provider + the
  * headline window's remaining percentage (or the cash balance); line 2 = the
@@ -40,8 +40,9 @@ import { ICON_SIZE } from '../lib/icon-size';
  * the panel opens; the header's refresh button runs the same synchronous manual
  * refresh as the quota page (shared lib/useQuotaRefresh), so a stale number
  * never forces a navigation. The chip reports the tightest USABLE remaining
- * window across ALL covered, trustworthy pairs (rose <10%, amber <25%) — never
- * the panel's filtered slice — ranking exhausted pairs last so one drained pair
+ * window across ALL covered, trustworthy credentials (rose <10%, amber <25%) —
+ * never the panel's filtered slice — ranking exhausted credentials last so one
+ * drained credential
  * cannot pin the chip while quota is still available elsewhere; it only falls
  * back to an exhausted state (balance empty, then 0%) when nothing usable
  * remains. A funded cash balance can lead when no percentage window is usable:
@@ -66,9 +67,9 @@ export const QuotaPeek: React.FC = () => {
   const btnRef = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  // Same status segments as the quota page, same default: sync-failed pairs
-  // stay out of the healthy view so the at-a-glance panel lists only pairs
-  // whose numbers are trustworthy.
+  // Same status segments as the quota page, same default: sync-failed
+  // credentials stay out of the healthy view so the at-a-glance panel lists
+  // only credentials whose numbers are trustworthy.
   const [peekFilter, setPeekFilter] = useState<'ok' | 'failed' | 'all'>('ok');
 
   const cancelClose = useCallback(() => {
@@ -127,35 +128,35 @@ export const QuotaPeek: React.FC = () => {
   const { refresh, isRefreshing } = useQuotaRefresh(refreshOverview);
 
   // Same urgency-first order as the quota page, narrowed by the status
-  // segment (the healthy default hides sync-failed pairs).
+  // segment (the healthy default hides sync-failed credentials).
   const rows = useMemo(
     () =>
-      (data?.pairs ?? [])
+      (data?.credentials ?? [])
         .filter((r) => r.covered)
         .filter((r) => peekFilter === 'all' || (peekFilter === 'failed') === quotaSyncFailed(r.quota))
         .sort(byQuotaUrgency),
     [data, peekFilter]
   );
 
-  // Every covered pair, independent of the status segment — the panel header
-  // labels its pill "covered pairs", the same count the page summary reports.
+  // Every covered credential, independent of the status segment — the panel header
+  // labels its pill "covered credentials", the same count the page summary reports.
   // Showing the filtered slice under that label read as a lost coverage count.
-  const coveredTotal = useMemo(() => (data?.pairs ?? []).filter((r) => r.covered).length, [data]);
+  const coveredTotal = useMemo(() => (data?.credentials ?? []).filter((r) => r.covered).length, [data]);
 
   // Global availability alert for the chip, computed over EVERY covered,
-  // trustworthy pair — never from `rows`, which the panel's status segment
+  // trustworthy credential — never from `rows`, which the panel's status segment
   // filters (the footer chip must not move when the reader flips the panel
   // filter). Usable quota (percentage > 0 or funded cash balance) leads;
-  // exhausted pairs rank last (quotaRank.quotaAlert).
-  const alert = useMemo(() => quotaAlert(data?.pairs ?? []), [data]);
+  // exhausted rows rank last (quotaRank.quotaAlert).
+  const alert = useMemo(() => quotaAlert(data?.credentials ?? []), [data]);
 
   const winLabel = (w: QuotaWindow): string => quotaWindowLabel(w, t);
 
   const badgeWord = (quota: CredentialQuotaView): string => quotaStateWord(quota, t);
 
-  const pairNameOf = (r: QuotaPairRow): string =>
+  const credentialNameOf = (r: ProviderCredentialQuotaRow): string =>
     credentialDisplayName(r, {
-      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
+      unnamed: credentialFallbackName(r, t('op.credentialUnnamed')),
       machineLogin: t('op.credentialMachineLogin'),
     });
 
@@ -194,7 +195,7 @@ export const QuotaPeek: React.FC = () => {
   // so the compact chip stays unambiguous on hover and for a screen reader.
   const alertSummary = (() => {
     if (alert === null) return t('nav.quotaPeekTitle');
-    const owner = `${alert.row.providerId} · ${pairNameOf(alert.row)}`;
+    const owner = `${alert.row.providerId} · ${credentialNameOf(alert.row)}`;
     if (alert.kind === 'balance') {
       const state =
         alert.remaining <= 0
@@ -242,11 +243,11 @@ export const QuotaPeek: React.FC = () => {
       >
         <Wallet size={ICON_SIZE['sm']} color={lamp} style={{ flexShrink: 0 }} />
         {/* Text readout: tightest usable remaining window across all
-            trustworthy pairs, a funded cash balance (compact amount + unit;
-            the explicit "balance" word rides title/aria-label and the hover
-            panel), an exhausted fallback (balance empty / remaining 0%), or the
-            panel name while data is absent (loading, gateway down, or no
-            pairs). The wording names the plane — never a bare percentage that
+            trustworthy credentials, a funded cash balance (compact amount +
+            unit; the explicit "balance" word rides title/aria-label and the
+            hover panel), an exhausted fallback (balance empty / remaining 0%),
+            or the panel name while data is absent (loading, gateway down, or no
+            credentials). The wording names the plane — never a bare percentage that
             could read as usage. Ellipsis is a last-resort guard for a long
             amount at large font scales; the compact form is sized to fit. */}
         {chipBalance ? (
@@ -279,7 +280,7 @@ export const QuotaPeek: React.FC = () => {
                 padding: '12px 12px 10px',
               }}
             >
-              {/* Header: identity + covered-pair count pill */}
+              {/* Header: identity + covered-credential count pill */}
               <div
                 style={{
                   display: 'flex',
@@ -324,7 +325,7 @@ export const QuotaPeek: React.FC = () => {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {t('quotaPage.sumPairs', { n: coveredTotal })}
+                    {t('quotaPage.sumCredentials', { n: coveredTotal })}
                   </span>
                 </span>
               </div>
@@ -333,7 +334,7 @@ export const QuotaPeek: React.FC = () => {
               )}
               {/* Status segments — same words and default as the page, sized
                   down for the 340px panel. The count pill above stays on the
-                  covered-pair total across every segment. */}
+                  covered-credential total across every segment. */}
               <div style={{ display: 'flex', gap: '4px', padding: '0 2px 8px' }}>
                 {(['ok', 'failed', 'all'] as const).map((f) => (
                   <button
@@ -355,14 +356,14 @@ export const QuotaPeek: React.FC = () => {
                 ))}
               </div>
               {rows.length === 0 ? (
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', padding: '10px 2px' }}>{t('nav.quotaPeekNoPairs')}</div>
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', padding: '10px 2px' }}>{t('nav.quotaPeekNoCredentials')}</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: 'min(60vh, 460px)', overflowY: 'auto' }}>
                   {rows.map((r) => {
                     // The row's name, through the ONE resolver: this surface used to
-                    // read `r.label` directly, so the machine-login pair (no stored
+                    // read `r.label` directly, so the machine-login row (no stored
                     // label) showed as nothing at all.
-                    const pairName = pairNameOf(r);
+                    const credentialName = credentialNameOf(r);
                     const windows = r.quota?.windows ?? [];
                     const w = headlineWindow(windows);
                     const balance = w ? undefined : windows.find((x) => x.nameCode === 'balance');
@@ -427,7 +428,7 @@ export const QuotaPeek: React.FC = () => {
                         key={`${r.providerId}#${r.keyHashPrefix}`}
                         className="quota-peek-row"
                         style={{ padding: '8px 10px', minWidth: 0 }}
-                        title={`${r.providerId}${pairName ? ` · ${pairName}` : ''}${failed ? ` — ${failed}` : ''}`}
+                        title={`${[r.providerId, credentialName, r.maskedKey && r.maskedKey !== credentialName ? r.maskedKey : null, `#${r.keyHashPrefix}`].filter(Boolean).join(' · ')}${failed ? ` — ${failed}` : ''}`}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', minWidth: 0 }}>
                           <span
@@ -444,7 +445,7 @@ export const QuotaPeek: React.FC = () => {
                             {r.providerId}
                           </span>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                            {/* Per-pair refresh, revealed on row hover (opacity,
+                            {/* Per-credential refresh, revealed on row hover (opacity,
                                 no layout shift): one upstream request instead of
                                 the whole directory — same action as the quota
                                 page's card footer. */}
@@ -460,8 +461,8 @@ export const QuotaPeek: React.FC = () => {
                                 color: 'var(--text-dim)',
                               }}
                               disabled={isRefreshing({ providerId: r.providerId, keyHashPrefix: r.keyHashPrefix })}
-                              title={t('quotaPage.refreshPair')}
-                              aria-label={t('quotaPage.refreshPair')}
+                              title={t('quotaPage.refreshCredential')}
+                              aria-label={t('quotaPage.refreshCredential')}
                               onClick={() => void refresh({ providerId: r.providerId, keyHashPrefix: r.keyHashPrefix })}
                             >
                               <RefreshCw

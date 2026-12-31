@@ -266,7 +266,13 @@ Two independent causes, both fixed at the write-time gate:
    reached only for `purpose: "chat"` — `classifyRequestPurpose()` grew the
    Claude Code templates that name these helpers, and a template may declare
    `allowTools` because the suggester, the recap and the summarizer DO send the
-   agent's tool list (a tools-are-present veto left all three stateful).
+   agent's tool list (a tools-are-present veto left all three stateful). The
+   same registry covers the `omp` family's helper calls (zh/en session-title
+   prompts, delegated-task label, background-job explainer and the
+   live-status-widget designer, which offers a `respond` tool and therefore
+   declares `allowTools`) — measured on production captures where every helper
+   carried a fresh `x-session-id` and each unmapped prompt minted an empty
+   session row.
    Templates read the LAST user message plus `instructions`, never the whole
    history: the client keeps its compaction request in the resumed transcript,
    so a history-wide match would reclassify the real agent loop forever after

@@ -14,6 +14,7 @@ import { createServer } from '../../src/server.js';
 import { ChatCompletionRequest } from '../../src/types/openai.js';
 import { loadConfig } from '../../src/config/index.js';
 import { processIR } from '../helpers/ir.js';
+import { extractRetryAfterHeader } from '../../src/utils/retry-after.js';
 
 /**
  * Auth mirror of server.ts preHandler key resolution: when the local
@@ -120,6 +121,89 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     assert.equal(diagBlind.hardTrip, false);
   });
 
+  // A 5xx that names a retry is STILL an outage: 503 means the endpoint is
+  // unavailable, not "you burned your quota" (RFC 9110 §15.6.4). The throttle
+  // class is model-credential/credential-scoped and can hard-trip a key, so an outage that
+  // cooled one credential would leave every other route to a dead endpoint warm.
+  it('routes a 503 carrying a RetryLater code to the OUTAGE class, not the quota class', () => {
+    const err503code = new UpstreamError({
+      message: 'Upstream azure-openai returned status 503',
+      status: 503,
+      provider: 'azure-openai',
+      modelId: 'gpt-4o',
+      errorBody: '{"error":{"code":"RetryLater","message":"The service is currently unavailable. Please retry."}}',
+    });
+    const d = ErrorClassifier.classify(err503code, 'gpt-4o', 'azure-openai');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    // The ledger reports the status the upstream ACTUALLY returned, not 429.
+    assert.equal(d.statusCode, 503);
+    assert.match(d.reason, /503/);
+    assert.equal(d.hardTrip, false); // counted evidence on the model ladder
+    assert.equal(d.isRetriable, true);
+  });
+
+  it('keeps a stated Retry-After on a 5xx as a number, without changing its class', () => {
+    // What the endpoint asked for is not thrown away — the manager turns it into a
+    // cooldown FLOOR and the orchestrator refuses to sleep past the in-place
+    // budget — but the wait does not promote an outage into a quota verdict.
+    const long = new UpstreamError({
+      message: 'Upstream anthropic returned status 503',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+      retryAfterSeconds: 45,
+    });
+    const dl = ErrorClassifier.classify(long, 'claude-3-5-sonnet', 'anthropic');
+    assert.equal(dl.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(dl.retryAfterSeconds, 45);
+    assert.equal(dl.hardTrip, false);
+    assert.equal(dl.isInPlaceRetriable, true, 'the wait, not the class, decides whether the sleep fits');
+
+    const short = new UpstreamError({
+      message: 'Upstream anthropic returned status 503',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+      retryAfterSeconds: 1,
+    });
+    const ds = ErrorClassifier.classify(short, 'claude-3-5-sonnet', 'anthropic');
+    assert.equal(ds.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(ds.retryAfterSeconds, 1);
+    assert.equal(ds.hardTrip, false);
+    assert.equal(ds.isInPlaceRetriable, true);
+  });
+
+  it('classifies a 5xx overload message as an OUTAGE, exactly like a bare one', () => {
+    const overloaded = new UpstreamError({
+      message: 'The model is overloaded, please retry later',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+    });
+    assert.equal(ErrorClassifier.classify(overloaded, 'claude-3-5-sonnet', 'anthropic').category, 'SERVICE_UNAVAILABLE');
+
+    // Both readings agree: an outage cools the MODEL. Narrowing it to the model-credential on
+    // the strength of prose would let one dead endpoint leave every other
+    // credential warm and dialing into it.
+    const plain = new UpstreamError({
+      message: 'Upstream cloudflare returned status 503: Service Unavailable',
+      status: 503,
+      provider: 'cloudflare',
+      modelId: 'llama-3.3-70b',
+    });
+    assert.equal(ErrorClassifier.classify(plain, 'llama-3.3-70b', 'cloudflare').category, 'SERVICE_UNAVAILABLE');
+
+    // Wording never overrides a request fault: the same phrase in a 400 is a bad
+    // request, not a throttle.
+    const badRequest = new UpstreamError({
+      message: 'Invalid schema: please retry with a valid tool definition',
+      status: 400,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+    });
+    assert.equal(ErrorClassifier.classify(badRequest, 'gpt-4o', 'openai').category, 'CLIENT_ERROR');
+  });
+
   it('should classify 5xx, network timeouts and connection drops as SERVICE_UNAVAILABLE', () => {
     const err503 = new Error('Upstream openrouter returned status 503: Service Unavailable / Cloudflare Bad Gateway');
     const diag503 = ErrorClassifier.classify(err503, 'meta-llama/llama-3.3-70b', 'openrouter');
@@ -154,7 +238,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
   it('should treat request-fault 4xx (415/413/plain 400) as CLIENT_ERROR by STATUS, not wording', () => {
     // Regression: 415 used to fall through to UNKNOWN (counted) because the
     // CLIENT_ERROR branch demanded 400/422 + wording markers — three unsupported
-    // media-type responses tripped the pair breaker. The status is the signal.
+    // media-type responses tripped the model-credential breaker. The status is the signal.
     for (const status of [400, 413, 415, 422]) {
       const err = new UpstreamError({
         message: `Upstream returned status ${status}`,
@@ -170,7 +254,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     }
   });
 
-  it('should keep 403/404/410 counted but PAIR-scoped (real pair faults, never widened)', () => {
+  it('should keep 403 counted MODEL_CREDENTIAL and 404/410 counted MODEL (never widened to provider)', () => {
     const forbidden = ErrorClassifier.classify(
       Object.assign(new UpstreamError({ message: 'Forbidden', status: 403, provider: 'openai', modelId: 'gpt-4o' }), { usedCredentialKeyHashPrefix: 'k1' }),
       'gpt-4o',
@@ -178,7 +262,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     );
     assert.equal(forbidden.category, 'UNKNOWN');
     assert.equal(forbidden.shouldTripBreaker, true);
-    assert.equal(forbidden.tripScope, 'pair');
+    assert.equal(forbidden.tripScope, 'model_credential');
     assert.equal(forbidden.usedKeyHashPrefix, 'k1');
     assert.match(forbidden.reason ?? '', /Forbidden \(403\)/);
 
@@ -190,7 +274,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       );
       assert.equal(gone.category, 'UNKNOWN', `status ${status}`);
       assert.equal(gone.shouldTripBreaker, true, `status ${status}`);
-      assert.equal(gone.tripScope, 'pair', `status ${status}`);
+      assert.equal(gone.tripScope, 'model', `status ${status}`);
       assert.match(gone.reason ?? '', /Model address not found/, `status ${status}`);
     }
 
@@ -258,6 +342,132 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       'openai'
     );
     assert.equal(chainless.tripScope, undefined);
+  });
+
+  it('HTTP 400 carrying HTTPMethod or rate_limit_tier stays CLIENT_ERROR', () => {
+    for (const body of ['invalid field HTTPMethod', 'unknown parameter rate_limit_tier']) {
+      const err = new UpstreamError({
+        message: `Upstream openai returned status 400: ${body}`,
+        status: 400,
+        errorBody: body,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      });
+      const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+      assert.equal(diagnosis.category, 'CLIENT_ERROR', body);
+      assert.equal(diagnosis.shouldTripBreaker, false, body);
+    }
+  });
+
+  it('reads Retry-After from plain-object headers case-insensitively', () => {
+    const err = Object.assign(
+      new UpstreamError({
+        message: 'Too many requests',
+        status: 429,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      }),
+      { headers: { 'Retry-After': '30' } }
+    );
+    const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+    assert.equal(diagnosis.category, 'RATE_LIMITED');
+    assert.equal(diagnosis.retryAfterSeconds, 30);
+  });
+
+  it('403/400 carrying standard auth wording stays AUTHENTICATION_ERROR preserving declared statusCode', () => {
+    for (const [status, phrase] of [
+      [403, 'invalid_api_key'],
+      [403, 'invalid api key'],
+      [403, 'invalid x-api-key'],
+      [400, 'API key not valid. Please pass a valid API key.'],
+    ] as const) {
+      const err = new UpstreamError({
+        message: phrase,
+        status,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      });
+      const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+      assert.equal(diagnosis.category, 'AUTHENTICATION_ERROR', `${status}: ${phrase}`);
+      assert.equal(diagnosis.statusCode, status, `${status}: ${phrase}`);
+    }
+  });
+
+  it('sanitizes NaN/Infinity retryAfterSeconds, maxCooldownMs and manualCooldownMs so cooldownUntil never wedges', () => {
+    const errNaN = new UpstreamError({
+      message: 'Too many requests',
+      status: 429,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+      retryAfterSeconds: Number.NaN,
+    });
+    assert.equal(ErrorClassifier.classify(errNaN, 'gpt-4o', 'openai').retryAfterSeconds, undefined);
+
+    const errInf = new UpstreamError({
+      message: 'Too many requests',
+      status: 429,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+      retryAfterSeconds: Number.POSITIVE_INFINITY,
+    });
+    assert.equal(ErrorClassifier.classify(errInf, 'gpt-4o', 'openai').retryAfterSeconds, undefined);
+
+    const now = 1_000_000;
+    const breaker = new CircuitBreaker('m1', 'p1', 'plus', { initialCooldownMs: 30_000, maxCooldownMs: 60_000 }, () => now);
+    breaker.trip('bad cooldown', 'UNKNOWN', Number.NaN);
+    const snapNaN = breaker.getSnapshot();
+    assert.equal(Number.isFinite(snapNaN.cooldownUntil), true);
+    assert.equal(snapNaN.cooldownUntil, now + 30_000);
+
+    breaker.trip('inf cooldown', 'UNKNOWN', Number.POSITIVE_INFINITY);
+    const snapInf = breaker.getSnapshot();
+    assert.equal(Number.isFinite(snapInf.cooldownUntil), true);
+    assert.equal(snapInf.cooldownUntil, now + 30_000);
+
+    const mgr = new CircuitBreakerManager(
+      { enabled: true, maxCooldownMs: Number.POSITIVE_INFINITY, manualCooldownMs: Number.NaN, initialCooldownMs: 10_000 },
+      () => now
+    );
+    mgr.trip('p/m1', { reason: 'manual', cooldownMs: Number.NaN }, 'p');
+    const mgrSnap = mgr.getModelCredentialBreaker('p/m1', '')?.getSnapshot();
+    assert.equal(Number.isFinite(mgrSnap?.cooldownUntil), true);
+    assert.equal(mgrSnap?.state, 'OPEN');
+
+    mgr.recordFailureScoped(
+      'p/m2',
+      {
+        category: 'RATE_LIMITED',
+        statusCode: 429,
+        hardTrip: true,
+        shouldTripBreaker: true,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        retryAfterSeconds: Number.POSITIVE_INFINITY,
+        reason: '429 inf',
+      },
+      'p'
+    );
+    const mgrSnap2 = mgr.getModelCredentialBreaker('p/m2', '')?.getSnapshot();
+    assert.equal(mgrSnap2?.state, 'CLOSED');
+    assert.equal(mgrSnap2?.cooldownUntil, undefined);
+
+    mgr.recordFailureScoped(
+      'p/m3',
+      {
+        category: 'RATE_LIMITED',
+        statusCode: 429,
+        hardTrip: true,
+        shouldTripBreaker: true,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        retryAfterSeconds: 60,
+        reason: '429 valid under inf max',
+      },
+      'p'
+    );
+    const mgrSnap3 = mgr.getModelCredentialBreaker('p/m3', '')?.getSnapshot();
+    assert.equal(mgrSnap3?.state, 'OPEN');
+    assert.equal(Number.isFinite(mgrSnap3?.cooldownUntil), true);
   });
 });
 
@@ -569,7 +779,7 @@ describe('Resilience: Transparent Multi-Model Failover & Session Self-Healing', 
 
     // Check circuit breaker status: primary-plus must now be in OPEN state!
     const cbManager = registry.getCircuitBreakerManager();
-    const primaryBreaker = cbManager.getPairBreaker('primary-plus', '');
+    const primaryBreaker = cbManager.getModelCredentialBreaker('primary-plus', '');
     assert.equal(primaryBreaker?.getState(), 'OPEN');
     assert.equal(primaryBreaker?.getSnapshot().category, 'QUOTA_EXHAUSTED');
 
@@ -607,12 +817,12 @@ describe('Resilience: Transparent Multi-Model Failover & Session Self-Healing', 
       { keyHashPrefix: 'k1', key: 'sk-k1' },
       { keyHashPrefix: 'k2', key: 'sk-k2' },
     ]);
-    // Manually take BOTH tuples of the pinned model out: a single pair trip
+    // Manually take BOTH tuples of the pinned model out: a single model-credential trip
     // leaves the model served by its other credential, so the pin only
     // evicts once every credential of the model is out of service.
     const breakerMgr = registry.getCircuitBreakerManager();
     for (const prefix of ['k1', 'k2']) {
-      breakerMgr.tripPair('primary-plus', prefix, { reason: '5-hour outage', cooldownMs: 5 * 3600 * 1000 }, 'mock');
+      breakerMgr.tripModelCredential('primary-plus', prefix, { reason: '5-hour outage', cooldownMs: 5 * 3600 * 1000 }, 'mock');
     }
 
     // Turn 2: Follow-up in same session
@@ -687,14 +897,14 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     const mgr = registry.getCircuitBreakerManager();
 
     mgr.trip('plus-1', { reason: 'provider billing issue' });
-    const noted = mgr.getPairBreaker('plus-1', '')?.getSnapshot();
+    const noted = mgr.getModelCredentialBreaker('plus-1', '')?.getSnapshot();
     assert.equal(noted?.reasonCode, 'breaker.manual');
     assert.equal(noted?.reasonParams?.detail, 'provider billing issue');
 
     // No note -> empty detail so the console renders its "via console" label.
     mgr.reset('plus-1');
     mgr.trip('plus-1', {});
-    const bare = mgr.getPairBreaker('plus-1', '')?.getSnapshot();
+    const bare = mgr.getModelCredentialBreaker('plus-1', '')?.getSnapshot();
     assert.equal(bare?.reasonCode, 'breaker.manual');
     assert.equal(bare?.reasonParams?.detail, '');
   });
@@ -763,7 +973,7 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     assert.equal(resetJson.resetCount, 1);
 
     // Verify model is back to CLOSED
-    assert.equal(registry.getCircuitBreakerManager().getPairBreaker('plus-1', '')?.getState(), 'CLOSED');
+    assert.equal(registry.getCircuitBreakerManager().getModelCredentialBreaker('plus-1', '')?.getState(), 'CLOSED');
   });
 
   it('POST /v1/chat/completions should attach failover and circuit breaker response headers', async () => {
@@ -783,5 +993,66 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     assert.equal(res.headers['x-ocr-failover'], 'false');
     assert.equal(res.headers['x-ocr-failover-attempts'], '1');
     assert.equal(res.headers['x-ocr-breaker-state'], 'CLOSED');
+  });
+});
+
+describe('classifier precedence: declared status, wording authority, transport signals', () => {
+  it('a DECLARED 5xx beats quota wording and stays an outage on the model scope', () => {
+    const quotaShaped = new UpstreamError({
+      message: 'insufficient_quota: billing limit reached',
+      status: 503,
+      provider: 'p',
+      modelId: 'p/x',
+    });
+    const d = ErrorClassifier.classify(quotaShaped, 'p/x', 'p');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(d.tripScope, undefined); // chain-less 5xx degenerates to the model sentinel
+    assert.equal(d.hardTrip, false);
+
+    const attributed = Object.assign(
+      new UpstreamError({ message: '429 too many requests', status: 503, provider: 'p', modelId: 'p/x' }),
+      { usedCredentialKeyHashPrefix: 'k1' }
+    );
+    const a = ErrorClassifier.classify(attributed, 'p/x', 'p');
+    assert.equal(a.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(a.tripScope, 'model'); // endpoint evidence, never the credential
+  });
+
+  it('a statusless body quoting (status 503) still lets throttle wording choose RATE_LIMITED', () => {
+    const err = new Error('Too many requests (status 503)');
+    const d = ErrorClassifier.classify(err, 'p/x', 'p');
+    assert.equal(d.category, 'RATE_LIMITED');
+    assert.equal(d.statusCode, 503); // quotes the status without overriding wording authority
+  });
+
+  it('transport signals classify as SERVICE_UNAVAILABLE; DNS is provider-scoped', () => {
+    const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    const r = ErrorClassifier.classify(reset, 'p/x', 'p');
+    assert.equal(r.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(r.networkCause, 'CONNECTION_RESET');
+
+    const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const ab = ErrorClassifier.classify(aborted, 'p/x', 'p');
+    assert.equal(ab.category, 'SERVICE_UNAVAILABLE');
+
+    const dns = Object.assign(new Error('getaddrinfo ENOTFOUND api.example'), { code: 'ENOTFOUND' });
+    const d = ErrorClassifier.classify(dns, 'p/x', 'p');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(d.networkCause, 'DNS_ERROR');
+    assert.equal(d.tripScope, 'provider');
+    assert.equal(d.hardTrip, false);
+  });
+
+  it('extracts Retry-After from plain numeric and array-first header carriers', () => {
+    assert.equal(extractRetryAfterHeader({ 'Retry-After': 12 }), 12);
+    assert.equal(extractRetryAfterHeader({ 'retry-after': ['7', '9'] }), '7');
+    assert.equal(extractRetryAfterHeader({ 'Retry-After': [5] }), 5);
+    assert.equal(extractRetryAfterHeader(new Headers({ 'Retry-After': '4' })), '4');
+
+    const err = Object.assign(
+      new UpstreamError({ message: 'Too many requests', status: 429, provider: 'p', modelId: 'p/x' }),
+      { headers: { 'Retry-After': [3, 9] } }
+    );
+    assert.equal(ErrorClassifier.classify(err, 'p/x', 'p').retryAfterSeconds, 3);
   });
 });

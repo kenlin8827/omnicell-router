@@ -60,8 +60,6 @@ export class OpenClawAdapter extends BaseHostAdapter {
   readonly id = 'openclaw' as const;
   readonly configRootEnv = 'OPENCLAW_STATE_DIR';
   readonly extensionDir = '.openclaw';
-  readonly presence = { command: 'openclaw', dir: path.join(home(), '.openclaw') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(home(), '.openclaw', 'skills'),
     project: path.join('skills'),

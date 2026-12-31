@@ -10,7 +10,7 @@ import { JsonStore } from '../kv/json-store.js';
  *
  * SUSPECT is ADMINISTRATIVE state, not breaker state: a confirmed-bad
  * credential (401 after refresh attempts) is marked suspect and NEVER
- * auto-returns. Cooldown expiry un-trips the pair breakers; only an explicit clear
+ * auto-returns. Cooldown expiry un-trips the model-credential breakers; only an explicit clear
  * (console reconnect / Push / admin REST) lifts the flag.
  *
  * Persistence is the OCR GLOBAL state root (`<OCR_HOME|~/.omnicell-router>/

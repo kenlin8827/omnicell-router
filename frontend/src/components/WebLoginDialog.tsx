@@ -170,7 +170,7 @@ export const WebLoginDialog: React.FC<{
             </code>
             <div style={{ display: 'flex', justifyContent: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
               <button
-                className="btn btn-sm"
+                className="btn"
                 title={t('op.webLoginCopyUrl')}
                 onClick={() => {
                   void copyToClipboard(authUrl).then((ok) => {
@@ -180,11 +180,11 @@ export const WebLoginDialog: React.FC<{
                   });
                 }}
               >
-                {copied ? <Check size={ICON_SIZE['xs']} /> : <Copy size={ICON_SIZE['xs']} />}
+                {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
                 <span>{t('op.webLoginCopyUrl')}</span>
               </button>
-              <a className="btn btn-sm btn-primary" href={authUrl} target="_blank" rel="noopener noreferrer" title={t('op.webLoginOpenBrowser')}>
-                <ExternalLink size={ICON_SIZE['xs']} />
+              <a className="btn btn-primary" href={authUrl} target="_blank" rel="noopener noreferrer" title={t('op.webLoginOpenBrowser')}>
+                <ExternalLink size={ICON_SIZE['sm']} />
                 <span>{t('op.webLoginOpenBrowser')}</span>
               </a>
             </div>
@@ -206,8 +206,8 @@ export const WebLoginDialog: React.FC<{
                   onChange={setCode}
                   onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
                 />
-                <button className="btn btn-sm btn-primary" disabled={submitting || !code.trim()} onClick={handleSubmit}>
-                  <KeyRound size={ICON_SIZE['xs']} />
+                <button className="btn btn-primary" disabled={submitting || !code.trim()} onClick={handleSubmit}>
+                  <KeyRound size={ICON_SIZE['sm']} />
                   <span>{t('op.webLoginSubmitBtn')}</span>
                 </button>
               </div>

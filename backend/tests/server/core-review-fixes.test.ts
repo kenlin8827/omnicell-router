@@ -388,7 +388,7 @@ describe('Module 3 review bug fixes', () => {
     expect(fResp?.wire.status).toBe(499);
   });
 
-  it('7. V1ToV2Migrate falls back to recorded pair instead of throwing on legacy Anthropic tool_result records', () => {
+  it('7. V1ToV2Migrate falls back to recorded prompt cursor instead of throwing on legacy Anthropic tool_result records', () => {
     const step = new V1ToV2Migrate();
     const line: Record<string, unknown> = {
       id: 'evt_1',

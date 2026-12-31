@@ -500,7 +500,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
           closeLabel={t('common.cancel')}
           width={520}
           footerLeft={
-            <button type="button" className="btn btn-sm" onClick={toggleAllPresets}>
+            <button type="button" className="btn" onClick={toggleAllPresets}>
               {allPresetsPicked ? t('clients.mappingPresetDeselectAll') : t('clients.mappingPresetSelectAll')}
             </button>
           }
@@ -556,7 +556,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
           closeLabel={t('common.cancel')}
           width={520}
           footerLeft={
-            <button type="button" className="btn btn-sm" onClick={toggleAllFamilies}>
+            <button type="button" className="btn" onClick={toggleAllFamilies}>
               {allFamiliesPicked ? t('clients.mappingPresetDeselectAll') : t('clients.mappingPresetSelectAll')}
             </button>
           }

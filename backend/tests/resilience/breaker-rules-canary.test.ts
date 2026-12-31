@@ -103,6 +103,34 @@ describe('onCanaryFailure = backoff (today)', () => {
     const rules = resolveBreakerRules({ rules: { recovery: { onCanaryFailure: 'nonsense' as never } } });
     expect(rules.recovery.onCanaryFailure).toBe('backoff');
   });
+
+  it('backoff never exceeds maxCooldownMs, even when the current cooldown is above it', () => {
+    const { manager, clock } = makeManager({ recovery: { onCanaryFailure: 'backoff' } });
+    // Manual 12h takedown outstrips the rule cap (BASE.maxCooldownMs = 300_000):
+    // the next backoff rung lands on the cap, never above it.
+    manager.trip('p/x', { cooldownMs: 12 * 60 * 60 * 1000 }, 'p');
+    clock.advance(12 * 60 * 60 * 1000);
+    expect(manager.canExecuteScoped('p/x').allowed).toBe(true); // HALF_OPEN, slot consumed
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+
+    const snap = manager.getSnapshot('p/x');
+    expect(snap?.state).toBe('OPEN');
+    expect(snap?.currentCooldownMs).toBe(300_000);
+  });
+
+  it('maxWait expiry backoff is capped by maxCooldownMs too', () => {
+    const { manager, clock } = makeManager({
+      recovery: { onCanaryFailure: 'backoff', halfOpen: { maxProbes: 1, successThreshold: 1, maxWaitMs: 5000 } },
+    });
+    manager.trip('p/x', { cooldownMs: 12 * 60 * 60 * 1000 }, 'p');
+    clock.advance(12 * 60 * 60 * 1000);
+    expect(manager.canExecuteScoped('p/x').allowed).toBe(true); // HALF_OPEN, trial granted
+    clock.advance(5000); // wait cap expires with 0/1 successes
+
+    const snap = manager.getSnapshot('p/x');
+    expect(snap?.state).toBe('OPEN');
+    expect(snap?.currentCooldownMs).toBe(300_000);
+  });
 });
 
 describe('onCanaryFailure = initial', () => {
@@ -165,5 +193,18 @@ describe('onCanaryFailure = close (optimistic)', () => {
     expect(manager.canExecuteScoped('p/x').allowed).toBe(true); // the single probe slot
     expect(manager.canExecuteScoped('p/x').allowed).toBe(false); // quota exhausted -> still enforced
     expect(manager.getSnapshot('p/x')?.state).toBe('HALF_OPEN');
+  });
+
+  it('backoff is capped by the owning rule consecutiveFailures.maxCooldownMs', () => {
+    const { manager, clock } = makeManager({
+      trip: { consecutiveFailures: { initialCooldownMs: 1000, maxCooldownMs: 1500 } },
+    });
+    tripAndHalfOpen(manager, clock);
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+
+    const snap = manager.getSnapshot('p/x');
+    expect(snap?.state).toBe('OPEN');
+    expect(snap?.currentCooldownMs).toBe(1500); // 1000 x 2 = 2000 capped by rule maxCooldownMs
+    expect(snap?.reasonCode).toBe('breaker.canary');
   });
 });

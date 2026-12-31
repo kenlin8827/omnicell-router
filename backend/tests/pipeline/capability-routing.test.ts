@@ -47,7 +47,7 @@ function makeConfig(extras: Partial<RouterConfig> = {}): RouterConfig {
     retry: {
       enabled: true,
       inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     routing: {
       mode: 'smart',
@@ -237,7 +237,7 @@ describe('capability-aware routing (ADR-0064)', () => {
       for (const stream of [false, true]) {
         const config = makeConfig({
           routing: { mode: restriction === 'cost' ? 'cost' : 'smart', costEscalation: 'to_fallback_tier', capabilityPinSwitch: 'confirm', capabilityMediaFallback: 'refuse', auto: restriction === 'allowed' ? { allowedTiers: ['plus'] } : {} },
-          ...(restriction === 'same-tier' ? { retry: { enabled: true, inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 }, failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' } } } : {}),
+          ...(restriction === 'same-tier' ? { retry: { enabled: true, inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 }, failover: { enabled: true, tierCrossPolicy: 'same_tier_only' } } } : {}),
         });
         const registry = new ProviderRegistry(config, false);
         registry.setAutoRefreshMembers(false);
@@ -700,6 +700,7 @@ describe('capability-aware routing (ADR-0064)', () => {
     expect(restrictedEnv.toolCall).toBeUndefined();
     expect(restrictedEnv.structuredOutput).toBeUndefined();
 
+    registry.applyCombos([{ id: 'c', models: ['p/text', 'p/vision'] }]);
     const comboEnv = await comboEnvelope(registry, listCatalog, { id: 'c', models: ['p/text', 'p/vision'] }, {
       mode: 'deny',
       models: ['p/vision'],
@@ -737,7 +738,7 @@ describe('capability-aware routing (ADR-0064)', () => {
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
     });
     const registry = new ProviderRegistry(config, false);

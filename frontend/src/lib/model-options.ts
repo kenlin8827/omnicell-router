@@ -15,29 +15,30 @@ const MODEL_MARK_SIZE = 16;
  * something that is not a brand. Same plate and same 16px gutter, so the row
  * still lines up with the model marks around it.
  */
-function routeMark(): ReactNode {
+function routeMark(size = MODEL_MARK_SIZE): ReactNode {
   return createElement(
     'span',
     {
       'aria-hidden': true,
-      style: { ...logoPlateStyle(MODEL_MARK_SIZE), background: 'transparent', color: 'var(--text-dim)' },
+      style: { ...logoPlateStyle(size), background: 'transparent', color: 'var(--text-dim)' },
     },
-    createElement(Route, { size: 13 })
+    createElement(Route, { size: Math.round(size * 0.8) })
   );
 }
 
 /**
- * Mark for ONE picker row: family glyph → the serving provider's mark → the
- * identity's initial. It is ALWAYS returned (never omitted for an unmatched
- * id) because the icon is also the row's left gutter: a mix of marked and
- * unmarked rows in one panel reads as two lists. The provider is the id's
- * leading segment (`providerId/modelId`), the only spelling pickers list.
+ * Mark for ONE model row (a picker option or any other model surface): family
+ * glyph → the serving provider's mark → the identity's initial. It is ALWAYS
+ * returned (never omitted for an unmatched id) because the icon is also the
+ * row's left gutter: a mix of marked and unmarked rows in one panel reads as
+ * two lists. The provider is the id's leading segment (`providerId/modelId`),
+ * the only spelling pickers list.
  *
  * A slash-less id is not provider-addressed. It still keeps a family mark when
  * its name names a full model (`Qwen3 32B` behind the handle `gmodel`), and is
  * otherwise a virtual routing entry.
  */
-function modelMark(id: string, name: string): ReactNode {
+export function modelMark(id: string, name: string, size = MODEL_MARK_SIZE): ReactNode {
   const providerId = id.includes('/') ? id.split('/')[0] : undefined;
   // The MODEL segment decides the family. Many hosts are themselves family keywords
   // (`cerebras`, `minimax`, `cohere`, `stepfun`), and `modelFamily` takes the EARLIEST
@@ -48,14 +49,37 @@ function modelMark(id: string, name: string): ReactNode {
   const facts = { name: name || modelId, repo: modelId, filename: modelId };
   if (!providerId) {
     return modelFamily(facts)
-      ? createElement(ModelFamilyLogo, { ...facts, fallbackName: name || modelId, size: MODEL_MARK_SIZE })
-      : routeMark();
+      ? createElement(ModelFamilyLogo, { ...facts, fallbackName: name || modelId, size })
+      : routeMark(size);
   }
   return createElement(ModelFamilyLogo, {
     ...facts,
     fallbackName: name || modelId,
     providerId,
-    size: MODEL_MARK_SIZE,
+    size,
+  });
+}
+
+/**
+ * Mark for a RESOLVED model identity — a usage row, a failure event, a served
+ * model in a trace. Unlike `modelMark` (the picker/address mark), a slash-less
+ * id here is a real model, never a virtual routing entry, so an unrecognized
+ * identity falls back to its initial instead of the route glyph.
+ *
+ * The trailing path segment drives family matching: observability ids are
+ * registered keys and may carry namespaced prefixes (`cerebras/qwen-3` from a
+ * nested catalog), and a host that is itself a family keyword would otherwise
+ * win the earliest-match search and mark the row with the wrong family.
+ */
+export function modelIdentityMark(id: string, providerId?: string, size = MODEL_MARK_SIZE): ReactNode {
+  const trimmed = id.trim();
+  const slash = trimmed.lastIndexOf('/');
+  const segment = slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed;
+  return createElement(ModelFamilyLogo, {
+    name: segment,
+    fallbackName: segment,
+    providerId: providerId || undefined,
+    size,
   });
 }
 
@@ -127,29 +151,67 @@ export interface ModelOption {
  * tooltip that restates the row is noise, and Combobox never bubbles visible
  * text back at the pointer.
  */
+/**
+ * The def's human name when it adds a fact beyond the address, else
+ * `undefined`. A name that only repeats the id — or the id's last path
+ * segment — says nothing the id does not already say. Compared
+ * case-insensitively: catalog pulls routinely title-case an id
+ * (`Deepseek-V4.1-Flash` for `deepseek-v4.1-flash`), and that is the same
+ * string, not a second fact. (The models dialog edits by the same rule.)
+ *
+ * `modelOption` uses this to decide its one-line vs two-line row; non-picker
+ * model rows (the /tiers board, pool tables) use the SAME rule to decide
+ * whether a name may lead at all — a nameless model must not look labelled.
+ */
+export function modelDisplayName(id: string, name?: string): string | undefined {
+  const n = (name ?? '').trim();
+  if (!n) return undefined;
+  const lower = n.toLowerCase();
+  if (lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase()) return undefined;
+  return n;
+}
+
 export function modelOption(
   id: string,
   name?: string,
   opts: { configBound?: boolean } = {},
 ): ModelOption {
-  const n = (name ?? '').trim();
-  const icon = modelMark(id, n);
-  // A name that only repeats the id — or the id's last path segment — says
-  // nothing the id does not already say. Compared case-insensitively: catalog
-  // pulls routinely title-case an id (`Deepseek-V4.1-Flash` for
-  // `deepseek-v4.1-flash`), and that is the same string, not a second fact.
-  // (The models dialog edits by the same rule.)
-  const lower = n.toLowerCase();
-  const redundant = !n || lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase();
-  if (redundant) {
+  const icon = modelMark(id, (name ?? '').trim());
+  const dn = modelDisplayName(id, name);
+  if (!dn) {
     // One line, the id — already the whole row, so it sets no tip (a bubble
     // that restates the row is never rendered).
     return { value: id, label: id, icon };
   }
   if (opts.configBound) {
-    return { value: id, label: n, sublabel: id, triggerLabel: id, icon };
+    return { value: id, label: dn, sublabel: id, triggerLabel: id, icon };
   }
-  return { value: id, label: n, sublabel: id, tip: id, icon };
+  return { value: id, label: dn, sublabel: id, tip: id, icon };
+}
+
+export interface ModelRefParts {
+  /** Leading `provider/` namespace, undefined for a bare or `combo:` ref. */
+  provider?: string;
+  /** Everything after the namespace — the model segment, or the whole ref. */
+  model: string;
+}
+
+/**
+ * Split ONE addressable model ref into its two display halves. The /tiers
+ * board, pool table and membership matrix lead the row with the model segment
+ * (or the def's human name) and trail a bare `ProviderChip` with the provider
+ * id, so the provider is stated exactly once per row and the full ref still
+ * reads off the row — unlike a hover tip, which touch and keyboard users
+ * never get. A `combo:` ref has no provider half; a slash-less ref is not
+ * provider-addressed (a member glob like `gpt-*`, a virtual id). Splitting on
+ * the FIRST slash matches `modelMark` above, so nested catalog ids
+ * (`github/model-roadmap/gpt-5`) keep their tail segment intact.
+ */
+export function modelRefParts(ref: string): ModelRefParts {
+  if (ref.startsWith('combo:')) return { model: ref };
+  const slash = ref.indexOf('/');
+  if (slash <= 0) return { model: ref };
+  return { provider: ref.slice(0, slash), model: ref.slice(slash + 1) };
 }
 
 export interface ModelSortOptions {

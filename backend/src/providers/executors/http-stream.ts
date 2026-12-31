@@ -3,6 +3,7 @@ import type { CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { canonicalResponseToEvents } from '../../ir/stream.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import { proxiedFetch, resolveProxyUrl } from '../../utils/proxy.js';
+import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
 import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 import {
   emitUpstreamRequestOnce,
@@ -97,12 +98,6 @@ export class SseParser {
     this.dataChars = 0;
     return { data };
   }
-}
-
-function parseRetryAfter(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number.parseInt(value, 10);
-  return Number.isNaN(seconds) ? undefined : seconds;
 }
 
 /**
@@ -309,7 +304,7 @@ export async function postProviderStream(options: {
         errorBody: safe,
         provider,
         modelId: model.id,
-        retryAfterSeconds: parseRetryAfter(res.headers.get('retry-after')),
+        retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('retry-after')),
       });
     }
   } catch (err) {

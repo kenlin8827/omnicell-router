@@ -45,7 +45,6 @@ const baseConfig: RouterConfig = {
     },
     failover: {
       enabled: true,
-      maxAttempts: 3,
       tierCrossPolicy: 'allow_escalate',
     },
   },
@@ -108,6 +107,21 @@ describe('Model variants: def normalization (boot-direct ingestion)', () => {
     assert.deepEqual(routableVariants([{ id: 'dup', settings: { reasoningEffort: 'low' } }, { id: 'dup', settings: { reasoningEffort: 'high' } }]), [
       { id: 'dup', reasoningEffort: 'low' },
     ]);
+  });
+
+  it('accepts keyed-record variant declarations', () => {
+    assert.deepEqual(
+      routableVariants({
+        fast: { reasoningEffort: 'low' },
+        deep: { settings: { effort: 'high' } },
+        nested: { settings: { reasoningEffort: 'medium' } },
+      } as any),
+      [
+        { id: 'fast', reasoningEffort: 'low' },
+        { id: 'deep', reasoningEffort: 'high' },
+        { id: 'nested', reasoningEffort: 'medium' },
+      ]
+    );
   });
 
   it('returns undefined for non-arrays and empty arrays', () => {

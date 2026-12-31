@@ -36,7 +36,7 @@ import type { HarnessScope } from '../../types.js';
  * (`@deepseek-ai/dsh-skill-filesystem`, read from the shipped base bundle's README, 2026-11-10)
  * scans `<DSH_HOME>/skills` (user), `<project>/.dsh/skills` (project) and the cross-agent
  * `~/.agents/skills` / `<project>/.agents/skills` trees (`readsUniversal`). No verified MCP surface:
- * identity, presence, the plugin landing and skills only.
+ * identity, the plugin landing and skills only.
  */
 
 const DSH_BUNDLES_KEY = 'dsh.profile.bundles';
@@ -137,7 +137,6 @@ export function dshInstallProfiles(): { name: string; exists: boolean }[] {
 export class DshAdapter extends BaseHostAdapter {
   readonly id = 'dsh' as const;
   readonly configRootEnv = 'DSH_HOME';
-  readonly presence = { command: dshCliPath(), dir: dshHome() };
 
   /** Vendor-verified skill roots (shipped `@deepseek-ai/dsh-skill-filesystem` ranks 400/100):
    *  user `<DSH_HOME>/skills`, project `.dsh/skills`, plus the shared `.agents/skills` trees. */

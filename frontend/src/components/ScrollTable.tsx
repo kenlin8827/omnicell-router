@@ -48,12 +48,14 @@ const baseTable = (fixed: boolean): React.CSSProperties => ({
 // translucent surface would show the content bleeding through) plus a divider
 // edge marking the pin seam. The HEAD cell style is applied by this component;
 // body cells are rendered by the caller, so export the body style for the
-// caller's <td>.
+// caller's <td>. The row's `--row-wash` (its hover / selection wash) layers
+// over the opaque card base, so the pinned column always matches the row
+// surface instead of reading as a separate strip.
 export const stickyBodyCell: React.CSSProperties = {
   position: 'sticky',
   right: 0,
   zIndex: 2,
-  background: 'var(--card-bg)',
+  background: 'linear-gradient(var(--row-wash, transparent), var(--row-wash, transparent)), var(--card-bg)',
   borderLeft: '1px solid var(--divider)',
 };
 

@@ -91,7 +91,11 @@ export const anthropicSurface: ChatSurface = {
     const response = result.response;
     if (encoder && response) {
       const event: StreamEvent = response.status === 'failed'
-        ? { type: 'response.failed', reason: response.reason }
+        ? {
+            type: 'response.failed',
+            reason: response.reason,
+            ...(response.error ? { error: response.error } : {}),
+          }
         : response.status === 'incomplete'
           ? { type: 'response.incomplete', reason: response.reason }
           : { type: 'response.completed' };

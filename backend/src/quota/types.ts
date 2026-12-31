@@ -1,7 +1,7 @@
 /**
  * Quota tracking data model.
  *
- * Tracks the remaining allowance of every (providerId × keyHashPrefix) pair
+ * Tracks the remaining allowance of every (providerId × keyHashPrefix) credential
  * whose provider is covered. Coverage ships with the release (the built-in
  * declaration table + built-in code adapters); activation follows credentials —
  * a covered provider's credential appearing in the chain is all it takes for
@@ -14,7 +14,7 @@
  * response, not in the snapshot.
  *
  * Identity note: `keyHashPrefix` is the same display-safe sha256 prefix the
- * pair breakers / credential flags anchor on — the key-hash identity. Snapshots
+ * model-credential breakers / credential flags anchor on — the key-hash identity. Snapshots
  * carry ONLY that prefix, never key material.
  */
 
@@ -71,7 +71,7 @@ export interface QuotaWindow {
   unlimited: boolean;
 }
 
-/** The stored, display-safe fact for one (provider × credential) pair. */
+/** The stored, display-safe fact for one (provider × credential). */
 export interface QuotaSnapshot {
   providerId: string;
   keyHashPrefix: string;
@@ -130,7 +130,7 @@ export type QuotaFailureVerdict =
 
 /**
  * WHY the last attempt produced nothing — the honest answer to "covered, but
- * empty". Without it a pair whose upstream answers 401 (dead credential) or
+ * empty". Without it a credential whose upstream answers 401 (dead credential) or
  * a plan-level refusal (e.g. MiniMax `base_resp.status_code: 2062 "no active
  * token plan subscription"`) is indistinguishable from "the probe has not run
  * yet", and the console can only say `unverified` forever.
@@ -356,6 +356,8 @@ export type QuotaProbeOutcome =
        *  structured field it read itself (MiniMax `base_resp`); the DSL path
        *  leaves it absent and `resolveVerdict` derives it. */
       verdict?: QuotaFailureVerdict;
+      /** Parsed `Retry-After` header (seconds) from a 429 response, if stated. */
+      retryAfterSeconds?: number;
       http?: LastProbeCapture;
     };
 

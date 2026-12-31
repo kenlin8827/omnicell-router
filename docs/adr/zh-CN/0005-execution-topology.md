@@ -3,6 +3,7 @@
 ## 状态
 
 已实现 — 2026-10-15（事实面语料重写）。范围：决策如何变成上游调用；启动池由什么构成；重试/failover 语义；流式；token-saver 压缩；成本真相。健康语义 = ADR-0004；寻址/成员制 = ADR-0003；凭证选择/亲和 = ADR-0002。2026-10-21 修订：手写 `config.yaml` `providers[]` 配置面退役——chat provider 仅来自定义文件 + 凭证库（ADR-0010）；原生 System One 上游支路（`systemoneUpstreams[]`、厂商直通）整体退役（ADR-0008 修订）——决策面仅经协议转换服务；`buildDirectPool` 失败不再回退到 config 内联 provider（注册表仅以 mock 模式启动）。2026-10-22 修订：原生支路以定义文件驱动的 wire 形式恢复（ADR-0008 §7）——解析 wire 为 `systemone` 的模型（定义 `protocol: 'systemone'`；遗留 `@ai-sdk/typesafe-ai` / opencode 段 `typesafe` 仅作只读别名，经 `providers/protocol.ts` / `opencode/provider-package.ts`）由厂商直通服务（`protocols/systemone/native.ts`）；`systemoneUpstreams[]` 仍保持退役。
+- **2026-12 修订**：显式模型 failover 已退役——点名模型要么服务要么报错，执行链不再在其后追加梯队池（ADR-0014 修订；仅单次请求传 `router_options.failover: true` 可显式启用）。
 
 ## 决策
 
@@ -22,8 +23,8 @@
 
 ### 4. 两级重试经济性
 
-- **原地微退避**（同候选再来一次：默认 1 次，200ms + 100ms 抖动）：瞬时网络/5xx 抖动原地重试保住 prompt-cache 位置（10 倍代价的重试好过一次全量重 prefill 的 failover）；按因白名单放行（`retryOnCauses`——`server_internal_error` 刻意默认除外：含糊的 500 可能已执行）；短 RA 429 突发合格；401/402 **永不**原地（无法归属/配额——绕行）。
-- **Failover 链走**：auto 用 `retry.failover.maxAttempts` 预算；显式/combo 上限 = 链长（其组合即契约）；`tierCrossPolicy: same_tier_only | allow_escalate`——升档模式**只**给 lite 链附健康 plus 尾巴；严格防降级：高梯队链永不附低梯队尾巴（`:1227-1229,1311-1315`）。
+- **原地微退避**（同候选再来：默认 2 次——每个候选（含 pin 与链尾）的精确次数；指数 `backoffMs·2^attempt`，基数 200ms + 100ms 抖动，受每候选墙钟预算 `retry.inplace.budgetMs` 默认 2s 约束）：瞬时网络/5xx 抖动原地重试保住 prompt-cache 位置（10 倍代价的重试好过一次全量重 prefill 的 failover；瞬时 503 因此得到两次重试）；按因白名单放行（`retryOnCauses`——`server_internal_error` 刻意默认除外：含糊的 500 可能已执行）；短 RA 429 突发（`<= retry.inplace.maxRateLimitWaitMs`，默认 30s）合格；身后没有可到达替代候选的候选位可对裸 429 做有界猜测（仍受预算与监听 `opts.signal` 的可中断睡眠约束）；401/402 **永不**原地（无法归属/配额——绕行）。完整谓词与冷却联动见 ADR-0004 §2。
+- **Failover 链走**：受共享的单请求级窗口 `retry.failover.windowMs`（默认 180 s，范围 1000–900000 ms；schema v26 退役了 `retry.failover.maxAttempts` 次数上限）约束，并受外层 `retry.totalBudgetMs`（默认 30 分钟）截止时间夹制——较早的截止时间生效，两者都在 lite → plus 级联（5A/5B）与直连池之间共享。链走在健康候选链上继续（梯队内），跳过不可用（熔断开启 / 不健康）的候选；链头在首次请求是策略选出的领先者，在后续轮次是指定模型（pin），两者都先走同一个每候选阶梯、再走同一个候选池链走。显式模型**绝不**被替换（链长恒为 1——2026-12 修订，ADR-0014；`router_options.failover: true` 是唯一按请求开启的选项）；combo 上限 = 链长（其组合即契约）；`tierCrossPolicy: same_tier_only | allow_escalate`——升档模式**只**给 lite 链附健康 plus 尾巴；严格防降级：高梯队链永不附低梯队尾巴（`:1227-1229,1311-1315`）。5B 升级池的第一次拨号只在 lite 断言失败后才跳过共享截止时间（已耗尽窗口的 lite 执行失败不再继续升级）。
 - 结构断言级联（仅 auto + 结构化输出）：lite 先行 → **本地静态断言**（零额外 LLM；JSON 语法/required/type/enum）→ 失败则携失败输出 + `[System Assertion Error]` 纠正消息升 `fallback.escalateTier`（plus|pro|ultra）、temperature 压 0.1——显式模型、combo、`router_options.disable_fallback` 全部跳过。降级是诚实的（因果入 `reasonParams`），不是静默兜底。lite 先行阶段保持缓冲（其字节可能整轮作废）；升档调用的响应即终答（不再二次断言），按直连路径的提交点契约照常流式并同规记账 `ttftMs`/`genMs`（ADR-0008 §3）。
 - 级联资格（2026-11-28 修订）：lite 先行仅在 auto 家族启用。可级联的轮次跳过执行前的 auto 抽取，因此每个实际服务的阶段（lite 先行、升档）恰好抽一次；effort 预览占位取池首，永不消耗轮转抽取。已持久化的会话 pin 提供执行前模型，但不压制级联（ADR-0003、ADR-0014）。
 
@@ -47,7 +48,7 @@
 
 ### 8. 执行路径的观测平面
 
-TraceTracker：环 5000 + 按环境 `traces.db`（WAL、`synchronous=NORMAL`）持久化，保留 7 天 / 100 MB，逐小时清扫；记录 = 请求摘要（安全 `clientHeaders` 子集）+ routing（reason/reasonCode/reasonParams 含驱逐归因，ADR-0002）+ execution + finops。热路径上的两个句柄（trace 与 FinOps）在每次请求完成时各提交一次，因此都以 WAL + `PRAGMA synchronous=NORMAL` 运行：文件仍保持崩溃一致，断电最多丢失最近的若干次提交——观测数据按契约 fail-open，不需要更高的持久化等级（默认 FULL 会为每个请求付一次 fsync）。管理面：traces（环→库，冷会话可从持久化 trace 重建）、sessions（活行 join）、logs（环尾 ≤ 5000）。Fastify 逐请求访问日志**刻意关闭**（UI 轮询噪音；onError 保 5xx 底）——请求观测是 trace/capture 平面的职责，不是 stdout 的。捕获接缝实名 `observability/http-exchange`（客户端方向）+ `observability/upstream-events`（`UpstreamEventContext` 贯穿 `process()`，provider 侧 emit 契约）——不存在其他事件汇抽象。
+TraceTracker：环 20 000（`TRACE_RING_CAPACITY`）+ 按环境 `traces.db`（WAL、`synchronous=NORMAL`）持久化，保留 30 天（`DEFAULT_RETENTION_DAYS`）/ 3 GiB（`DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB`），逐小时清扫；记录 = 请求摘要（安全 `clientHeaders` 子集）+ routing（reason/reasonCode/reasonParams 含驱逐归因，ADR-0002）+ execution + finops。热路径上的两个句柄（trace 与 FinOps）在每次请求完成时各提交一次，因此都以 WAL + `PRAGMA synchronous=NORMAL` 运行：文件仍保持崩溃一致，断电最多丢失最近的若干次提交——观测数据按契约 fail-open，不需要更高的持久化等级（默认 FULL 会为每个请求付一次 fsync）。管理面：traces 与 sessions（持久化 `traces.db` 是历史读源——`GET /api/admin/sessions` 枚举 环 ∪ 库 并重建回放窗口之外的冷会话，`GET /api/admin/sessions/:id` 返回同一重建行，trace 查询、单会话历史、按会话过滤的用量、非整点窗口与按凭据归因都读库；环只是热缓存与启动回放窗口，冷会话历史按需加载并受有界 LRU 约束）、logs（环尾 ≤ 5000）。Fastify 逐请求访问日志**刻意关闭**（UI 轮询噪音；onError 保 5xx 底）——请求观测是 trace/capture 平面的职责，不是 stdout 的。捕获接缝实名 `observability/http-exchange`（客户端方向）+ `observability/upstream-events`（`UpstreamEventContext` 贯穿 `process()`，provider 侧 emit 契约）——不存在其他事件汇抽象。
 
 **出站是执行事实，在拨出时落戳。** trace 的 execution 块携带落定尝试的出站走向——`egress: 'direct' | 'proxy'`，经代理时另带 `egressProxy`（出站代理的脱敏 `scheme://host:port`）；词汇取自 ADR-0018，端点遵循 ADR-0022（mihomo 模式下 origin 是本机回环混合端口，不是上游出口节点）。它在尝试拨出前一刻解析，用的是执行器同一个 `resolveProxyUrl`，目标地址取自承载该尝试的 transport 自报的拨出基址（`LLMProvider.dialBaseFor`）——绝不取注册表级 provider 配置（dispatch provider 按 wire 拨不同基址），也绝不在写 trace 时解析（代理配置热生效，长流会跨过一次保存）。缺省即 UNKNOWN，不得读作直连：旧行与插件自有 transport（自握出站、不报拨出基址）一律显示为未知。读 `egress`，不要从它的缺席推断直连。
 

@@ -10,7 +10,7 @@
  * resolution order so a future row kind has a single place to teach.
  */
 import { describe, expect, it } from 'vitest';
-import { credentialDisplayName } from './credential-name';
+import { credentialDisplayName, credentialFallbackName } from './credential-name';
 
 const labels = { unnamed: 'unnamed', machineLogin: "This machine's login" };
 
@@ -47,5 +47,15 @@ describe('credentialDisplayName', () => {
 
   it('accepts any fallback a surface needs (the quota page passes the masked key)', () => {
     expect(credentialDisplayName({}, { unnamed: 'sk-••••abcd' })).toBe('sk-••••abcd');
+  });
+});
+
+describe('credentialFallbackName', () => {
+  it('prefers the masked key, then the #prefix fingerprint, then the unnamed placeholder', () => {
+    expect(credentialFallbackName({ maskedKey: 'sk-••••abcd', keyHashPrefix: 'abc123def456' }, 'unnamed')).toBe(
+      'sk-••••abcd',
+    );
+    expect(credentialFallbackName({ keyHashPrefix: 'abc123def456' }, 'unnamed')).toBe('#abc123def456');
+    expect(credentialFallbackName({}, 'unnamed')).toBe('unnamed');
   });
 });

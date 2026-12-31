@@ -35,6 +35,7 @@ export class AnthropicMessagesStreamDecoder {
   }
 
   public push(raw: unknown): StreamEvent[] {
+    if (this.terminalSent) return [];
     const frame = record(raw);
     const type = String(frame.type ?? '');
     if (type === 'message_start') {
@@ -179,7 +180,10 @@ export class AnthropicMessagesStreamDecoder {
       this.nativeTerminal = true;
       this.terminalSent = true;
       const error = record(frame.error);
-      return [{ type: 'error', code: error.type, message: String(error.message ?? 'Anthropic stream failed.') }];
+      const code = typeof error.type === 'string' && error.type.length > 0
+        ? error.type
+        : typeof error.type === 'number' && Number.isFinite(error.type) ? String(error.type) : undefined;
+      return [{ type: 'error', ...(code !== undefined ? { code } : {}), message: String(error.message ?? 'Anthropic stream failed.') }];
     }
     if (type === 'ping') return [];
     return invalid(`unsupported event "${type || 'missing type'}".`);

@@ -114,7 +114,7 @@ describe('global proxy SOCKS5 wiring', () => {
     assert.ok(socks.url.startsWith('socks5://ocr:') && socks.url.endsWith('@127.0.0.1:4666'));
     assert.equal(http.origin, 'http://127.0.0.1:4666');
     assert.equal(socks.origin, 'socks5://127.0.0.1:4666');
-    // No secret -> bare loopback URL (never a broken credential pair).
+    // No secret -> bare loopback URL (never a half-formed user:pass@ segment).
     assert.equal(mihomoDirectSocksEndpoint(4666, '').url, 'socks5://127.0.0.1:4666');
   });
 });

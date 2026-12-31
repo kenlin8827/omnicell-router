@@ -65,6 +65,7 @@ describe('ModelPicker', () => {
 
   it('keeps an out-of-list current value visible instead of a blank trigger', async () => {
     const user = userEvent.setup();
+    const onChange = vi.fn();
     const models = [
       ...MODELS,
       { id: 'offline/m1', owned_by: 'offline', kind: 'model', name: 'Offline One' },
@@ -74,7 +75,7 @@ describe('ModelPicker', () => {
       kinds: ['model'],
       include: (row) => row.owned_by === 'acme',
       value: 'offline/m1',
-      onChange: () => {},
+      onChange,
     });
 
     expect(screen.getByRole('combobox').textContent).toContain('offline/m1');
@@ -84,6 +85,10 @@ describe('ModelPicker', () => {
     // The stored value leads the list with its catalog name beside the id.
     expect(options[0].textContent).toContain('Offline One');
     expect(options[0].textContent).toContain('offline/m1');
+    // ...and is display-only: an id the list no longer offers cannot be re-picked.
+    expect(options[0].getAttribute('aria-disabled')).toBe('true');
+    await user.click(options[0]);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('display-only mode puts the name on the trigger and emits the picked id', async () => {

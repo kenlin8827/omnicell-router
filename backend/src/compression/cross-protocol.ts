@@ -84,7 +84,7 @@ export function withoutNativeContextManagement(request: CanonicalRequest): Canon
 }
 
 /** Estimate text and tool schema size without relying on the sidecar's tokenizer. */
-function estimateInputTokens(request: CanonicalRequest): number {
+export function estimateInputTokens(request: CanonicalRequest): number {
   let mediaReserve = 0;
   const sanitizePart = (part: import('../ir/types.js').ContentPart): unknown => {
     if (part.type === 'file' && part.source.kind === 'content') {

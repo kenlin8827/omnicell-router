@@ -13,7 +13,7 @@ import { type ReactElement } from 'react';
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { modelOption, sortModelOptions, type ModelOption } from './model-options';
+import { modelIdentityMark, modelOption, sortModelOptions, type ModelOption } from './model-options';
 
 /** Display fields only — `icon` is pinned separately (it is a React element). */
 const shape = (o: ModelOption) => ({
@@ -108,6 +108,27 @@ describe('modelOption', () => {
     expect(bare.sublabel).toBeUndefined();
     // The id IS the whole row here — a hover tooltip would restate it.
     expect(bare.tip).toBeUndefined();
+  });
+});
+
+describe('modelIdentityMark', () => {
+  const src = (node: unknown) =>
+    render(node as ReactElement).container.querySelector('img')?.getAttribute('src');
+
+  it('matches the family from the trailing model segment, never a host keyword', () => {
+    // Observability ids are registered keys: a nested namespace prefix like
+    // `cerebras/` is a host, not the model's bloodline.
+    expect(src(modelIdentityMark('cerebras/qwen-3-32b'))).toContain('model-logos/qwen.svg');
+    expect(src(modelIdentityMark('openrouter/anthropic/claude-sonnet-4'))).toContain('model-logos/claude.svg');
+  });
+
+  it('falls back from provider mark to initial, never to the virtual-route glyph', () => {
+    // A bare id in an observability row is a REAL model (not `auto`/tier), so
+    // an unmatched one keeps its provider mark or initial, never the Route icon.
+    expect(src(modelIdentityMark('qoder/dfmodel', 'openai'))).toContain('provider-logos/openai.svg');
+    const { container } = render(modelIdentityMark('Ornith-1.0-9B') as ReactElement);
+    expect(container.textContent).toBe('O');
+    expect(container.querySelector('svg')).toBeNull();
   });
 });
 

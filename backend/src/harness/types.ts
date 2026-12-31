@@ -21,8 +21,6 @@ export type HarnessHostId =
   | 'cursor'
   | 'gemini-cli'
   | 'cline'
-  | 'amp'
-  | 'windsurf'
   | 'zed'
   | 'antigravity'
   | 'factory'

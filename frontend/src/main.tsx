@@ -7,6 +7,7 @@ import { loadLocale } from './i18n/locales';
 import { resolveStoredTheme, THEME_STORAGE_KEY } from './lib/theme';
 import { installExternalOpenInterceptor } from './lib/openExternal';
 import { installSessionGuard } from './lib/sessionGuard';
+import { GlobalContextMenu } from './components/GlobalContextMenu';
 // Self-hosted fonts (no external CDN dependency: works offline / intranet / mainland China)
 
 import '@fontsource/inter/400.css';
@@ -52,6 +53,7 @@ const bootstrap = async (): Promise<void> => {
       <I18nProvider initialLang={lang} initialDict={dict}>
         <BrowserRouter basename={import.meta.env.BASE_URL}>
           <App />
+          <GlobalContextMenu />
         </BrowserRouter>
       </I18nProvider>
     </React.StrictMode>

@@ -1,13 +1,16 @@
 # ADR-0023: Rate-Limit Waiting and the Re-entrant Admission Loop
 
-Date: 2026-11-14
+Date: 2026-11-14 (amended 2026-12-29)
 Status: **Proposed** (design ratified before implementation; see Status note)
 Governs: `backend/src/server.ts` (inbound auth gate and grace),
 `backend/src/ratelimit/rate-limiter.ts` (`peek` / `evaluate` / `penalize`),
 `backend/src/pipeline/orchestrator.ts` (`executeCandidatePool`, the outbound cap
-gate, KEEP-BOUND, upstream-429 feedback), `backend/src/resilience/error-classifier.ts`
-(429 classification and `Retry-After` parsing), `backend/src/surfaces/chat-pipeline.ts`
-(terminal-send discipline), `backend/src/config/{index,types,defaults}.ts` (knobs),
+gate, KEEP-BOUND, upstream throttle feedback), `backend/src/resilience/error-classifier.ts`
+(429 classification and `Retry-After` parsing), `backend/src/utils/retry-after.ts`
+(shared RFC 9110 §10.2.3 / §5.6.7 parser), `backend/src/surfaces/retry-after-headers.ts`
+(terminal 429/503 `Retry-After` header emitter), `backend/src/surfaces/chat-pipeline.ts`
+and `backend/src/surfaces/decision-pipeline.ts` (terminal-send discipline),
+`backend/src/config/{index,types,defaults}.ts` (knobs),
 `backend/src/config/comments-{en,zh}.ts` (console comment dictionaries).
 
 > **Status note.** The corpus convention (`docs/adr/README.md`) is that every
@@ -48,16 +51,21 @@ own wait independently:
 - the outbound cap gate either skips to the next candidate or, for a keep-bound
   session or the last candidate, **forces the call through a full window** and
   lets the upstream produce the 429;
-- a short upstream 429 (integer `Retry-After <= 2 s`) gets ONE in-place sleep,
-  longer ones fail over and eventually throw a plain execution error with no
-  `Retry-After` and no `RateLimit-*` headers;
+- an upstream 429 whose stated wait fits the in-place budget (`Retry-After <=
+  retry.inplace.maxRateLimitWaitMs`, 30 s since the 2026-12-29 amendment and 2 s
+  before it) gets ONE in-place sleep, longer ones fail over and end in a terminal
+  error that carries the upstream's own wait as `Retry-After` when no candidate
+  is left (before that amendment: a plain execution error with no `Retry-After`
+  and no `RateLimit-*` headers at all);
 - an upstream 429 without `Retry-After` writes a 60 s shaping cooldown via
   `penalize()`.
 
 There is no per-request waiting budget, so the three waits can stack; there is no
 heartbeat, so a long wait becomes a client-side timeout, which is merely an
 interruption under another name; and the outbound failure path is the worst of
-the four because the client is not even told how long to back off.
+the four because the client is not even told how long to back off — the terminal
+`Retry-After` closes that gap for the exhausted route only, not for a budget
+that expires mid-wait.
 
 ## Decision
 
@@ -96,7 +104,7 @@ flowchart TD
   G -->|"yes"| X["timeout exit, section 2.1: re-read verdict"]
   D --> H{"upstream outcome"}
   H -->|"success"| OK["terminal"]
-  H -->|"429, RA up to 30s"| I["wait in place on locked pair"]
+  H -->|"429, RA up to 30s"| I["wait in place on locked model-credential"]
   I --> D
   H -->|"429, RA 30s to 2min"| J["429 + Retry-After"]
   H -->|"429, RA over 2min, switch legal"| K["switch path, rebind"]
@@ -120,7 +128,7 @@ flowchart TD
 > **where the diagram and a table disagree, the table wins** — the diagram
 > answers "who owns the control flow", not "what the values are".
 >
-> The **full diagrams** (three views: the end-to-end path, the 429 ladder, and
+> The **full diagrams** (three views: the end-to-end path, the throttle ladder, and
 > the timeout exit, with a section map and maintenance rules) are archived in
 > [Rate-Limit Waiting — Complete Control Flow](../design/rate-limit-waiting-flow.md)
 > ([zh-CN mirror](../design/zh-CN/rate-limit-waiting-flow.md)). The mirror has
@@ -144,7 +152,7 @@ is then a ceiling for re-probing after a still-full verdict. Repeated probing is
 deliberate: a peer may free a slot, or a new cooldown may be installed while we
 wait.
 
-Waiting keeps the **same `model x credential` pair locked**. No
+Waiting keeps the **same `model x credential` tuple locked**. No
 `selectCredential()` re-run, no `selection.bind`, no rebind — this is the
 KEEP-BOUND iron law applied to the wait itself, not just to the refusal.
 
@@ -204,12 +212,22 @@ path it describes a credential the caller does not own, so only `Retry-After`
 (and optionally `RateLimit-Reset`) crosses the boundary — `RateLimit-Limit` /
 `-Remaining` stay internal, surfaced in the event ledger instead.
 
-**(4) An inbound timeout uses the locked pair's time, not the pool minimum.**
-The pair stays locked while waiting (section 2, KEEP-BOUND), so a client retry
+A 503 terminal is not a throttle verdict, yet it carries the same header: an
+upstream that declares its wait on an unavailable answer (RFC 9110 §15.6.4,
+§10.2.3) hands `Retry-After` to the client when nothing else could serve the
+turn — including the decision chain's exhaustion exit (`no_healthy_model`) and the
+single-candidate rethrow. The value comes from the upstream error's parsed
+`retryAfterSeconds` (via `utils/retry-after.ts`, falling back to
+`err.headers['retry-after']` — `/v1/systemone` never runs `ErrorClassifier`),
+floored at 1 s, never scraped from message text and never the local shaper's
+estimate.
+
+**(4) An inbound timeout uses the locked tuple's time, not the pool minimum.**
+The tuple stays locked while waiting (section 2, KEEP-BOUND), so a client retry
 will most likely rebind to the same `model x credential`. Answering with section
 3's `min(peek(...))` may advertise another credential's opening time; the client
-returns then and hits another 30 s timeout on the still-closed pair. The pool
-minimum belongs ONLY to section 3's upstream-429 branch, where it is returned
+returns then and hits another 30 s timeout on the still-closed tuple. The pool
+minimum belongs ONLY to section 3's upstream throttle branch, where it is returned
 precisely when a switch is NOT possible (no candidate, or the breaker gate
 refuses); it is never used for an admission timeout. Format is uniformly
 `max(1, ceil(ms / 1000))`
@@ -220,7 +238,7 @@ gateway already waited and does not stack a full backoff on top.
 
 | Condition | Action |
 | :--- | :--- |
-| `Retry-After <= 30 s` (configurable) | **Wait in place**, locked to the same pair, then dispatch locally. The cache survives. |
+| `Retry-After <= 30 s` (configurable) | **Wait in place**, locked to the same tuple, then dispatch locally. The cache survives. |
 | `30 s < Retry-After < 2 min` (configurable) | **Return failure + `Retry-After`**. |
 | `Retry-After >= 2 min`, `canExecuteScoped` permits AND pool has an available candidate | **Switch path** (rebind allowed). |
 | `Retry-After >= 2 min`, switch NOT possible (no candidate OR breaker refuses) | **Return `Retry-After` = the pool's minimum time-to-available**, computed as `min(peek(subject).retryAfterMs)` over the pool including cooldowns, floored at 1 s. |
@@ -246,7 +264,12 @@ self-contradictory.
   time out. The breaker still records the failure independently; only the
   shaping cooldown is suppressed. If a floor is needed, it must share its source
   with `retry.inplace.maxRateLimitWaitMs` (the same waiting budget), never be a
-  second independent constant.
+  second independent constant. Plain model-credential-scoped 429s penalize the model-credential subject
+  (`credential:<provider>:<prefix>#<model>`); when breaker escalation or a rule
+  override widens the trip to `provider_credential`, the shaping cooldown mirrors that
+  blast radius on the credential subject (`credential:<provider>:<prefix>`).
+  Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
+  tracked waits never emit a stale `Retry-After`.
 - **`committed` is terminal.** When bytes have reached the client, neither an
   in-place retry, a failover, nor a return to the admission function is legal:
   all would emit a second copy of a partly consumed request. The stream closes
@@ -260,6 +283,12 @@ self-contradictory.
   final failure can only be an error event or a closed stream, never a 429 JSON
   body. Non-streaming wires have no heartbeat channel, so their cumulative
   budget must stay below the client SDK's common timeout.
+  A heartbeat is only possible once those 200 SSE headers exist. The in-place
+  retry before the first byte has no stream to write into — `chat-pipeline.ts`
+  opens the stream on the first byte-producing chunk — and emitting a frame there
+  would commit the request, after which a retry is illegal. A pre-commit wait is
+  therefore a longer time-to-first-byte, not a silent stream; the heartbeat
+  requirement applies to post-commit (re-entrant) waiting.
 - **A timeout must carry a backoff instant.** Section 2.1 is normative: a
   budget-exhausted denial without `Retry-After` (or its SSE error-event
   equivalent) breaks the "a user turn must not be interrupted" premise at the client.
@@ -267,38 +296,41 @@ self-contradictory.
   value is exact or an `estimate`.
 - **No double accounting.** See section 1. Every re-entry carries the original
   `requestId` (ADR-0021) and the original admission state.
-- **`Retry-After` parsing is shared and lossless.** Four provider call sites AND
-  the classifier's own parse (`error-classifier.ts`, which additionally requires
-  `parsed > 0`) currently use `parseInt(header, 10)`: `0.5` becomes `0` and is
-  discarded, an HTTP-date becomes `NaN` and is discarded, so a genuinely short
-  wait is misclassified as "no declaration" and skips the in-place branch.
-  Replace ALL of them with one `Number` + `Number.isFinite` + milliseconds helper
-  (the shape already used by `harness/net.ts`); fixing only the provider sites
-  would leave the classifier discarding the same short waits. An unparseable
-  HTTP-date degrades explicitly to "no `Retry-After`", which routes to the
-  re-entry branch above. Here `RATE_LIMIT_BURST` is the `networkCause` / retriable
-  cause, not the classifier's `ErrorCategory` (which stays `RATE_LIMITED`).
+- **`Retry-After` parsing is shared and lossless.** Previously the provider
+  call sites and the classifier used `parseInt(header, 10)`: `0.5` became `0`
+  and was discarded, an HTTP-date became `NaN` and was discarded, so a genuinely
+  short wait was misclassified as "no declaration" and skipped the in-place
+  branch. **Landed 2026-12-29** as `backend/src/utils/retry-after.ts`
+  (`parseRetryAfterSeconds`), shared by `error-classifier.ts`,
+  `providers/executors/http-json.ts`, `providers/executors/http-stream.ts`,
+  `protocols/systemone/native.ts`, `quota/engine.ts`, `local/hf.ts`, and
+  `harness/net.ts`. It parses delay-seconds losslessly with `Number`, and parses
+  all three RFC 9110 §5.6.7 HTTP-date formats strictly in UTC (no lenient
+  `Date.parse`, so `asctime-date` ignores host timezone and junk strings such
+  as `"foo 2099"` or `"-5"` yield `undefined`). Two consequences are
+  load-bearing: a stated `0` (or an HTTP-date already in the past) means "retry
+  now" and is NOT the same fact as "no wait named", so every caller tests
+  `!== undefined` rather than truthiness. Here `RATE_LIMIT_BURST` is the
+  `networkCause` / retriable cause, not the classifier's `ErrorCategory`
+  (which stays `RATE_LIMITED`).
 
 ### 5. Configuration surface
 
 All values are operator-configurable and must appear in the console comment
-dictionaries (ADR-0016). **Every default in the table below is a TARGET value**,
-not today's runtime value. Today the two existing defaults are scattered:
-`DEFAULT_INBOUND_GRACE_MS` lives in `config/index.ts` and
-`DEFAULT_MAX_RATE_LIMIT_WAIT_MS` in `resilience/circuit-breaker.ts`, with a
-frontend mirror only for the latter (`frontend/src/lib/defaults.ts`). Moving
-runtime defaults into `config/defaults.ts` and mirroring them on the frontend
-as `AGENTS.md` requires is part of this decision, not a description of current
-code.
+dictionaries (ADR-0016). **Except for `retry.inplace.maxRateLimitWaitMs` (already
+30000 as of the 2026-12-29 amendment), the defaults in the table below are
+TARGET values**, not today's runtime values. Today the existing `DEFAULT_INBOUND_GRACE_MS`
+lives in `config/index.ts`, while `DEFAULT_MAX_RATE_LIMIT_WAIT_MS` lives in
+`resilience/circuit-breaker.ts` with a frontend mirror (`frontend/src/lib/defaults.ts`).
 
 | Key | Target default | Note |
 | :--- | :--- | :--- |
 | `rateLimit.inboundGraceMs` | 2000 | Reinterpreted as a **cumulative per-request** budget. Today's default is **1000** (`config/index.ts`); **2000 is the hard `MAX_INBOUND_GRACE_MS` clamp**, which must be relaxed or the key cannot be raised. |
 | `rateLimit.probeIntervalMs` | 1000 | **New key**: capability probe interval for both inbound budgets. |
 | `rateLimit.outboundCredentialWaitMs` | 30000 | **New key**: cumulative budget for a local credential cap. |
-| `retry.inplace.maxRateLimitWaitMs` | 30000 | **Reuse, do not invent**: this key already exists (`resilience/types.ts` → disk schema → comment dictionaries → frontend) as the "longest 429 we wait out in place" knob; today's default is **2000**. |
+| `retry.inplace.maxRateLimitWaitMs` | 30000 | **Reuse, do not invent**: this key already exists (`resilience/types.ts` → disk schema → comment dictionaries → frontend) as the "longest 429 we wait out in place" knob; the default is **30000** as of the 2026-12-29 amendment (2000 before it), frontend mirror in step. |
 | `retry.inplace.failoverThresholdMs` | 120000 | **New key**: the boundary above which a path switch becomes legal. |
-| `retry.admission.maxReentries` | 2 | **New key**, distinct from `inplace.maxAttempts` and `failover.maxAttempts`. |
+| `retry.admission.maxReentries` | 2 | **New key**, distinct from `inplace.maxAttempts` (per-candidate retry count) and `failover.windowMs` (failover walk window). |
 
 `MAX_GRACE_SLEEPERS` becomes a bounded waiting **queue** rather than a
 shed-on-overflow switch: exceeding it delays, it does not answer 429. Only a
@@ -325,7 +357,7 @@ it. Everywhere else in the ladder the request is preserved.
   the legality of a path switch continues to come only from a real upstream
   failure (ADR-0004 keeps rate limiting a separate axis).
 - Observability becomes mandatory: every wait, re-entry, forced-through and
-  exhaustion lands in the rate-limit event ledger with the pair identity, or
+  exhaustion lands in the rate-limit event ledger with the model-credential identity, or
   the added latency is unexplainable. The `grace-admitted` / `denied` vocabulary
   needs `waited` / `reentered` / `budget-exhausted` companions.
 - `executeCandidatePool` stays the single funnel (ADR-0005); the admission
@@ -347,16 +379,22 @@ it. Everywhere else in the ladder the request is preserved.
 
 - [ ] Extract `admitRequest()`; carry `requestId`, admission state and cumulative
       elapsed wait across re-entries.
-- [ ] Cumulative 2 s / 30 s budgets with 1 s capability probes; keep the pair
+- [ ] Cumulative 2 s / 30 s budgets with 1 s capability probes; keep the tuple
       locked.
 - [ ] Replace the KEEP-BOUND `forced` immediate dispatch with a bounded wait on
-      the same pair.
-- [ ] Implement the 429 ladder and the pool-minimum `Retry-After`.
+      the same tuple.
+- [ ] Implement the throttle ladder (429) and the pool-minimum `Retry-After`.
 - [ ] Budget-exhaustion response contract (section 2.1): re-evaluate at timeout,
       structured `RateLimitWaitExhausted` → 429 headers, SSE error-event
       `retry_after_ms`, reservation-only lower bound with an `estimate` flag.
-- [ ] Suppress the shaping cooldown on RA-less 429s; share the `Retry-After`
-      parser.
+- [ ] Suppress the shaping cooldown on RA-less 429s. **Deliberately deferred**:
+      the rule needs the re-entrant admission function to exist, and dropping the
+      60 s `penalize()` before then would remove the only back-pressure against a
+      hot loop.
+- [x] Share the `Retry-After` parser (landed 2026-12-29, section 4).
+- [x] Raise `retry.inplace.maxRateLimitWaitMs` default to `30000` with frontend
+      mirror, and propagate terminal 429/503 `Retry-After` headers via
+      `surfaces/retry-after-headers.ts` (landed 2026-12-29).
 - [ ] SSE comment heartbeat; bounded waiting queue.
 - [ ] Config keys, `config/defaults.ts` + frontend mirror, console comment
       dictionaries, tests for `Retry-After: 0.5`, committed-stream, cumulative

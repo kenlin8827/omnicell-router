@@ -1,6 +1,6 @@
 # ADR-0016: Config Schema Evolution — Versioned Grouped Disk Format
 
-Date: 2026-10-28 (amended 2026-12-25)
+Date: 2026-10-28 (amended 2026-12-25, 2026-12-29)
 Status: Accepted
 Governs: `backend/src/config/schema.ts`, `backend/src/config/migrations/*`, the
 config read/write paths in `backend/src/config/index.ts`, boot upgrade in
@@ -100,7 +100,19 @@ the existing `routing.auto` row (added at v13), so the step is another pure
 identity (`migrate` returns the raw object — an absent key must stay absent so
 the step stays idempotent, and `loadConfig`'s sanitizer fills the default) and
 adds NO layout row: `SECTION_MOVES_V24` is the v23 table verbatim, exactly like
-v20 and v22. The current layout is `migrations/v23-to-v24.ts`.
+v20 and v22. Schema v25 (ADR-0008 §7) adds `protocol.systemone.timeoutMs` — the whole-chain
+budget of the decision surface — and records that `protocol.systemone.defaultModel` may now name
+a combo or a tier alias (the surface walks the candidates it expands to). Both keys ride the
+existing `['protocol.systemone', 'systemone']` row from v1, so this is another pure identity step
+with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. Schema v26
+retires `retry.failover.maxAttempts` in favor of `retry.failover.windowMs`;
+schema v27 renames the breaker trip-scope tokens `'pair'` to `'model_credential'`
+and `'credential'` to `'provider_credential'` in `circuitBreaker.rules.trip.*.scope`
+(including any `rules.byProvider.*.trip.*.scope` node present in the file; grouped
+and pre-v1 flat shapes). Schema v28 (ADR-0022) consolidates model egress decisions
+into `upstream.proxy.modelRules`; the table rides the existing `upstream.proxy`
+row, so this step adds no layout row either. None of these steps changes the
+layout, and the current layout is `migrations/v27-to-v28.ts` (ADR-0004 §3).
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -131,8 +143,11 @@ exists only between disk and runtime through ONE declarative mapping table
   save (and once at boot) the current build also rewrites
   `config.yaml.v<SCHEMA_VERSION - 1>` as a projection of the current disk
   shape through the PREVIOUS version's layout table
-  (`projectDiskToPreviousVersion`) — a layout projection, not an inverse
-  migration, so it cannot drift from the chain. A one-version downgrade
+  (`projectDiskToPreviousVersion`): layout stays a forward-only projection,
+  not an inverse migration, while a migration step may declare a narrow
+  value back-projection (`Migration.projectBack`) for a token the step
+  renamed (v27: `model_credential` → `pair`, `provider_credential` → `credential`) so the older build's reader
+  keeps the operator's scope choice. A one-version downgrade
   therefore restores the config the operator last saved, not the bytes
   captured at upgrade time; a path the older layout does not list cannot
   enter that file, and its value stays in the newer file and its own snapshot.
@@ -254,19 +269,19 @@ because it is the implementation module rather than contract. The console routes
 did move with the rest of the surface — `/api/admin/proxy/ingress/*` — a small
 blast radius (two routes, console-only callers) worth paying for one vocabulary.
 
-## Amendment (2026-12-29) — v25 model rule downgrade safety
+## Amendment (2026-12-29) — v28 model rule downgrade safety
 
-Version 25 consolidates model egress rules into `upstream.proxy.modelRules`
-(ADR-0022). Version 24 does not understand that field, and its model rule
-arrays cannot express every v25 target or named URL endpoint. A projection that
-labels the new table as version 24 would make the older gateway silently ignore
+Version 28 consolidates model egress rules into `upstream.proxy.modelRules`
+(ADR-0022). Version 27 does not understand that field, and its model rule
+arrays cannot express every v28 target or named URL endpoint. A projection that
+labels the new table as version 27 would make the older gateway silently ignore
 rules or use a different endpoint. For a nonempty model rule or endpoint table,
-v25 therefore does not
-refresh or fabricate a v24 downgrade shadow. It keeps any genuine earlier
+v28 therefore does not
+refresh or fabricate a v27 downgrade shadow. It keeps any genuine earlier
 snapshot and logs that a downgrade may restore stale configuration; if no
 readable snapshot exists, the existing downgrade refusal applies. Empty tables
-without conflicting pre-v25 fields can use the ordinary projection. The same
-guard applies to URL mode combined with `mihomo.enabled: true`: v24 does not
+without conflicting pre-v28 fields can use the ordinary projection. The same
+guard applies to URL mode combined with `mihomo.enabled: true`: v27 does not
 recognize the `url` spelling and would infer Mihomo mode from that flag.
 This exception preserves the no-inverse-migration rule. Operators must review
 the restored configuration after a downgrade.

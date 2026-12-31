@@ -1,6 +1,6 @@
 import React from 'react';
 import { buildSessionCardTree, type SessionCardNode } from '../domain';
-import { pickRowActions, type SessionListProps } from '../types';
+import { pickRowActions, type SessionListProps, type SessionRowActions } from '../types';
 import { SessionCard } from './SessionCard';
 
 /**
@@ -9,7 +9,16 @@ import { SessionCard } from './SessionCard';
  * `SessionCard`.
  */
 export const SessionCardList: React.FC<SessionListProps> = (props) => {
-  const { rows, collapsedBranches, onToggleBranch, captureOn, empty, highlightSessionId } = props;
+  const {
+    rows,
+    expandedBranches,
+    onToggleBranch,
+    captureOn,
+    empty,
+    highlightSessionId,
+    selectedSessionId,
+    onSelectSession,
+  } = props;
   const actions = pickRowActions(props);
 
   if (rows.length === 0) {
@@ -37,11 +46,13 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
           <CardBranch
             key={node.row.session.id}
             node={node}
-            collapsedBranches={collapsedBranches}
+            expandedBranches={expandedBranches}
             onToggleBranch={onToggleBranch}
             captureOn={captureOn}
             actions={actions}
             highlightSessionId={highlightSessionId}
+            selectedSessionId={selectedSessionId}
+            onSelectSession={onSelectSession}
           />
         ))}
       </div>
@@ -51,29 +62,44 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
 
 const CardBranch: React.FC<{
   node: SessionCardNode;
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
-  actions: ReturnType<typeof pickRowActions>;
+  actions: SessionRowActions;
   highlightSessionId?: string | null;
-}> = ({ node, collapsedBranches, onToggleBranch, captureOn, actions, highlightSessionId }) => (
+  selectedSessionId: string | null;
+  onSelectSession: (sessionId: string) => void;
+}> = ({
+  node,
+  expandedBranches,
+  onToggleBranch,
+  captureOn,
+  actions,
+  highlightSessionId,
+  selectedSessionId,
+  onSelectSession,
+}) => (
   <SessionCard
     row={node.row}
-    collapsedBranches={collapsedBranches}
+    expandedBranches={expandedBranches}
     onToggleBranch={onToggleBranch}
     captureOn={captureOn}
     actions={actions}
     highlight={highlightSessionId === node.row.session.id}
+    selected={selectedSessionId === node.row.session.id}
+    onSelect={() => onSelectSession(node.row.session.id)}
   >
     {node.children.map((child) => (
       <CardBranch
         key={child.row.session.id}
         node={child}
-        collapsedBranches={collapsedBranches}
+        expandedBranches={expandedBranches}
         onToggleBranch={onToggleBranch}
         captureOn={captureOn}
         actions={actions}
         highlightSessionId={highlightSessionId}
+        selectedSessionId={selectedSessionId}
+        onSelectSession={onSelectSession}
       />
     ))}
   </SessionCard>

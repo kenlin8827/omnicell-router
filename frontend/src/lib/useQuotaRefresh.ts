@@ -3,8 +3,8 @@ import { api } from './api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 
-/** Optional scope: one (provider × credential) pair, or omit for the whole
- *  schedule (every covered pair). */
+/** Optional scope: one (provider × credential), or omit for the whole
+ *  schedule (every covered credential). */
 export interface QuotaRefreshTarget {
   providerId: string;
   keyHashPrefix: string;
@@ -15,13 +15,13 @@ const GLOBAL = '*';
 
 /**
  * One manual quota refresh, shared by every quota surface (the /admin/quota
- * page header, each pair card, and the sidebar peek) — a single
+ * page header, each credential card, and the sidebar peek) — a single
  * implementation of the toast contract, so the busy / 429 / partial-budget
  * wording can never drift between the places that offer the action.
  *
  * The POST is synchronous by design (it invalidates, then runs ONE bounded
  * probe cycle inside the request, ADR-0009 §7), so awaiting `reload` after it
- * genuinely reads the fresh snapshot. Scoping to a pair is the cheap path
+ * genuinely reads the fresh snapshot. Scoping to one credential is the cheap path
  * (one upstream request instead of the whole directory).
  */
 export function useQuotaRefresh(reload: () => void | Promise<void>) {

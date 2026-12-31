@@ -89,7 +89,7 @@ describe('buildSessionForest', () => {
       session('e', { parentSessionId: 'missing' }),
       session('f', { parentSessionId: 'f' }),
     ];
-    const rows = buildSessionForest(sessions, new Set());
+    const rows = buildSessionForest(sessions, new Set(['a', 'c']));
     expect(rows.map((r) => r.session.id)).toEqual(['a', 'c', 'd', 'b', 'e', 'f']);
     expect(rows.map((r) => r.depth)).toEqual([0, 1, 2, 0, 0, 0]);
     expect(rows.find((r) => r.session.id === 'a')?.childCount).toBe(1);
@@ -97,15 +97,17 @@ describe('buildSessionForest', () => {
     expect(rows.find((r) => r.session.id === 'e')?.childCount).toBe(0);
   });
 
-  it('hides the whole subtree of a collapsed branch', () => {
+  it('hides the whole subtree of a branch that is not expanded', () => {
     const sessions = [
       session('a'),
       session('b'),
       session('c', { parentSessionId: 'a' }),
       session('d', { parentSessionId: 'c' }),
     ];
-    const rows = buildSessionForest(sessions, new Set(['a']));
+    const rows = buildSessionForest(sessions, new Set());
     expect(rows.map((r) => r.session.id)).toEqual(['a', 'b']);
+    const expanded = buildSessionForest(sessions, new Set(['a']));
+    expect(expanded.map((r) => r.session.id)).toEqual(['a', 'c', 'b']);
   });
 
   it('rebuilds the card tree from the flat forest without crossing branches', () => {
@@ -116,7 +118,7 @@ describe('buildSessionForest', () => {
       session('d', { parentSessionId: 'c' }),
       session('e', { parentSessionId: 'a' }),
     ];
-    const rows = buildSessionForest(sessions, new Set());
+    const rows = buildSessionForest(sessions, new Set(['a', 'c']));
     const tree = buildSessionCardTree(rows);
     expect(tree.map((n) => n.row.session.id)).toEqual(['a', 'b']);
     expect(tree[0]!.children.map((n) => n.row.session.id)).toEqual(['c', 'e']);

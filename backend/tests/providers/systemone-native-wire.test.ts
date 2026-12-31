@@ -137,12 +137,12 @@ describe('native systemone passthrough', () => {
     pricing: { input: 1, output: 2, cacheRead: 0.1 },
   };
 
-  function registryAgainst(baseUrl: string): ProviderRegistry {
+  function registryAgainst(baseUrl: string, circuitBreaker: Record<string, unknown> = { enabled: false }): ProviderRegistry {
     const config = {
       port: 3000,
       host: '127.0.0.1',
       fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
-      circuitBreaker: { enabled: false },
+      circuitBreaker,
       models: [model],
       tiers: {},
     } as unknown as RouterConfig;
@@ -195,6 +195,29 @@ describe('native systemone passthrough', () => {
     expect(decision.response).toEqual(vendorResponse); // verbatim passthrough
   });
 
+  test('the gateway chain opt-in never rides the vendor wire', async () => {
+    let rawBody = '';
+    server = serve({
+      port: 0,
+      fetch: async (req) => {
+        rawBody = await req.text();
+        return Response.json(vendorResponse);
+      },
+    });
+    const registry = registryAgainst(`http://127.0.0.1:${server.port}/v1`);
+    await runSystemoneDecision(
+      registry,
+      { model: 'ts/d1', state: 'the state', questions: { q: { type: 'noul' } }, failover: true },
+      model
+    );
+    // `failover` says what the GATEWAY may dial NEXT; a vendor that never
+    // implemented it must not be asked to reason about it. Everything else is
+    // still verbatim passthrough.
+    expect(rawBody).not.toContain('failover');
+    expect(JSON.parse(rawBody).state).toBe('the state');
+    expect(JSON.parse(rawBody).model).toBe('d1');
+  });
+
   test('a non-2xx vendor head surfaces as an UpstreamError with the vendor status', async () => {
     server = serve({
       port: 0,
@@ -208,5 +231,49 @@ describe('native systemone passthrough', () => {
       expect(err.status).toBe(404);
       expect(String(err.message)).toContain('bad model');
     }
+  });
+
+  test('native calls admit through the credential breaker and record one scoped outcome', async () => {
+    let fetches = 0;
+    server = serve({
+      port: 0,
+      fetch: () => {
+        fetches++;
+        return Response.json(vendorResponse);
+      },
+    });
+    const registry = registryAgainst(`http://127.0.0.1:${server.port}/v1`, {
+      enabled: true,
+      failureThreshold: 1,
+      initialCooldownMs: 60_000,
+    });
+    const cb = registry.getCircuitBreakerManager();
+    cb.tripModelCredential(model.id, 'sk-ch', { cooldownMs: 60_000 }, 'ts');
+    await expect(runSystemoneDecision(registry, { model: 'ts/d1', state: 's' }, model)).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(fetches).toBe(0); // denied before any vendor exchange
+
+    cb.resetScoped(model.id, 'sk-ch');
+    await runSystemoneDecision(registry, { model: 'ts/d1', state: 's' }, model);
+    expect(fetches).toBe(1);
+    const okSnap = cb.getModelCredentialBreaker(model.id, 'sk-ch')!.getSnapshot();
+    expect(okSnap.totalSuccesses).toBe(1);
+    expect(okSnap.totalFailures).toBe(0);
+
+    server.stop(true);
+    server = serve({
+      port: 0,
+      fetch: () => Response.json({ message: 'boom' }, { status: 500 }),
+    });
+    const reg2 = registryAgainst(`http://127.0.0.1:${server.port}/v1`, {
+      enabled: true,
+      failureThreshold: 1,
+      initialCooldownMs: 60_000,
+    });
+    await expect(runSystemoneDecision(reg2, { model: 'ts/d1', state: 's' }, model)).rejects.toBeDefined();
+    const failSnap = reg2.getCircuitBreakerManager().getModelCredentialBreaker(model.id, 'sk-ch')!.getSnapshot();
+    expect(failSnap.state).toBe('OPEN');
+    expect(failSnap.totalFailures).toBe(1);
   });
 });

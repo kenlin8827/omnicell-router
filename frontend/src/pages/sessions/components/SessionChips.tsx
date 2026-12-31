@@ -1,7 +1,7 @@
 import React from 'react';
-import { Bot, GitBranch, Hand, Shuffle } from 'lucide-react';
+import { Bot, GitBranch, Hand, KeyRound, Shuffle } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
-import { credentialDisplayName } from '../../../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../../../lib/credential-name';
 import { formatSessionId } from '../../../lib/format';
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
@@ -66,6 +66,7 @@ export const ParentSessionChip: React.FC<{ s: SessionRecord; style?: React.CSSPr
         agent: s.agentId ?? '—',
         parent: s.parentSessionId ?? '—',
       })}
+      data-selection-ignore=""
       style={{
         ...CHIP_BASE,
         fontFamily: FONT_MONO,
@@ -95,6 +96,7 @@ export const ClientRefChips: React.FC<{ refs: SessionRecord['clientRefs'] }> = (
         <span
           key={`${ref.kind}:${ref.id}`}
           title={t('sessions.clientRefTooltip', { kind: ref.kind, id: ref.id })}
+          data-selection-ignore=""
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -146,38 +148,52 @@ export const ClientRefChips: React.FC<{ refs: SessionRecord['clientRefs'] }> = (
 };
 
 /**
- * Application / client-family chips of a session. Rendered as the `Apps`
- * table column and inside the card's meta row. Returns the blank placeholder
- * when the session carries neither.
+ * Application / client-family chips of a session: its own `apps` column in
+ * the sessions table (`stack` — one chip per line, capped to the column) and
+ * inside the card's meta row. Returns the blank placeholder when the session
+ * carries neither.
  */
-export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
+export const OriginChips: React.FC<{ s: SessionRecord; stack?: boolean }> = ({ s, stack }) => {
   const { t } = useI18n();
   const hasKeys = Boolean(s.apiKeys && s.apiKeys.length > 0);
   const hasFamilies = Boolean(s.clientFamilies && s.clientFamilies.length > 0);
   if (!hasKeys && !hasFamilies) return <span>{NO_VALUE}</span>;
-  return (
+  // In `stack` mode the chip cap is the host column, not the 150px content
+  // cap: the apps column is 132px wide, and a 150px chip would spill into
+  // the next column instead of ellipsizing.
+  const cap = stack ? '100%' : '150px';
+  const chips = (
     <>
       {s.apiKeys?.map((k) => (
         <span
           key={k.id}
           title={t('captures.apiKeyTooltip', { name: k.name, id: k.id })}
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            minWidth: 0,
             fontSize: 'var(--text-2xs)',
             lineHeight: 'var(--leading-14)',
-            // Chip chrome (padding + border) eats into the 88px column — 4px
-            // sides keep the name legible.
+            // Same neutral chrome as the client-family chip beside it: the key
+            // name is a label, not a status. A tinted chip would compete with
+            // the session id's own accents and blur which line names the
+            // session and which names the app that called it. The key glyph
+            // carries the distinction instead — a key names a credential, a
+            // brand mark names the client app — so the two chips never read
+            // as the same kind of badge.
             padding: '1px 4px',
             borderRadius: '4px',
-            background: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
-            border: '1px solid color-mix(in srgb, var(--accent-emerald) 25%, transparent)',
-            color: 'var(--accent-emerald)',
-            maxWidth: '150px',
+            background: 'var(--chip-bg)',
+            border: '1px solid var(--divider)',
+            color: 'var(--text-muted)',
+            maxWidth: cap,
             overflow: 'hidden',
-            textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
         >
-          {k.name}
+          <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{k.name}</span>
         </span>
       ))}
       {s.clientFamilies?.map((f) => (
@@ -196,7 +212,7 @@ export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
             background: 'var(--chip-bg)',
             border: '1px solid var(--divider)',
             color: 'var(--text-muted)',
-            maxWidth: '150px',
+            maxWidth: cap,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
@@ -209,6 +225,24 @@ export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
         </span>
       ))}
     </>
+  );
+  if (!stack) return chips;
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        // One chip per line with breathing room: the chips carry 18px-tall
+        // boxes, so the default 4px gap reads as a solid stack in the centered
+        // apps column.
+        gap: '8px',
+        width: '100%',
+        minWidth: 0,
+      }}
+    >
+      {chips}
+    </span>
   );
 };
 
@@ -250,7 +284,13 @@ export const BoundCredentialChip: React.FC<{ s: SessionRecord; inline?: boolean 
           label: s.boundCredentialLabel,
           machineLogin: s.boundCredentialMachineLogin,
         },
-        { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
+        {
+          unnamed: credentialFallbackName(
+            { maskedKey: s.boundCredentialMaskedKey, keyHashPrefix: s.boundKeyHashPrefix },
+            t('op.credentialUnnamed'),
+          ),
+          machineLogin: t('op.credentialMachineLogin'),
+        },
       )}
     </span>
   );

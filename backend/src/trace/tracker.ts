@@ -258,11 +258,14 @@ export interface ExecutionTrace {
       acceptLanguage?: string;
       clientRequestId?: string;
       /**
-       * Self-declared client id from `x-ocr-client`, e.g.
-       * `OmniCellRouter-Playground/0.8.5`. PREFERRED over `userAgent` when the
+       * Self-declared client id: `x-ocr-client`, e.g.
+       * `OmniCellRouter-Playground/0.8.5`, else the vendor IDE identity header
+       * (`x-ide-name` / `x-ide-type`). PREFERRED over `userAgent` when the
        * console classifies this trace's client family, because a browser
        * webview strips a script-set `User-Agent` on `fetch` (it sends its own
-       * instead). Display-only, never an identity or routing input (ADR-0002).
+       * instead) and WorkBuddy's agent CLI strips the UA from its model fetch
+       * (it sends its IDE identity headers instead). Display-only, never an
+       * identity or routing input (ADR-0002).
        */
       clientHint?: string;
     };
@@ -438,12 +441,12 @@ export interface ExecutionTrace {
 }
 
 /**
- * Per-pair (provider × served-credential) usage row — the credential-side
+ * Per-credential (provider × served-credential) usage row — the credential-side
  * counterpart of KeyUsageRow. Quota tracking's aggregation base
  * (GROUP BY provider + keyHashPrefix); turns without credential
  * attribution are skipped, never pooled into an anonymous bucket.
  */
-export interface CredentialPairUsageRow {
+export interface ProviderCredentialUsageRow {
   provider: string;
   keyHashPrefix: string;
   requests: number;
@@ -453,7 +456,7 @@ export interface CredentialPairUsageRow {
   costUsd: number;
   /** Sum of reported OpenCode balance debits in the retained traces. */
   openCodeBalanceCostUsd?: number;
-  /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
+  /** Turns of this credential whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
 
@@ -973,12 +976,30 @@ export class TraceTracker {
   private rollupRetentionDays = DEFAULT_USAGE_ROLLUP_RETENTION_DAYS;
   private maxTotalBytes = DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB * 1024 * 1024;
   private pending: ExecutionTrace[] = []; // recorded before the store finished opening
+  /**
+   * Store-backed session histories: sessions whose persisted rows lie outside
+   * the ring window are loaded from SQLite on demand, so a restart never
+   * hides history the store still holds. LRU by touch order and bounded to
+   * `sessionHistoryBudget` entries (two ring windows) — a single session
+   * larger than the budget is served but not cached. Entries are invalidated
+   * by every write-side mutation: record appends, delete/clear/sweep drop.
+   */
+  private sessionHistoryCache = new Map<string, ExecutionTrace[]>();
+  private sessionHistoryEntries = 0;
+  private readonly sessionHistoryBudget: number;
+  /**
+   * Cached durable session roster (`store.listSessionIds()`). Refreshed by
+   * record (new session), deleteBySession (drop one), and bulk invalidation
+   * after sweep/clearAll — a stale roster would resurrect cleared sessions.
+   */
+  private storeSessionIds?: string[];
   private sweepTimer?: ReturnType<typeof setInterval>;
   /** Resolves once the persistent store is open and boot-replayed (or skipped). */
   readonly whenReady: Promise<void>;
 
   constructor(maxTraces = TRACE_RING_CAPACITY, persist?: TracePersistConfig) {
     this.maxTraces = maxTraces;
+    this.sessionHistoryBudget = maxTraces * 2;
     this.storeWanted = Boolean(persist?.enabled);
     this.retentionDays = persist?.retentionDays ?? DEFAULT_RETENTION_DAYS;
     this.maxTotalBytes = (persist?.maxTotalMB ?? DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB) * 1024 * 1024;
@@ -1020,6 +1041,7 @@ export class TraceTracker {
     if (!trace.requestId) trace.requestId = mintRequestId();
     if (this.traces.has(trace.requestId)) trace.requestId = mintRequestId();
     this.insertMemory(trace);
+    this.appendToSessionHistory(trace);
     if (this.store) {
       this.store.insert(trace);
       this.rollupStore?.record(traceToRollupRow(trace));
@@ -1027,6 +1049,9 @@ export class TraceTracker {
       // Store still opening — buffer and flush on ready (bounded like the ring).
       this.pending.push(trace);
       if (this.pending.length > this.maxTraces) this.pending.shift();
+    }
+    if (this.storeSessionIds && !this.storeSessionIds.includes(trace.sessionId)) {
+      this.storeSessionIds.push(trace.sessionId);
     }
   }
 
@@ -1069,28 +1094,133 @@ export class TraceTracker {
   }
 
   /**
-   * Get all traces belonging to a specific session in chronological order
+   * All traces of one session in chronological order. The ring is the hot
+   * path; when the durable store holds history the ring did not replay (rows
+   * beyond the boot replay window), the session is rebuilt from the store and
+   * any ring-only record (a trace buffered while the store opened, or one
+   * whose write failed open) is merged back in by request id. The rebuilt
+   * list is cached with an LRU bound, so repeated console reads stay O(1).
    */
   public getTracesBySession(sessionId: string): ExecutionTrace[] {
+    const ringTraces = this.ringTracesBySession(sessionId);
+    if (!this.store) return ringTraces;
+    const cached = this.sessionHistoryCache.get(sessionId);
+    if (cached) {
+      this.touchSessionHistory(sessionId, cached);
+      return cached.slice();
+    }
+    const persisted = this.store.loadSession(sessionId);
+    if (persisted.length === 0) return ringTraces; // unknown session, or the store failed open
+    let traces = persisted;
+    if (ringTraces.length > 0) {
+      const seen = new Set(persisted.map(t => t.requestId));
+      const extra = ringTraces.filter(t => !seen.has(t.requestId));
+      if (extra.length > 0) traces = [...persisted, ...extra].sort((a, b) => a.timestamp - b.timestamp);
+      // Reuse the ring's live object for rows it already holds: one object per
+      // trace instead of a second parsed copy.
+      traces = traces.map(t => this.traces.get(t.requestId) ?? t);
+    }
+    return this.cacheSessionHistory(sessionId, traces).slice();
+  }
+
+  /** Ring-only slice for a session (the pre-store / memory-only view). */
+  private ringTracesBySession(sessionId: string): ExecutionTrace[] {
     const recordIds = this.sessionTraceIndex.get(sessionId) || [];
     return recordIds
       .map(id => this.traces.get(id))
       .filter((t): t is ExecutionTrace => Boolean(t));
   }
 
-  /** Exact lookup by the gateway-owned request id (the store key). */
+  /** Insert or replace one cached session history, evicting past the budget. */
+  private cacheSessionHistory(sessionId: string, traces: ExecutionTrace[]): ExecutionTrace[] {
+    if (traces.length > this.sessionHistoryBudget) return traces; // never thrash the cache for one huge session
+    const existing = this.sessionHistoryCache.get(sessionId);
+    if (existing) {
+      this.sessionHistoryEntries -= existing.length;
+      this.sessionHistoryCache.delete(sessionId);
+    }
+    this.sessionHistoryCache.set(sessionId, traces);
+    this.sessionHistoryEntries += traces.length;
+    this.evictSessionHistory();
+    return traces;
+  }
+
+  /** Mark a cached session as most-recently-used (Map preserves insertion order). */
+  private touchSessionHistory(sessionId: string, traces: ExecutionTrace[]): void {
+    this.sessionHistoryCache.delete(sessionId);
+    this.sessionHistoryCache.set(sessionId, traces);
+  }
+
+  /** Append a newly recorded trace to its cached history, keeping order and the budget. */
+  private appendToSessionHistory(trace: ExecutionTrace): void {
+    const cached = this.sessionHistoryCache.get(trace.sessionId);
+    if (!cached) return;
+    cached.push(trace);
+    this.sessionHistoryEntries++;
+    this.touchSessionHistory(trace.sessionId, cached);
+    this.evictSessionHistory();
+  }
+
+  private evictSessionHistory(): void {
+    while (this.sessionHistoryEntries > this.sessionHistoryBudget) {
+      const oldest = this.sessionHistoryCache.keys().next();
+      if (oldest.done) break;
+      const traces = this.sessionHistoryCache.get(oldest.value);
+      this.sessionHistoryCache.delete(oldest.value);
+      this.sessionHistoryEntries -= traces?.length ?? 0;
+    }
+  }
+
+  /** Drop one cached session (its rows changed) or every entry (bulk invalidation). */
+  private dropSessionHistory(sessionId?: string): void {
+    if (sessionId === undefined) {
+      this.sessionHistoryCache.clear();
+      this.sessionHistoryEntries = 0;
+      return;
+    }
+    const cached = this.sessionHistoryCache.get(sessionId);
+    if (!cached) return;
+    this.sessionHistoryCache.delete(sessionId);
+    this.sessionHistoryEntries -= cached.length;
+  }
+
+  /**
+   * Visit the trace history a whole-history aggregate must see: one session's
+   * full history when `sessionId` is given, else the durable store streamed
+   * over `range` once it is open (rows recorded before the store opened are
+   * still in `pending`, so the ring answers until they flush), else the ring.
+   */
+  private scanHistory(
+    range: { sinceTs?: number; untilTs?: number },
+    visit: (trace: ExecutionTrace) => void,
+    sessionId?: string
+  ): void {
+    if (sessionId !== undefined) {
+      for (const t of this.getTracesBySession(sessionId)) visit(t);
+      return;
+    }
+    if (this.store && this.pending.length === 0) {
+      this.store.scanTraces(range, visit);
+      return;
+    }
+    for (const t of this.traces.values()) visit(t);
+  }
+
+  /** Exact lookup by the gateway-owned request id (ring first, then the durable store). */
   public getTrace(requestId: string): ExecutionTrace | undefined {
-    return this.traces.get(requestId);
+    return this.traces.get(requestId) ?? this.store?.loadTrace(requestId);
   }
 
   /**
    * Query recent traces with optional session filtering, model filtering
    * (exact match on `execution.modelUsed`, the resolved physical model id),
    * time-window filter (inclusive lower bound `sinceTs` on `trace.timestamp`,
-   * epoch ms) and pagination. The window/model filters are applied AFTER the
-   * index-based candidate selection but BEFORE pagination so `total` reflects
-   * the filtered size and the page slice stays consistent. When `sinceTs` is
-   * undefined (the default) the whole in-memory ring is returned.
+   * epoch ms; exclusive upper bound `untilTs`) and pagination. `total` reflects
+   * the filtered population and the page slice stays consistent with it. The
+   * durable store answers the query when it is open (history beyond the
+   * replay window survives a restart); until the records buffered while the
+   * store opened are flushed, and in memory-only mode, the in-memory ring is
+   * the source.
    */
   public getRecentTraces(options?: {
     sessionId?: string;
@@ -1104,6 +1234,17 @@ export class TraceTracker {
     const offset = options?.offset ?? 0;
     const sinceTs = options?.sinceTs;
     const untilTs = options?.untilTs;
+
+    if (this.store && this.pending.length === 0) {
+      return this.store.queryTraces({
+        ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(options?.modelId ? { modelId: options.modelId } : {}),
+        ...(sinceTs !== undefined ? { sinceTs } : {}),
+        ...(untilTs !== undefined ? { untilTs } : {}),
+        limit,
+        offset,
+      });
+    }
 
     let recordIds: string[];
     if (options?.sessionId) {
@@ -1142,8 +1283,9 @@ export class TraceTracker {
   }
 
   /**
-   * Aggregate raw token usage over the trace ring (or the durable hourly
-   * rollup when querying hour-aligned windows without a session filter).
+   * Aggregate raw token usage over the trace history (the durable store when
+   * open, else the ring) or the durable hourly rollup when querying
+   * hour-aligned windows without a session filter.
    * `sinceTs` (inclusive) and `untilTs` (exclusive) narrow the window;
    * `bucketMs` adds a zero-filled time-series; `seriesBy` adds per-bucket
    * breakdowns and a sorted window legend for stacked bar charts. The `model`
@@ -1284,10 +1426,10 @@ export class TraceTracker {
         );
       }
     } else {
-      for (const t of this.traces.values()) {
-        if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
-        if (untilTs !== undefined && t.timestamp >= untilTs) continue;
-        if (!usageTraceMatchesFilters(t, filters)) continue;
+      const visitTrace = (t: ExecutionTrace) => {
+        if (sinceTs !== undefined && t.timestamp < sinceTs) return;
+        if (untilTs !== undefined && t.timestamp >= untilTs) return;
+        if (!usageTraceMatchesFilters(t, filters)) return;
         for (const dim of USAGE_GROUP_BYS) {
           dimSets[dim].add(usageGroupOf(t, dim).id);
         }
@@ -1298,7 +1440,17 @@ export class TraceTracker {
           seriesBy ? usageGroupOf(t, seriesBy) : undefined,
           (acc) => addUsageTrace(acc, t),
         );
-      }
+      };
+      // A session filter, an unaligned window or a sub-hour bucket leaves the
+      // rollup: the trace history answers instead of the ring window.
+      this.scanHistory(
+        {
+          ...(sinceTs !== undefined ? { sinceTs } : {}),
+          ...(untilTs !== undefined ? { untilTs } : {}),
+        },
+        visitTrace,
+        filters?.session || undefined
+      );
     }
 
     const buckets: UsageBucketRow[] | undefined = byBucket
@@ -1357,7 +1509,9 @@ export class TraceTracker {
    * Build the calendar activity heatmap (daily totals across `spanDays`,
    * aligned to the caller's local timezone via `tzOffsetMin`). Reads the
    * durable hourly rollup when persistence is active so the heatmap spans up
-   * to a full year, and falls back to the in-memory trace ring otherwise.
+   * to a full year; a session-filtered or rollup-less read falls back to the
+   * trace history (that session's history when filtered, else the store, else
+   * the ring).
    */
   public getUsageHeatmap(options?: {
     days?: number;
@@ -1414,18 +1568,24 @@ export class TraceTracker {
         bumpDay(row.hourTs, row.requests, row.inputTokens, row.outputTokens, row.cachedTokens, row.costUsd);
       }
     } else {
-      for (const t of this.traces.values()) {
-        if (t.timestamp < rangeStartMs || t.timestamp >= rangeEndMs) continue;
-        if (!usageTraceMatchesFilters(t, filters)) continue;
-        bumpDay(
-          t.timestamp,
-          1,
-          t.finops.inputTokens,
-          t.finops.outputTokens,
-          t.finops.cachedTokens,
-          t.finops.costUsd ?? 0,
-        );
-      }
+      // Session-filtered or rollup-less heatmap: the trace history answers
+      // instead of the ring window.
+      this.scanHistory(
+        { sinceTs: rangeStartMs, untilTs: rangeEndMs },
+        (t) => {
+          if (t.timestamp < rangeStartMs || t.timestamp >= rangeEndMs) return;
+          if (!usageTraceMatchesFilters(t, filters)) return;
+          bumpDay(
+            t.timestamp,
+            1,
+            t.finops.inputTokens,
+            t.finops.outputTokens,
+            t.finops.cachedTokens,
+            t.finops.costUsd ?? 0,
+          );
+        },
+        filters?.session || undefined
+      );
     }
 
     const days: UsageHeatmapDay[] = [];
@@ -1564,22 +1724,22 @@ export class TraceTracker {
   }
 
   /**
-   * Aggregate raw token usage over the in-memory trace ring buffer grouped by
-   * the SERVED credential pair (provider × keyHashPrefix) — the quota
-   * tracking foundation. Turns without credential attribution (chain-less
-   * providers) are skipped: the per-pair view only
-   * speaks for rows it can actually name. `sinceTs` narrows the window the
-   * same way as getUsageStats.
+   * Aggregate raw token usage over the trace history (the durable store when
+   * open, else the ring) grouped by the SERVED provider credential (provider
+   * × keyHashPrefix) — the quota tracking foundation. Turns without credential
+   * attribution (chain-less providers) are skipped: the per-credential view
+   * only speaks for rows it can actually name. `sinceTs` narrows the window
+   * the same way as getUsageStats.
    */
-  public getCredentialPairUsageStats(options?: { sinceTs?: number }): CredentialPairUsageRow[] {
+  public getProviderCredentialUsageStats(options?: { sinceTs?: number }): ProviderCredentialUsageRow[] {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
-    const byPair = new Map<string, CredentialPairUsageRow>();
-    for (const t of this.traces.values()) {
-      if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
+    const byCredential = new Map<string, ProviderCredentialUsageRow>();
+    const visitTrace = (t: ExecutionTrace): void => {
+      if (sinceTs !== undefined && t.timestamp < sinceTs) return;
       const prefix = t.execution.credentialKeyHashPrefix;
-      if (!prefix) continue;
+      if (!prefix) return;
       const id = `${t.execution.provider}#${prefix}`;
-      let row = byPair.get(id);
+      let row = byCredential.get(id);
       if (!row) {
         row = {
           provider: t.execution.provider,
@@ -1591,7 +1751,7 @@ export class TraceTracker {
           costUsd: 0,
           unpricedRequests: 0,
         };
-        byPair.set(id, row);
+        byCredential.set(id, row);
       }
       row.requests++;
       row.inputTokens += t.finops.inputTokens;
@@ -1604,8 +1764,11 @@ export class TraceTracker {
       if (t.finops.openCodeBalanceCostUsd !== undefined) {
         row.openCodeBalanceCostUsd = (row.openCodeBalanceCostUsd ?? 0) + t.finops.openCodeBalanceCostUsd;
       }
-    }
-    return [...byPair.values()].sort(
+    };
+    // Whole-history attribution: the durable trace history once the store is
+    // open (a restart must not drop per-credential totals), else the ring.
+    this.scanHistory(sinceTs !== undefined ? { sinceTs } : {}, visitTrace);
+    return [...byCredential.values()].sort(
       (a, b) => a.provider.localeCompare(b.provider) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
     );
   }
@@ -2002,7 +2165,8 @@ export class TraceTracker {
   }
 
   /**
-   * Remove traces for a specific session (memory + durable store)
+   * Remove traces for a specific session (memory + durable store), dropping
+   * every cached view of it.
    */
   public deleteBySession(sessionId: string): void {
     const recordIds = this.sessionTraceIndex.get(sessionId) || [];
@@ -2013,6 +2177,8 @@ export class TraceTracker {
     }
     this.sessionTraceIndex.delete(sessionId);
     this.store?.deleteBySession(sessionId);
+    this.dropSessionHistory(sessionId);
+    if (this.storeSessionIds) this.storeSessionIds = this.storeSessionIds.filter(id => id !== sessionId);
   }
 
   /** Only a trace that POSITIVELY names another principal blocks a session delete. */
@@ -2035,21 +2201,39 @@ export class TraceTracker {
 
   /** Whether this session exists in memory or in the durable trace store. */
   public hasSession(sessionId: string): boolean {
-    return this.getTracesBySession(sessionId).length > 0 || Boolean(this.store?.hasSession(sessionId));
+    return (this.sessionTraceIndex.get(sessionId)?.length ?? 0) > 0 || Boolean(this.store?.hasSession(sessionId));
   }
 
-  /** Distinct session ids known to the tracker (live + boot-replayed). */
+  /**
+   * Distinct session ids known to the tracker: the ring's hot sessions plus
+   * every session the durable store holds (including sessions whose traces
+   * aged out of the ring replay window, so the console roster never shrinks
+   * on restart).
+   */
   public getSessionIds(): string[] {
-    return [...this.sessionTraceIndex.keys()];
+    const ids = new Set<string>(this.sessionTraceIndex.keys());
+    if (this.store) {
+      if (!this.storeSessionIds) this.storeSessionIds = this.store.listSessionIds();
+      for (const id of this.storeSessionIds) ids.add(id);
+    }
+    return [...ids];
   }
 
   public isPersisted(): boolean {
     return Boolean(this.store);
   }
 
-  /** Aged retention sweep: delete-by-age first, then oldest-first size trim. */
+  /**
+   * Aged retention sweep: delete-by-age first, then oldest-first size trim.
+   * Rows removed invalidate the cached roster and session histories — they
+   * must stop being served the moment their rows are gone.
+   */
   private sweep(): void {
-    this.store?.sweep(this.retentionDays * 86_400_000, this.maxTotalBytes);
+    const deleted = this.store?.sweep(this.retentionDays * 86_400_000, this.maxTotalBytes) ?? 0;
+    if (deleted > 0) {
+      this.storeSessionIds = undefined;
+      this.dropSessionHistory();
+    }
     this.rollupStore?.sweep(this.rollupRetentionDays * 86_400_000);
   }
 
@@ -2065,12 +2249,13 @@ export class TraceTracker {
   }
 
   /**
-   * Clear all traces in memory
+   * Clear all traces in memory (the ring and every cached session history).
    */
   public clear(): void {
     this.traces.clear();
     this.sessionTraceIndex.clear();
     this.traceOrder = [];
+    this.dropSessionHistory();
   }
 
   /**
@@ -2081,6 +2266,7 @@ export class TraceTracker {
     const stats = { sessions: this.sessionTraceIndex.size, traces: this.traces.size };
     this.clear();
     this.store?.clearAll();
+    this.storeSessionIds = undefined;
     return stats;
   }
 }

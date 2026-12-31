@@ -11,7 +11,9 @@ import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
 import { NO_TURN, type TurnDecision, type TurnIdentity } from './turn-boundary.js';
 import { sessionFileName } from '../utils/session-file.js';
+import { isUtilitySessionId } from '../session/session-manager.js';
 import { BASE64_SHAPE_RE, EXT_TO_MIME, MEDIA_FILE_RE, MEDIA_HASH_RE, MIME_TO_EXT } from '../ir/media.js';
+import { GEMINI_INFER_REQUEST_LINE } from '../surfaces/gemini-path.js';
 import { migrateArchiveRoot } from './migrate/index.js';
 
 /**
@@ -863,7 +865,10 @@ export class CaptureRecorder {
       try {
         for (const f of fs.readdirSync(path.join(this.rootDir, e.name), { withFileTypes: true })) {
           if (!f.isFile() || !f.name.endsWith(JSONL_SUFFIX)) continue;
-          sessions++;
+          // A request-scoped utility archive is a helper call's raw log, not a
+          // session (ADR-0002). It counts toward bytes (retention), never as a
+          // session in the date row.
+          if (!isUtilitySessionId(f.name.slice(0, -JSONL_SUFFIX.length))) sessions++;
           try {
             bytes += fs.statSync(path.join(this.rootDir, e.name, f.name)).size;
           } catch {
@@ -934,6 +939,10 @@ export class CaptureRecorder {
     const rows: CaptureSessionRow[] = [];
     for (const f of entries) {
       if (!f.isFile() || !f.name.endsWith(JSONL_SUFFIX)) continue;
+      // A request-scoped utility id (`sess_util_<request>`) is an unattached
+      // helper call, never a conversation: its archive stays on disk and
+      // readable by file name, but it is not listed as a capture session.
+      if (isUtilitySessionId(f.name.slice(0, -JSONL_SUFFIX.length))) continue;
       try {
         const filePath = path.join(dir, f.name);
         const st = fs.statSync(filePath);
@@ -2400,7 +2409,7 @@ export class CaptureRecorder {
       case '/v1/systemone':
         return 'systemone';
       default:
-        return /^\/v1beta\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/i.test(m[1])
+        return GEMINI_INFER_REQUEST_LINE.test(m[1])
           ? 'google-gemini'
           : undefined; // anything unrecognized
     }

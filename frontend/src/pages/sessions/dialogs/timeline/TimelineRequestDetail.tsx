@@ -204,77 +204,55 @@ export const TimelineRequestDetail: React.FC<{
             band, `flat` lays the whole recorded list out as one
             grid. Icon + title name the mode a click switches TO
             (same convention as the sort toggle); stopPropagation
-            keeps the section fold. */}
+            keeps the section fold. Micro tier (`.btn-xs.btn-icon`,
+            24px) — the smallest control box the console ships, so
+            the fold row stays compact without an unboxed hit target. */}
         <button
+          type="button"
+          className="btn btn-xs btn-icon"
+          style={{ marginLeft: 'auto' }}
           onClick={e => {
             e.stopPropagation();
             setDetailView(v => (v === 'tree' ? 'flat' : 'tree'));
           }}
           title={detailView === 'tree' ? t('sessions.viewFlat') : t('sessions.viewTree')}
           aria-label={detailView === 'tree' ? t('sessions.viewFlat') : t('sessions.viewTree')}
-          style={{
-            marginLeft: 'auto',
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-dim)',
-            cursor: 'pointer',
-            padding: 2,
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-          }}
         >
           {detailView === 'tree' ? <Rows3 size={ICON_SIZE['xs']} /> : <ListTree size={ICON_SIZE['xs']} />}
         </button>
-        {/* Sort toggle: icon-only ghost button (same language as
-            RoundCard's header icons — a boxed btn read too heavy
-            on the 11px fold row). Reorders the turn BANDS in tree
-            view and the ROWS in flat view; the exchanges inside a
-            band always keep their recorded order. Title = what a
+        {/* Sort toggle: micro-tier icon button (`.btn-xs.btn-icon`),
+            same box as the view toggle. Reorders the turn BANDS in
+            tree view and the ROWS in flat view; the exchanges inside
+            a band always keep their recorded order. Title = what a
             click switches to; stopPropagation keeps the section
             fold. */}
         <button
+          type="button"
+          className="btn btn-xs btn-icon"
           onClick={e => {
             e.stopPropagation();
             onToggleDesc();
           }}
           title={detailDesc ? t('sessions.requestsSortAsc') : t('sessions.requestsSortDesc')}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-dim)',
-            cursor: 'pointer',
-            padding: 2,
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-          }}
+          aria-label={detailDesc ? t('sessions.requestsSortAsc') : t('sessions.requestsSortDesc')}
         >
           {detailDesc ? <ArrowDownWideNarrow size={ICON_SIZE['xs']} /> : <ArrowUpNarrowWide size={ICON_SIZE['xs']} />}
         </button>
         {/* Bulk fold for the turn bands — one click opens (or folds)
             every group, so the old "everything on one grid" reading
             stays one click away (or switch to the flat view). Tree
-            only: in flat view there is nothing folded. Same ghost
-            language as the sort toggle. */}
+            only: in flat view there is nothing folded. Same micro
+            tier as the sort toggle. */}
         {detailView === 'tree' && (
         <button
+          type="button"
+          className="btn btn-xs btn-icon"
           onClick={e => {
             e.stopPropagation();
             setOpenTurns(allTurnsOpen ? new Set() : new Set(turnGroups.map(g => g.key)));
           }}
           title={allTurnsOpen ? t('sessions.collapseAllTurns') : t('sessions.expandAllTurns')}
           aria-label={allTurnsOpen ? t('sessions.collapseAllTurns') : t('sessions.expandAllTurns')}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-dim)',
-            cursor: 'pointer',
-            padding: 2,
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-          }}
         >
           <ChevronsUpDown size={ICON_SIZE['xs']} />
         </button>

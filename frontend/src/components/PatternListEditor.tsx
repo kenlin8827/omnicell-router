@@ -48,7 +48,7 @@ export const PatternListEditor: React.FC<{
             />
             <button
               type="button"
-              className="btn btn-danger btn-sm btn-icon"
+              className="btn btn-danger btn-icon-md"
               aria-label={`${t('common.delete')}: ${rowLabel}`}
               disabled={disabled}
               onClick={() => {
@@ -64,7 +64,7 @@ export const PatternListEditor: React.FC<{
       <button
         ref={addRef}
         type="button"
-        className="btn btn-sm"
+        className="btn"
         style={{ justifySelf: 'start' }}
         disabled={disabled}
         onClick={() => {

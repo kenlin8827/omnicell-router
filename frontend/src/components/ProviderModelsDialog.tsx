@@ -5,13 +5,14 @@ import { opencodeApi, type OpenCodeModelView, type CredentialHealth } from '../l
 import { matchCatalogModel, catalogAutofillPatch, detectEffortLevel } from '../lib/catalogAutofill';
 import { effortOptionList } from '../lib/effort';
 import { modalityLabel } from '../lib/modality';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { useModelTest, apiErrorText } from '../lib/useModelTest';
+import { deleteModelReferenceWarning } from '../lib/model-references';
 import { Combobox } from '../components/Combobox';
 import { EgressIcon } from './EgressIcon';
 import { Switch } from './Switch';
@@ -108,12 +109,9 @@ const fieldLabelStyle: React.CSSProperties = {
 
 const MODALITY_OPTIONS = ['text', 'image', 'audio', 'video', 'pdf'] as const;
 
-/** One height for every control in the dialog header. Inline `height` alone does
- *  not win down here: shell.css floors `.input` at `min-height: 36px` and
- *  `.btn-sm` at `min-height: 30px`, so a `height: 24` picker rendered 36 tall
- *  next to 30-tall buttons. 30 is the smallest value the button class allows
- *  without per-site overrides, so the whole band adopts it. */
-const HEADER_CONTROL_HEIGHT = 30;
+/** One height for every control in the dialog header: the standard control tier
+ *  (`--control-h-md`, 36px) that `.btn`, `.input` and Combobox already use. */
+const HEADER_CONTROL_HEIGHT = 36;
 
 const headerControlStyle: React.CSSProperties = {
   display: 'flex',
@@ -300,7 +298,7 @@ export const ProviderModelsDialog: React.FC<{
   const credentialOptions = probeCredentials.map((c) => ({
     value: c.id,
     label: credentialDisplayName(c, {
-      unnamed: t('op.credentialUnnamed'),
+      unnamed: credentialFallbackName(c, t('op.credentialUnnamed')),
       machineLogin: t('op.credentialMachineLogin'),
     }),
     meta: c.maskedKey || undefined,
@@ -517,8 +515,16 @@ export const ProviderModelsDialog: React.FC<{
     });
 
   const handleDelete = async (mid: string) => {
+    let warning: string | undefined;
+    try {
+      const res = await opencodeApi.modelReferences(providerId, mid);
+      warning = deleteModelReferenceWarning(res.references || [], t);
+    } catch {
+      /* the reference read is advisory — a failed read never blocks the delete */
+    }
     const ok = await confirmDialog({
       title: t('op.pmDeleteConfirm', { id: mid }),
+      description: warning,
       danger: true,
       confirmLabel: t('common.delete'),
     });
@@ -756,7 +762,7 @@ export const ProviderModelsDialog: React.FC<{
             </div>
           )}
           <button
-            className="btn btn-sm"
+            className="btn"
             style={{ ...headerControlStyle, gap: 4, marginLeft: credentialOptions.length > 0 || protocolOptions.length > 1 ? undefined : 'auto' }}
             disabled={testAll.running || testingIds.size > 0 || rows.length === 0}
             title={
@@ -768,10 +774,10 @@ export const ProviderModelsDialog: React.FC<{
             }
             onClick={handleTestAll}
           >
-            {testAll.running ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Zap size={ICON_SIZE['xs']} />}
+            {testAll.running ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Zap size={ICON_SIZE['sm']} />}
             <span>{testAll.running ? t('op.testAllRunning', { done: testAll.done, n: testAll.total }) : t('op.testAllBtn')}</span>
           </button>
-          <button className="btn btn-sm" style={{ ...headerControlStyle }} onClick={onClose}>
+          <button className="btn btn-secondary btn-icon-md" onClick={onClose}>
             <X size={ICON_SIZE['sm']} />
           </button>
         </div>
@@ -818,12 +824,12 @@ export const ProviderModelsDialog: React.FC<{
             </div>
           )}
           <button
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary"
             style={{ marginLeft: rows.length > 0 ? undefined : 'auto' }}
             disabled={busy}
             onClick={openAdd}
           >
-            <Plus size={ICON_SIZE['xs']} />
+            <Plus size={ICON_SIZE['sm']} />
             <span>{t('op.pmAddModel')}</span>
           </button>
         </div>
@@ -904,7 +910,7 @@ export const ProviderModelsDialog: React.FC<{
                               probe.kind,
                               probe.credential
                                 ? credentialDisplayName(probe.credential, {
-                                    unnamed: t('op.credentialUnnamed'),
+                                    unnamed: credentialFallbackName(probe.credential, t('op.credentialUnnamed')),
                                     machineLogin: t('op.credentialMachineLogin'),
                                   })
                                 : undefined,
@@ -995,18 +1001,18 @@ export const ProviderModelsDialog: React.FC<{
             <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>{t('op.pmPullSection')}</span>
             <div style={{ flex: 1 }} />
             <button
-              className="btn btn-sm"
+              className="btn"
               style={{ color: 'var(--accent-amber)' }}
               disabled={busy || failedIds.length === 0}
               onClick={() => void handleDeleteFailed()}
               title={t('op.pmDeleteFailedConfirm', { n: failedIds.length })}
             >
-              {pending === 'delete-failed' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Trash2 size={ICON_SIZE['xs']} />}
+              {pending === 'delete-failed' ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Trash2 size={ICON_SIZE['sm']} />}
               <span>{t('op.pmDeleteFailed')}</span>
               {failedIds.length > 0 && <span style={{ opacity: 0.7 }}>&nbsp;{failedIds.length}</span>}
             </button>
-            <button className="btn btn-sm" style={{ color: 'var(--accent-rose)' }} disabled={busy || rows.length === 0} onClick={handleClear} title={pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}>
-              {pending === 'clear' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Eraser size={ICON_SIZE['xs']} />}
+            <button className="btn" style={{ color: 'var(--accent-rose)' }} disabled={busy || rows.length === 0} onClick={handleClear} title={pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}>
+              {pending === 'clear' ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Eraser size={ICON_SIZE['sm']} />}
               <span>{pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}</span>
             </button>
           </div>
@@ -1020,13 +1026,13 @@ export const ProviderModelsDialog: React.FC<{
               onChange={(e) => setPattern(e.target.value)}
             />
             <button
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary"
               style={{ flexShrink: 0, minWidth: 96, justifyContent: 'center' }}
               disabled={busy}
               onClick={() => void openPull()}
               title={t('op.pmPullModels')}
             >
-              {pending === 'preview' || pending === 'pull' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Download size={ICON_SIZE['xs']} />}
+              {pending === 'preview' || pending === 'pull' ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Download size={ICON_SIZE['sm']} />}
               <span>{t('op.pmPullModels')}</span>
             </button>
           </div>
@@ -1120,12 +1126,12 @@ export const ProviderModelsDialog: React.FC<{
               <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('op.pmPullSection')}</span>
               <span style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO, color: 'var(--accent)' }}>{providerName || providerId}</span>
               <button
-                className="btn btn-xs btn-icon"
+                className="btn btn-secondary btn-icon-md"
                 style={{ marginLeft: 'auto' }}
                 disabled={pending === 'pull'}
                 onClick={() => setPullOpen(false)}
               >
-                <X size={ICON_SIZE['xs']} />
+                <X size={ICON_SIZE['sm']} />
               </button>
             </div>
             {preview && (
@@ -1153,7 +1159,7 @@ export const ProviderModelsDialog: React.FC<{
               {preview && preview.models.length > 0 && (
                 <>
                   <button
-                    className="btn btn-sm"
+                    className="btn"
                     style={{ alignSelf: 'center' }}
                     disabled={busy}
                     onClick={toggleAll}
@@ -1167,7 +1173,7 @@ export const ProviderModelsDialog: React.FC<{
                 {t('common.cancel')}
               </button>
               <button className="btn btn-primary" disabled={busy || selected.size === 0} onClick={handlePullSelected}>
-                {pending === 'pull' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Download size={ICON_SIZE['xs']} />}
+                {pending === 'pull' ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Download size={ICON_SIZE['sm']} />}
                 <span>{t('op.pmPullSelected', { n: selected.size })}</span>
               </button>
             </div>
@@ -1185,16 +1191,16 @@ export const ProviderModelsDialog: React.FC<{
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <button
-                  className="btn btn-xs"
+                  className="btn"
                   title={t('op.pmAutofillTip')}
                   disabled={filling}
                   onClick={handleAutofill}
                 >
-                  {filling ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Wand2 size={ICON_SIZE['xs']} />}
-                  <span style={{ fontSize: 'var(--text-xs)' }}>{t('op.pmAutofill')}</span>
+                  {filling ? <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Wand2 size={ICON_SIZE['sm']} />}
+                  <span>{t('op.pmAutofill')}</span>
                 </button>
-                <button className="btn btn-xs btn-icon" onClick={() => setForm(null)}>
-                  <X size={ICON_SIZE['xs']} />
+                <button className="btn btn-secondary btn-icon-md" onClick={() => setForm(null)}>
+                  <X size={ICON_SIZE['sm']} />
                 </button>
               </div>
             </div>
@@ -1319,17 +1325,17 @@ export const ProviderModelsDialog: React.FC<{
                         setForm({ ...form, data: { ...form.data, variants } });
                       }}
                     />
-                    <button className="btn btn-xs btn-icon" onClick={() => setForm({ ...form, data: { ...form.data, variants: form.data.variants.filter((_, j) => j !== i) } })}>
-                      <X size={ICON_SIZE['xs']} />
+                    <button className="btn btn-icon-md" onClick={() => setForm({ ...form, data: { ...form.data, variants: form.data.variants.filter((_, j) => j !== i) } })}>
+                      <X size={ICON_SIZE['sm']} />
                     </button>
                   </div>
                 ))}
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   style={{ alignSelf: 'flex-start' }}
                   onClick={() => setForm({ ...form, data: { ...form.data, variants: [...form.data.variants, { id: '', effort: '' }] } })}
                 >
-                  <Plus size={ICON_SIZE['xs']} />
+                  <Plus size={ICON_SIZE['sm']} />
                   <span>{t('op.pmAdd')}</span>
                 </button>
               </div>
@@ -1379,7 +1385,7 @@ export const ProviderModelsDialog: React.FC<{
                 {t('op.pmCancel')}
               </button>
               <button className="btn btn-primary" disabled={busy || (form.mode === 'add' && !form.data.id.trim())} onClick={handleFormSave}>
-                {pending === 'save' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Check size={ICON_SIZE['xs']} />}
+                {pending === 'save' ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Check size={ICON_SIZE['sm']} />}
                 <span>{t('op.pmSave')}</span>
               </button>
             </div>

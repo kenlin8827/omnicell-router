@@ -19,9 +19,10 @@ import type { ModelRegistration } from '../../config/types.js';
  *  - A reasoning ITEM's `summary` is prompt-bearing, so it is FOLDED into the
  *    item text (which the Chat adapter already renders into `reasoning_content`)
  *    rather than dropped.
- *  - `text.verbosity`, `reasoning.summary`, `reasoning.include` and the
- *    Responses `include` list ask for output the Chat contract has no field to
- *    carry; they are dropped here instead of failing the whole request.
+ *  - `text.verbosity`, `reasoning.summary`, `reasoning.include`, the Responses
+ *    `include` list and Gemini's output-shaping `thinkingConfig.includeThoughts`
+ *    ask for output the Chat contract has no field to carry; they are dropped
+ *    here instead of failing the whole request.
  *  - Hosted/builtin tools and custom freeform tools have no portable Chat
  *    shape; they are dropped while ordinary function tools keep working.
  *
@@ -32,7 +33,7 @@ import type { ModelRegistration } from '../../config/types.js';
  * the rendered wire sees the degraded copy.
  */
 export function toPluginChatRequest(ir: CanonicalRequest): CanonicalRequest {
-  return degradePortableChatRequest(ir).request;
+  return degradePortableChatRequest(ir, 'openai-chat').request;
 }
 
 /**

@@ -995,6 +995,35 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     assert.notStrictEqual(resolved.sessionId, 'sess_util_deadbeef');
   });
 
+  it('resolveExistingSessionId adopts a claim only when that conversation exists', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'helper probe' }],
+    };
+    // Fresh ids (OMP stamps every helper call with its own ULID) name no
+    // existing conversation and must never become phantom session ids.
+    assert.strictEqual(
+      mgr.resolveExistingSessionId(toIR(req), { headers: { 'x-session-id': 'fresh-helper-claim' } }),
+      null
+    );
+    assert.strictEqual(
+      mgr.resolveExistingSessionId(toIR(req), { headers: { 'x-session-affinity': 'fresh-affinity-claim' } }),
+      null
+    );
+    // A live conversation attaches without touching the ratchet or turns.
+    const opened = resolveIR(mgr, req, { headers: { 'x-session-id': 'live-conv' } });
+    mgr.applyRatchet(opened.sessionId, {
+      targetTier: 'lite',
+      confidence: 0.9,
+      reason: 'probe',
+      needsSchemaValidation: false,
+    }, mockModelFinder);
+    const attached = mgr.resolveExistingSessionId(toIR(req), { headers: { 'x-session-id': 'live-conv' } });
+    assert.strictEqual(attached?.sessionId, 'live-conv');
+    assert.strictEqual(mgr.getSession('live-conv')?.requestCount, 1);
+  });
+
   it('derives a subagent session from parent + agent id and keeps the parent as a placeholder', () => {
     const req: ChatCompletionRequest = {
       model: 'auto',

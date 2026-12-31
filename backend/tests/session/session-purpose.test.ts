@@ -80,6 +80,61 @@ describe('request purpose — a helper call is never a turn of the conversation'
     assert.equal(recap.stateful, false);
   });
 
+  it('names each omp helper family the 19.8 client emits', () => {
+    const purposeFor = (req: CanonicalRequest) => classifyRequestPurpose(req, {}, 'omp');
+
+    const zhTitle = purposeFor(
+      request({
+        instructions: '# 会话标题生成\n\n用中文生成一个简短的会话标题，概括本次会话的主要任务。',
+        users: ['<user>\n为什么很多空会话啊\n</user>'],
+      }),
+    );
+    assert.equal(zhTitle.purpose, 'title');
+    assert.equal(zhTitle.stateful, false);
+
+    const taskLabel = purposeFor(
+      request({
+        instructions: '# Task\nLabel the delegated work in the next user message: one short imperative sentence, ≤9 words, naming the concrete change or investigation.',
+        users: ['<user>\n# Target\nUncommitted diff\n</user>'],
+      }),
+    );
+    assert.equal(taskLabel.purpose, 'title');
+    assert.equal(taskLabel.stateful, false);
+
+    const explainer = purposeFor(
+      request({
+        instructions: 'You explain one background shell command to a person glancing at a list of running jobs. You are not the agent that started it: do not act, plan, or comment on the command.',
+        users: ['<job>\nWhy it was started: Running the full backend test suite\n</job>'],
+      }),
+    );
+    assert.equal(explainer.purpose, 'other');
+    assert.equal(explainer.stateful, false);
+
+    // The widget designer offers a `respond` tool; without allowTools the
+    // tools veto leaves every call stateful and each mints an empty session.
+    const widget = purposeFor(
+      request({
+        instructions: "You design the live status widget of a coding agent's background job (benchmark, eval, CI, tests, build, training, subagent).",
+        users: ['<job>\nbun run test\n</job>'],
+        tools: ['respond'],
+      }),
+    );
+    assert.equal(widget.purpose, 'other');
+    assert.equal(widget.stateful, false);
+
+    // A tools-bearing agent turn stays a conversation even when its last
+    // message quotes a helper instruction, and a real omp turn stays chat.
+    const agent = purposeFor(
+      request({
+        instructions: "You are omp's trusted coding assistant.",
+        users: ['You explain one background shell command to a person glancing at a list of running jobs — why is this prompt here?'],
+        tools: AGENT_TOOLS,
+      }),
+    );
+    assert.equal(agent.purpose, 'chat');
+    assert.equal(agent.stateful, true);
+  });
+
   it('a helper prompt quoted in the history never reclassifies the real agent turn', () => {
     // Claude Code keeps its compaction request and the teammate notices in the
     // transcript it re-sends, so a history-wide match would mark every

@@ -7,6 +7,10 @@
   缓存、绝不拨号（见第 4 节）。
 - 修订：2026-12-10——版本探测会在继承 PATH 之上搜索知名的 POSIX CLI 用户空间
   安装目录，GUI 启动的网关不再把已安装的客户端报成 `missing`（见第 5 节）。
+- 修订：2026-12-31——核心 `antigravity` 配置 hook 与包的代理 hook 对齐：两者都
+  声明 `agy --version`，运行时元数据行携带同一探测和 hook 的真实配置文件
+  （`~/.gemini/config/config.json`）；只有桌面应用 / IDE 的安装报告 `unknown`，
+  绝不报告 `missing`（见第 1、3 节）。
 
 ## 背景
 
@@ -141,6 +145,11 @@ pnpm 目录、`/usr/local/bin`、`/opt/homebrew/bin`、
 - 没有 CLI 的桌面应用也能有版本事实：`workbuddy` 从厂商的
   `versions/<app-version>` 安装布局读取版本，并且只认带完成标记的构建——半途
   暂存的更新绝不会被当成已安装。
+- 多种安装形态的产品不会被纯 CLI 探测误判为「未安装」：`antigravity` 同时以
+  桌面应用、IDE 和 `agy` CLI 形态发布，核心配置 hook 与包的代理 hook 都声明同一
+  `agy --version` 探测。当 `agy` 没有应答、但运行时元数据表检测到桌面应用 / IDE
+  安装时，该行报告 `unknown`（版本未知）而非 `missing`；完全没有安装形态的机器
+  仍然得到 `missing`。
 - 更新检查只覆盖声明了渠道的 hook：八个走 npm 的核心客户端，加上
   `opencode-gateway`（代理传输读同一个 OpenCode 渠道）、`grok`（xAI 安装器
   探测）、`cursor`（下载 API）和 `qoder`（npm CLI 渠道）。`jetbrains`

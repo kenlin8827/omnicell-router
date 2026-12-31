@@ -1902,7 +1902,7 @@ forwarding plane therefore uses the primary endpoint only. Its separate
 credential is bound to the current primary URL, and a UDP request for any other
 endpoint is refused. The listener's UDP rule selects that primary outbound.
 
-**Amendment (2026-12-29) — one model egress rule table.** Schema version 25
+**Amendment (2026-12-29) — one model egress rule table.** Schema version 28
 replaces the separate model `excludes`, `routes` and `includes` arrays with
 `proxy.modelRules`. Each row is `{ pattern, egress: direct | proxy, endpoint? }`.
 The resolver checks all direct rows before proxy rows, regardless of their
@@ -1911,7 +1911,7 @@ a matching proxy rule with no usable proxy is refused. An omitted `endpoint`
 uses the normal URL primary endpoint or the Mihomo core's own rules; an explicit
 `@ocr,primary` targets the main proxy in either mode.
 
-The v24-to-v25 migration emits direct rows from `excludes`, followed by named
+The v27-to-v28 migration emits direct rows from `excludes`, followed by named
 proxy rows from `routes` in their original order, followed by default proxy
 rows from `includes`. This preserves overlapping matches and Mihomo's default
 rule-chain behavior across mode switches. The old arrays are removed from the

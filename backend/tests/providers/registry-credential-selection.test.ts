@@ -86,13 +86,15 @@ const okResponse = async (): Promise<CanonicalResponse> => ({
   usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
 });
 
-describe('(c) no-selector path stays backward compatible', () => {
-  it('executor receives NO credential (baked config.apiKey path) and the response passes through', async () => {
+describe('(c) no-selector path uses central credential selection', () => {
+  it('executor receives a real chain credential selected for the default seed', async () => {
     const registry = makeRegistry();
     const { provider, seen } = makeStub(okResponse);
     registry.registerProvider('p', provider, chain);
     const res = await registry.execute(request, model);
-    expect(seen).toEqual([undefined]); // default = undefined, NOT the default credential
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeDefined();
+    expect(chain).toContain(seen[0]);
     expect(res.id).toBe('ok');
   });
 

@@ -146,6 +146,43 @@ describe('helper calls and subagents', () => {
     expect(orchestrator.getSessionManager().getAllSessions()).toHaveLength(0);
   });
 
+  // OMP stamps every helper call with a FRESH request-scoped ULID in
+  // x-session-id: the template classifies it stateless, and the unknown claim
+  // must never be adopted as a phantom session.
+  const ompHelper = {
+    model: 'p1/alpha',
+    messages: [
+      {
+        role: 'system' as const,
+        content: 'You explain one background shell command to a person glancing at a list of running jobs.',
+      },
+      { role: 'user' as const, content: '<job>\nWhy it was started: Running the full test suite\n</job>' },
+    ],
+  };
+
+  it('never adopts an omp helper fresh x-session-id claim as a session', async () => {
+    const { orchestrator, seen } = makeOrchestrator(false);
+    const freshClaim = '01a2c5c9-9159-741f-9f76-18332c3728dd';
+    await processIR(orchestrator, ompHelper, {
+      headers: { 'user-agent': 'omp/19.8.16', 'x-session-id': freshClaim },
+    });
+    expect(seen[0]?.sessionId).toMatch(/^sess_util_/);
+    expect(seen[0]?.sessionId).not.toBe(freshClaim);
+    expect(orchestrator.getSessionManager().getAllSessions()).toHaveLength(0);
+    expect(orchestrator.getSessionManager().getSession(freshClaim)).toBeUndefined();
+  });
+
+  it('attaches an omp helper to an existing conversation named by the same header', async () => {
+    const { orchestrator, seen } = makeOrchestrator(false);
+    const sid = '01a2c5c9-61ac-70e0-bdff-95bdbc9add14';
+    await processIR(orchestrator, turn, { headers: { 'user-agent': 'omp/19.8.16', 'x-session-id': sid } });
+    await processIR(orchestrator, ompHelper, { headers: { 'user-agent': 'omp/19.8.16', 'x-session-id': sid } });
+    expect(seen[0]?.sessionId).toBe(sid);
+    expect(seen[1]?.sessionId).toBe(sid);
+    expect(orchestrator.getSessionManager().getAllSessions()).toHaveLength(1);
+    expect(orchestrator.getSessionManager().getSession(sid)?.requestCount).toBe(1);
+  });
+
   it('keeps the playground title call stateless when it claims its purpose', async () => {
     const { orchestrator, seen } = makeOrchestrator(false);
     await processIR(orchestrator, playgroundTitle, {

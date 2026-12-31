@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { configSnapshotPath, getConfigPath, loadConfig, saveRawConfig, upgradeConfigFile } from '../../src/config/index.js';
-import { projectDiskToPreviousVersion, SCHEMA_VERSION } from '../../src/config/schema.js';
+import { migrateConfig, projectDiskToPreviousVersion, SCHEMA_VERSION } from '../../src/config/schema.js';
 
 /**
  * Downgrade recovery (ADR-0016 §2): a config.yaml written by a NEWER build
@@ -41,6 +41,14 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function breakerScopeOf(disk: unknown, rule: string): unknown {
+  const resilience = asRecord(disk)?.resilience;
+  const breaker = asRecord(asRecord(resilience)?.circuitBreaker);
+  const rules = asRecord(breaker?.rules);
+  const trip = asRecord(rules?.trip);
+  return asRecord(trip?.[rule])?.scope;
 }
 
 beforeEach(() => {
@@ -137,37 +145,78 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 
-  it('keeps the actual v24 snapshot when model rules cannot be represented there', () => {
-    const previous = `schemaVersion: 24\nclient:\n  port: 4411\nupstream:\n  proxy:\n    includes: [vendor/*]\n`;
-    writeSnapshot(24, previous);
-    const current = `schemaVersion: 25\nclient:\n  port: 4455\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n        endpoint: B\n`;
+  it('keeps the actual v27 snapshot when model rules cannot be represented there', () => {
+    const previous = `schemaVersion: ${SCHEMA_VERSION - 1}\nclient:\n  port: 4411\nupstream:\n  proxy:\n    includes: [vendor/*]\n`;
+    writeSnapshot(SCHEMA_VERSION - 1, previous);
+    const current = `schemaVersion: ${SCHEMA_VERSION}\nclient:\n  port: 4455\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n        endpoint: B\n`;
     writeConfig(current);
     expect(projectDiskToPreviousVersion(parse(current))).toBeNull();
     expect(saveRawConfig(current).success).toBe(true);
-    expect(fs.readFileSync(configSnapshotPath(24), 'utf8')).toBe(previous);
+    expect(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION - 1), 'utf8')).toBe(previous);
   });
 
-  it('does not fabricate a v24 snapshot for a new install with model rules', () => {
-    const current = `schemaVersion: 25\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n`;
+  it('does not fabricate a previous-version snapshot for a new install with model rules', () => {
+    const current = `schemaVersion: ${SCHEMA_VERSION}\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n`;
     writeConfig(current);
     expect(saveRawConfig(current).success).toBe(true);
-    expect(fs.existsSync(configSnapshotPath(24))).toBe(false);
+    expect(fs.existsSync(configSnapshotPath(SCHEMA_VERSION - 1))).toBe(false);
   });
 
-  it('does not project named endpoints or conflicting older fields into v24', () => {
-    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+  it('does not project named endpoints or conflicting older fields into v27', () => {
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
       url: 'http://old.example:8080', modelRules: [],
       endpoints: [{ id: 'main', name: 'main', url: 'http://new.example:8080', primary: true }],
     } } })).toBeNull();
-    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
       modelRules: [], includes: ['vendor/*'],
     } } })).toBeNull();
-    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
       mode: 'url', mihomo: { enabled: true },
     } } })).toBeNull();
-    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
       mode: 'url', mihomo: { enabled: false },
     } } })).not.toBeNull();
+  });
+
+  it('keeps model_credential and provider_credential trip scopes in the previous-version layout (renamed at v27)', () => {
+    const projected = projectDiskToPreviousVersion({
+      schemaVersion: SCHEMA_VERSION,
+      resilience: {
+        circuitBreaker: {
+          rules: {
+            trip: {
+              quota: { enabled: true, scope: 'model_credential' },
+              rateLimit: { scope: 'provider_credential' },
+            },
+          },
+        },
+      },
+    });
+
+    expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
+    expect(breakerScopeOf(projected?.disk, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(projected?.disk, 'rateLimit')).toBe('provider_credential');
+  });
+
+  it('writes model_credential and provider_credential trip scopes into the shadow and round-trips back through the migration', () => {
+    writeConfig(
+      `schemaVersion: ${SCHEMA_VERSION}\nresilience:\n  circuitBreaker:\n    rules:\n      trip:\n        quota:\n          enabled: true\n          scope: model_credential\n        auth:\n          enabled: true\n          scope: provider_credential\n`
+    );
+
+    const saved = saveRawConfig(fs.readFileSync(cfgPath, 'utf8'));
+    expect(saved.success).toBe(true);
+    const shadow = parse(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION - 1), 'utf8'));
+    expect(shadow.schemaVersion).toBe(SCHEMA_VERSION - 1);
+    expect(breakerScopeOf(shadow, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(shadow, 'auth')).toBe('provider_credential');
+    const live = parse(fs.readFileSync(cfgPath, 'utf8'));
+    expect(breakerScopeOf(live, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(live, 'auth')).toBe('provider_credential');
+
+    const migrated = migrateConfig(shadow);
+    expect(migrated.disk.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(breakerScopeOf(migrated.disk, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(migrated.disk, 'auth')).toBe('provider_credential');
   });
 
   it('refreshes the previous-version shadow on save, so a downgrade keeps recent edits', () => {

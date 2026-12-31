@@ -66,8 +66,7 @@ a restart.
 
 ### 2. Three constraints the single-provider shape must not break
 
-- **Breakers stay per model.** The key is `modelId::keyHashPrefix` (ADR-0004's
-  pair model), so N local models under ONE provider row carry N independent
+- **Breakers stay per model.** The key is `modelId::keyHashPrefix` (ADR-0004's model-credential tuple), so N local models under ONE provider row carry N independent
   breakers. A shared provider does not mean a shared trip.
 - **Quota is skipped entirely.** The provider is keyless — no credential, no
   prefix, no probe, no `quota_events` row. Local compute consumes no vendor
@@ -128,7 +127,7 @@ verdict (`engines[id].family`). What survives here is the console contract:*
   conversion — the exact guarantees that make the gateway worth running — and
   it bought nothing a client cannot get from the gateway port, because the
   gateway keeps dialing loopback either way (`localBaseFor`). Diagnosing a
-  engine belongs to the console's own API testing, not to a bypass listener. So
+  engine belongs to the console's own API playground, not to a bypass listener. So
   the console shows the loopback endpoint as debug info only and points external
   callers at the gateway identity (`local/<name>`, §7). Nothing about local
   models depends on `host` reaching `EngineRunFacts` with any other value.
@@ -264,7 +263,7 @@ as above.
 ## Related
 
 - ADR-0043 — local runtime; §6 amended here.
-- ADR-0004 — health vocabulary and the `(model, credential)` breaker pair.
+- ADR-0004 — health vocabulary and the model-credential breaker tuple.
 - ADR-0009 — quota is credential-anchored; a keyless provider has no bucket.
 - ADR-0010 — provider-def ownership; `local` is core-owned, not a def.
 - ADR-0022 — outbound policy; loopback stays direct, so a local side never

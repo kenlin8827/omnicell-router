@@ -414,7 +414,7 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
           footerLeft={(
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn"
               onClick={() => setPendingPaths([])}
               disabled={pendingPaths.length === 0}
             >

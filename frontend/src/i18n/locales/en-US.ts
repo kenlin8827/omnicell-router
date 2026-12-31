@@ -556,10 +556,10 @@ export const enUS: TranslationDict = {
     footerUrlCopied: 'Gateway URL copied',
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
      *  chip's aria-label prefix), sync-off notice, empty-directory line, and
-     *  the chip's word for a pair whose cash balance is used up. */
+     *  the chip's word for a credential whose cash balance is used up. */
     quotaPeekTitle: 'Quota',
     quotaPeekOff: 'Quota sync is off — showing the last snapshot only',
-    quotaPeekNoPairs: 'No covered pairs yet',
+    quotaPeekNoCredentials: 'No covered credentials yet',
     quotaPeekBalanceEmpty: 'Balance empty',
     /** The explicit "balance left: {amount}" wording of a funded balance,
      *  carried on the chip's title/aria-label (and the hover panel's row); the
@@ -784,7 +784,7 @@ export const enUS: TranslationDict = {
     autoReadOnlyHint: 'Auto rungs: member lists are read-only. Selection can still be edited. Exclude still applies immediately. Switch a rung to manual to freeze its snapshot and edit members by hand.',
     autoRulesTitle: 'Auto rules',
     autoRuleLite: 'Lite: every admitted cloud chat model. Local models, the exclude list, tool_call false, deprecated, and System One stay out.',
-    autoRulePlus: 'Plus: undeclared window, or a declared window of at least 128K.',
+    autoRulePlus: 'Plus: undeclared window, or a declared window of at least 200K.',
     autoRulePro: 'Pro: known window of at least 400K, and reasoning or tool calling not declared false.',
     autoRuleUltra: 'Ultra: known window of at least 1M and a reasoning ladder.',
     autoRuleOrder: 'Lite chain order is price, then id; unknown price last. Plus, Pro, and Ultra order by window, then reasoning, then price. Preferred First serves that chain head.',
@@ -1101,6 +1101,15 @@ export const enUS: TranslationDict = {
     pmAddTitle: 'Add Model',
     pmEditTitle: 'Edit Model',
     pmDeleteConfirm: 'Delete model "{id}"?',
+    pmDeleteRefApiKeyAllow: 'API key {name} (whitelist)',
+    pmDeleteRefApiKeyDeny: 'API key {name} (blacklist)',
+    pmDeleteRefCombo: 'combo {id}',
+    pmDeleteRefDefaultModel: 'translation default model',
+    pmDeleteRefJudge: 'routing judge',
+    pmDeleteRefSystemone: 'System One default model',
+    pmDeleteRefTier: 'tier {tier} ({pattern})',
+    pmDeleteRefsIntro: 'Still referenced by {refs}. Those references stop resolving until you update them.',
+    pmDeleted: 'Deleted model "{id}"',
     pmPattern: 'pattern (e.g. gpt-4*, o3*; * ? and commas allowed, empty = all)',
     pmPatternShort: 'pattern (e.g. gpt-4*, o3*)',
     pmPullSection: 'Pull from model catalog',
@@ -1265,7 +1274,7 @@ export const enUS: TranslationDict = {
     credentialNotRoutableTip: 'Not an API key (OAuth/wellknown/empty); the gateway never forwards with it.',
     credentialSuspectTip: 'Auth failure — held out of routing. Cleared only by reconnecting or pushing upstream, not by a breaker reset.',
     credentialSuspectBadge: 'Suspect (out of routing)',
-    credentialOpenPairs: '{n} model × credential pair(s) tripped',
+    credentialOpenModelBreakers: '{n} model breaker(s) tripped on this credential',
     /** Per-credential quota tracking badge — display-only, never
      *  gates routing. */
     quotaLeft: '{pct}% left',
@@ -1323,7 +1332,9 @@ export const enUS: TranslationDict = {
     credentialLimitsCleared: 'Rate limits removed.',
     credentialLimitsWindows: 'Live windows',
     credentialLimitsRetryIn: 'opens in {s}s',
-    credentialSuspectCleared: 'Suspect flag cleared for {label} — it can route again once its pair breakers recover',
+    /** A credential × model subject cooled by an upstream 429, with no local rule involved. */
+    credentialLimitsCooldown: 'cooling down {s}s',
+    credentialSuspectCleared: 'Suspect flag cleared for {label} — it can route again once its model breakers recover',
     credentialSuspectNone: '{label} was not flagged suspect',
     reasonGeneric: 'Failed: {message}',
     reasonGenericCode: 'Failed [{code}]: {message}',
@@ -1358,7 +1369,6 @@ export const enUS: TranslationDict = {
     thInput: 'Input $/M',
     thOutput: 'Output $/M',
     thCapabilities: 'Capabilities',
-    thSource: 'Source',
     badgeReasoning: 'thinking',
     badgeToolCall: 'tool calls',
     /** Hint shown under the effort ladder when reasoning is explicitly off. */
@@ -1470,6 +1480,16 @@ export const enUS: TranslationDict = {
     tripFailed: 'Manual trip failed: ',
     tripReasonPlaceholder: 'Reason (optional, e.g. provider billing issue)',
     tripCancel: 'Cancel',
+    /** Trip dialog title (scope + reason + cooldown form). */
+    tripDialogTitle: 'Manual trip',
+    /** Trip dialog field label over the scope Combobox. */
+    tripScopeLabel: 'Scope',
+    /** Trip dialog blast-radius preview: {n} = model × credential cards covered. */
+    tripBlastRadius: 'Trips {n} model × credential breaker(s)',
+    /** Trip dialog field label over the cooldown preset group. */
+    tripDurationLabel: 'Cooldown',
+    /** Trip dialog confirm button. */
+    tripConfirm: 'Confirm trip',
     catQuota: 'Quota exhausted',
     catAuth: 'Auth failure',
     catRate: 'Rate limited',
@@ -1479,37 +1499,37 @@ export const enUS: TranslationDict = {
     catUnknown: 'Unknown',
     /** Scope-aware manual trip / reset. */
     scopeModel: 'Scope: model',
-    scopeCredential: 'Scope: credential',
-    scopePair: 'Scope: model × credential',
+    scopeProviderCredential: 'Scope: provider × credential',
+    scopeModelCredential: 'Scope: model × credential',
     scopeProvider: 'Scope: provider',
     tripScopeTip:
-      'Model: every credential of it. Credential: every model it can reach. Model × credential: that pairing. Provider: every model on every key.',
+      'Model: every credential of it. Credential: every model it can reach. Model × credential: that exact combination. Provider: every model on every credential.',
     tripScopeSuccess: '{scope}: {n} breaker(s) tripped',
     resetScope: 'Reset scope',
     resetScopeSuccess: '{n} breaker(s) reset',
     resetScopeNone: 'No breakers to reset in that scope',
-    resetCredentialConfirmTitle: 'Reset breakers for credential #{credential}?',
-    resetCredentialConfirmDesc:
-      'Recovers this credential\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
+    resetProviderCredentialConfirmTitle: 'Reset breakers for provider credential {credential}?',
+    resetProviderCredentialConfirmDesc:
+      'Recovers this provider credential\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
     resetProviderConfirmTitle: 'Reset all breakers for provider {provider}?',
     resetProviderConfirmDesc:
       'Recovers this provider\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
     /** The (model × credential) matrix grid. */
     singlePoint: 'single point',
-    singlePointTip: 'Only 1 usable credential pair remains for this model — one more trip leaves no fallback layer',
-    resetPairSuccess: 'Pair breaker for {model} on #{credential} recovered!',
-    pairSplit: 'Models {m} · pairs {p}',
-    pairTrippedSub: 'Tripped pairs: {n}',
+    singlePointTip: 'Only 1 usable credential remains for this model — one more trip leaves no fallback layer',
+    resetModelCredentialSuccess: 'Model × credential breaker for {model} on {credential} recovered!',
+    modelCredentialSplit: 'Models {m} · model×credential {p}',
+    modelCredentialTrippedSub: 'Tripped model×credential: {n}',
     providerFilter: 'Filter provider',
     modelFilter: 'Filter model',
     credentialFilter: 'Filter credential',
-    noPairRecords: 'no breaker records (this credential never failed)',
+    noModelCredentialRecords: 'no breaker records (this credential never failed)',
     unmatchedHint: 'this fingerprint no longer exists in the credential store (rotated key, or the store is unreadable)',
     configKey: 'config key',
     keyHashBadge: 'key hash {prefix}',
     modelLevel: 'model-level',
     resetModelLevel: 'Recover model level',
-    resetCredentialScope: 'Recover credential breaker',
+    resetProviderCredentialScope: 'Recover provider-credential breaker',
     resetProviderScope: 'Recover provider level',
     resetModelScopeSuccess: 'Model {model} breaker reset across every credential',
     emptyMatrix: 'The breaker matrix is empty: connect a model provider first — it fills in dynamically as registered models × credentials.',
@@ -1521,7 +1541,7 @@ export const enUS: TranslationDict = {
     reasonManual: 'Manual trip: {detail}',
     reasonQuota: "Quota or balance exhausted for model '{model}' (Provider: {provider})",
     reasonAuth: "Invalid API key or unauthorized for model '{model}' (Provider: {provider})",
-    reasonRateLimit: "Rate limit (429) on model '{model}' (Retry-After: {retry_after}s)",
+    reasonRateLimit: "Rate limit ({status}) on model '{model}' (Retry-After: {retry_after}s)",
     reasonNetwork: 'Upstream network jitter [{cause}, status {status}]: {message}',
     reasonUnknown: 'Unknown upstream error: {message}',
     reasonCanary: 'Canary probe failed: {detail}',
@@ -1545,7 +1565,7 @@ export const enUS: TranslationDict = {
     thParams: "That disposition's params",
     rowQuota: '402 quota exhausted',
     rowAuth: '401 auth failed',
-    rowRate: '429 rate limited',
+    rowRate: 'Rate limited',
     rowServer: '5xx / network jitter',
     rowUnknown: 'Unclassified errors',
     rowClient: '4xx request faults',
@@ -1562,9 +1582,9 @@ export const enUS: TranslationDict = {
       'Counted toward failure stats only; the breaker trips on block-B thresholds. Floors those trips\' cooldown.',
     pBlast: 'blast',
     rScopeAuto: 'Automatic (by error type)',
-    rScopePair: 'this model + this key only',
-    rScopeCredential: "this credential's every model",
-    rScopeModel: "this model's every key",
+    rScopeModelCredential: 'this model × this credential only',
+    rScopeProviderCredential: "this provider credential's every model",
+    rScopeModel: "this model's every credential",
     rScopeProvider: "this provider's every model",
     markSuspect: 'and flag SUSPECT',
     markSuspectWarn:
@@ -1638,7 +1658,7 @@ export const enUS: TranslationDict = {
     kInterval: 'probe interval',
     kAffinity: 'session affinity window',
     kDebounce: 'state flush debounce',
-    kHardBoundary: '429 hard/counted boundary',
+    kHardBoundary: 'Rate-limit hard/counted boundary',
     kHardBoundaryNote: 'Owned by the retry family (retry.inplace.maxRateLimitWaitMs) — read-only here.',
     /** Read-only classifier reference dialog (ADR-0004 §1) — class → trigger →
      *  default blast radius. Deliberately no disposition copy: block A owns it. */
@@ -1652,18 +1672,30 @@ export const enUS: TranslationDict = {
      *  locale — config says `auto` (like kindAuto / modelAuto), so it is a key
      *  rather than a literal baked into the sentence above. */
     clsAutoScope: 'Automatic',
-    clsTriggerQuota: '402 · insufficient_quota / balance / credit wording',
+    clsTriggerQuota: '402 · insufficient_quota / balance / credit wording — also money ceilings on 429 (billing hard limit) or 400 (credit balance too low)',
     clsTriggerAuth: '401 · invalid_api_key / unauthorized wording',
     clsTriggerRate: '429 · rate_limit / TPM / RPM wording; Retry-After honored',
     clsTriggerClient:
       'Request-fault 4xx by status: every 400–499 except 403/404/408/410/425 (401/402/429 are their own classes) — e.g. 400, 413, 415, 422',
     clsTriggerServer: '5xx · 408 · 425 · network jitter (timeout / reset / DNS / TLS)',
     clsTriggerUnknown: '403 · 404 · 410 · anything unclassified',
-    /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote/clsModelScopeNote interpolate a {scope} label. */
     clsHostNote: 'host-level connection failure → {scope}',
-    clsCredNote: 'credential-budget wording → {scope}',
+    clsProviderCredentialNote: 'several distinct models of one provider credential throttled in the window → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
     clsToggle: 'counting toggle',
+    /** Escalation: a plain 429 cools the model×credential subject; the
+     *  credential is only reached when one key is throttled across distinct
+     *  models in the window. Renders as one sentence:
+     *  "and escalate → after [3] different models throttled / within [2m]
+     *  / cool the credential for [1m]". */
+    escalateToggle: 'and escalate to the whole credential',
+    escalateAfter: 'after',
+    escalateModels: 'different models throttled',
+    escalateWithin: 'within',
+    escalateCooldown: 'cool the credential for',
+    escalateTip: 'A plain 429 cools only this model × credential. Escalation watches the same credential being throttled across several different models — that is the evidence the credential\'s own ceiling is account-wide, and the whole credential then cools.',
   },
   usage: {
     sessionTitle: 'Session usage',
@@ -1768,6 +1800,9 @@ export const enUS: TranslationDict = {
     boundCredentialTip: 'This session is pinned to the credential with fingerprint {prefix} (bound {time}).',
     copiedSessionId: 'Full Session ID copied',
     copiedPrompt: 'Prompt copied',
+    /** Tooltip / accessible label of the micro-badge on the session title
+     *  line: the conversation's opening user prompt. */
+    promptBadgeTip: 'First user prompt of this conversation',
     /** Toast after copying the client-minted conversation id (alias half). */
     copiedClientRef: 'Client conversation ID copied',
     /** Tooltip on the client conversation id under the gateway session id. */
@@ -1899,6 +1934,78 @@ export const enUS: TranslationDict = {
     compressionSkipped: 'Headroom skipped: {reason}',
     /** Per-request tooltip: caveman prompt level injected. */
     compressionCaveman: 'Caveman level: {level}',
+    /** Session row/card action: context breakdown dialog (structural sections of the latest stored request). */
+    openContext: 'Context breakdown',
+    /** Dialog title of the context breakdown. */
+    contextTitle: 'Context',
+    /** Hover tip on `model · #turnIndex`: which conversation turn the shown request belongs to. */
+    contextTurnTip: 'Turn {n}: the {n}th user prompt in this session. Requests continuing the same prompt (tool loops) share this turn.',
+    /** Hover tip when the request carries no user prompt (turnIndex is null). */
+    contextTurnNoneTip: 'This request has no user prompt, so it belongs to no turn.',
+    /** Headline: provider-reported prompt tokens against the served model's window. */
+    contextUsedOf: '{used} of {window} tokens',
+    /** Headline when the model declares no context window: usage only. */
+    contextUsedOnly: '{used} tokens · window unknown',
+    /** Headline when no provider usage was recorded for the request. */
+    contextNoUsage: 'Provider usage not recorded for this request.',
+    /** Remaining tokens before the declared window is full. */
+    contextFree: '{free} free',
+    /** Breakdown row label: system prompt (instructions + system messages). */
+    contextCategorySystem: 'System prompt',
+    /** Breakdown row label: user and developer messages. */
+    contextCategoryUserMessages: 'User / Developer messages',
+    /** Breakdown row label: assistant messages. */
+    contextCategoryAssistantMessages: 'Assistant messages',
+    /** Breakdown row label: reasoning / thinking items. */
+    contextCategoryThinking: 'Assistant thinking',
+    /** Breakdown row label: tool call items. */
+    contextCategoryToolCalls: 'Tool calls',
+    /** Breakdown row label: tool result items. */
+    contextCategoryToolResults: 'Tool results',
+    /** Breakdown row label: tool definitions. */
+    contextCategoryTools: 'Tool definitions',
+    /** Breakdown row label: other canonical items (compaction, references). */
+    contextCategoryOther: 'Other',
+    /** Tool-result child label when the result names no observed tool call. */
+    contextToolUnknown: 'unknown',
+    /** Tool-definition child label: function tools. */
+    contextToolTypeFunction: 'Function tools',
+    /** Tool-definition child label: custom tools. */
+    contextToolTypeCustom: 'Custom tools',
+    /** Tool-definition child label: built-in tools. */
+    contextToolTypeBuiltin: 'Built-in tools',
+    /** Tool-definition child label: extension tools. */
+    contextToolTypeExtension: 'Extension tools',
+    /** Footnote: total estimated section size. */
+    contextEstimatedTotal: 'Estimated sections total ≈ {tokens} tokens',
+    /** Footnote: how section estimates are derived. */
+    contextEstimatedNote: 'Section sizes are estimated from request bytes (≈ {ratio} bytes/token), not from the model tokenizer.',
+    /** Footnote: the request was compressed by the gateway, so usage and sections differ in basis. */
+    contextCompressedNotice: 'This request was compressed by the gateway: the total is post-compression usage, while the sections show the request the client sent.',
+    /** Footnote: media parts excluded from the text estimate. */
+    contextMediaNote: '{count} media part(s) are not included in the text estimate.',
+    /** Dialog state: the session has no snapshot transcript. */
+    contextNoTranscript: 'No snapshot transcript for this session, so the context breakdown is unavailable.',
+    /** Dialog state: loading context breakdown failed. */
+    contextLoadFailed: 'Failed to load the context breakdown.',
+    /** Table column: structural section name. */
+    contextColSection: 'Section',
+    /** Table column: estimated tokens for the section. */
+    contextColTokens: 'Tokens',
+    /** Table column: share of the estimated prompt total. */
+    contextColShare: 'Share',
+    /** Table column: share of the served model's context window. */
+    contextColWindow: 'Of window',
+    /** Stat tile label: client context compactions observed in the session. */
+    contextCompactions: 'Context compactions',
+    /** Stat tile tooltip: what the compaction count means. */
+    contextCompactionsTip: 'Requests whose conversation history was replaced by client-side compaction',
+    /** Stat tile label: gateway compression stages applied across the session. */
+    contextCompressions: 'Gateway compressions',
+    /** Stat tile tooltip: what the gateway compression count means. */
+    contextCompressionsTip: 'Requests compressed by at least one gateway stage (RTK, headroom, caveman)',
+    /** Stat tile detail: per-stage hit counts. */
+    contextCompressionStages: 'RTK {rtk} · Headroom {headroom} · Caveman {caveman}',
     thTokensTotal: 'Total Tokens',
     tokensTotalTip: 'Total = input + output; cached tokens are a subset of input and are not double-counted.',
     thCost: 'Cost',
@@ -1948,11 +2055,14 @@ export const enUS: TranslationDict = {
     msgInterruptedCount: '{n} interrupted turn(s)',
     msgRevertedCount: '{n} reverted turn(s)',
     handoffTitle: 'Migrate to another client',
+    handoffStatMessages: 'Messages',
+    handoffStatMedia: 'Media',
     handoffDirPlaceholder: 'Project (working directory of the new session)',
-    handoffHint: 'Creates a NEW session in the target client from this transcript — the gateway and this session are left untouched. Pi/OMP file sessions under the chosen working directory; OpenCode imports via its own session import.',
+    handoffHint: 'Creates a NEW session in the target client from this transcript — the gateway and this session are left untouched. Pi/OMP/Claude Code/Codex/Gemini CLI/Qwen Code file sessions under the chosen working directory; OpenCode imports via its own session import.',
     handoffRunFork: 'Migrate verbatim',
     handoffRunCompact: 'Migrate compacted',
     handoffRunTrim: 'Migrate trimmed',
+    handoffMigrate: 'Migrate…',
     handoffModeMenuTip: 'Choose migration mode',
     handoffRunning: 'Migrating…',
     handoffDone: 'Migrated {n} messages to {target}',
@@ -1961,7 +2071,7 @@ export const enUS: TranslationDict = {
     handoffBlockedIncomplete: 'This transcript is incomplete (a turn exceeded the size cap), so it cannot be handed off.',
     handoffPickProjectFirst: 'Pick a project first (its path becomes the new session\'s working directory)',
     handoffExport: 'Export JSONL',
-    handoffExportHint: 'Download this transcript as a pi/omp session JSONL (cwd = the chosen working directory) — nothing is written into any client directory.',
+    handoffExportHint: 'Download this transcript as the selected client\'s session JSONL (Pi/OMP/Claude Code/Codex/Gemini CLI/Qwen Code; OpenCode falls back to Pi; cwd = the chosen working directory) — nothing is written into any client directory.',
     handoffExported: 'JSONL exported',
     handoffModeForkHint: 'Fork: migrate the whole conversation verbatim — thinking, images and full tool results are kept as stored.',
     handoffModeCompactHint: 'Compact: the picked model condenses the whole conversation into a handoff summary and the target continues from it — the same shape as an agent client’s session compaction.',
@@ -2028,7 +2138,7 @@ export const enUS: TranslationDict = {
     colCached: 'Cached',
     colCost: 'Cost',
     colMs: 'E2E',
-    thSessionId: 'Session ID',
+    thSession: 'Session',
     thApps: 'Apps',
     /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: 'Client: {id}',
@@ -2046,8 +2156,8 @@ export const enUS: TranslationDict = {
     daysTodayTip: 'Sessions active within the last 24 hours.',
     days7Tip: 'Sessions active in the last 7 days.',
     days30Tip: 'Sessions active in the last 30 days.',
-    /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
-    thCurrent: 'Current Model',
+    /** Session model field label: the last model that actually served the session (execution view — no pin semantics). */
+    thCurrent: 'Model',
     thTier: 'Current Tier',
     tierNameLite: 'Lite',
     tierNamePlus: 'Plus',
@@ -2221,6 +2331,12 @@ export const enUS: TranslationDict = {
     eventsEmpty: 'No rate limit has fired since the last restart.',
     filterEmpty: 'No events under the current filter.',
     windowsEmpty: 'No caps active — set limits on API keys (inbound) or the credentials overlay (outbound).',
+    windowsFilterEmpty: 'No windows under the current filter.',
+    winRuleAll: 'All rules',
+    winStateAll: 'All levels',
+    winStateAtCap: 'Full 100%',
+    winStateNear: 'Near cap ≥80%',
+    winStateIdle: 'Idle 0%',
     atCap: '{n} at cap',
     colTime: 'Time',
     colDirection: 'Direction',
@@ -2231,8 +2347,17 @@ export const enUS: TranslationDict = {
     colDetail: 'Detail',
     colUsed: 'Used / Limit',
     colFill: 'Fill',
+    colNote: 'Note',
+    /** Live-windows Note column: inbound API-key cap (429 on excess). */
+    windowNoteInbound: 'API key cap · 429 when exceeded',
+    /** Live-windows Note column: outbound credentials-overlay cap. */
+    windowNoteOutbound: 'Credentials overlay · skip/degrade at cap',
+    /** Live-windows Note column: credential × model subject cap. */
+    windowNoteModel: 'Credential × model cap · skip/degrade at cap',
+    /** Live-windows Note column: cooldown-only subject row (no window math). */
+    windowNoteCooldown: 'Upstream throttle cooldown · unmetered',
     fmtKey: 'key {name}',
-    /** {n} slots receive a fmtLatency duration label ("12s"), not raw ms. */
+    /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: 'grace wait {n} exhausted',
     noteGraceWait: 'grace wait {n}',
     noteKeepBound: 'keep-bound session',
@@ -2244,14 +2369,37 @@ export const enUS: TranslationDict = {
     resetConfirmDesc: 'Clears the sliding-window history of \'{subject}\' for rule \'{rule}\' so the budget reopens. Other subjects are untouched.',
     resetDone: 'Window reset.',
     resetFailed: 'Failed to reset window:',
-    upstream429Cooldown: 'Upstream 429 — shaping cooldown active, {time} remaining',
+    resetFiltered: 'Reset ({n})',
+    resetFilteredConfirmTitle: 'Reset the {n} filtered windows?',
+    resetFilteredConfirmDesc: 'Clears the counters of the {n} rate-limit windows listed by the current filter. Their budgets reopen immediately — including inbound API-key budgets. Windows not listed are untouched.',
+    resetFilteredDone: 'Reset {n} windows.',
+    resetFilteredPartial: 'Reset {done} windows, {failed} failed.',
+    deleteRule: 'Delete rule',
+    deleteRuleConfirmTitle: 'Delete this rate-limit rule?',
+    deleteRuleConfirmDesc: 'Removes rule \'{rule}\' from \'{subject}\' in the saved configuration. That cap stops applying immediately; other rules stay unchanged.',
+    deleteRuleDone: 'Rule deleted.',
+    deleteRuleFailed: 'Failed to delete rule:',
+    upstreamThrottleCooldown: 'Upstream throttle — shaping cooldown active, {time} remaining',
+    throttleBadge: 'throttled',
+    /** Rule dimension words — the countable ids ("requests" / "tokens" /
+     *  "costUsd") the backend echoes in rule labels ("1m/requests"). */
+    countableRequests: 'requests',
+    countableTokens: 'tokens',
+    countableCost: 'cost',
+    /** Rule label shape: the localized window duration and dimension word. */
+    ruleShape: '{window}/{countable}',
   },
-  /** Model-call failure observability page: per-(model × credential) pair
-   *  aggregation strip + the failure_events ledger (serving + decision emitters). */
+  /** Model-call failure observability page: per model × credential aggregation
+   *  strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    detailBreakerVerdict: 'Breaker verdict',
+    detailBreakerWhy: 'Why this radius',
+    tripBasisClassifier: 'classifier diagnosis',
+    tripBasisRule: 'breaker rule override',
+    tripBasisEscalation: 'multi-model 429 escalation',
     overviewTab: 'Failure Overview',
     eventsTitle: 'Failure Events',
-    byPairTitle: 'Failures by Model × Credential',
+    byModelCredentialTitle: 'Failures by Model × Credential',
     shownOf: '{shown}/{total}',
     autoRefresh: 'Auto-refresh',
     autoHint: 'Quietly refresh every 3 seconds; paused while the tab is hidden',
@@ -2280,7 +2428,7 @@ export const enUS: TranslationDict = {
     classTimeout: 'Timeout',
     classUnknown: 'Unknown',
     searchPlaceholder: 'Filter by model / credential / provider / message / session...',
-    ledgerHint: 'Failed upstream calls per (model × credential) pair, latest 500, repeats fold into ×N. Policy / breaker skips are not failures.',
+    ledgerHint: 'Failed upstream calls per model × credential, latest 500, repeats fold into ×N. Policy / breaker skips are not failures.',
     eventsEmpty: 'No failed model calls since the last restart.',
     filterEmpty: 'No events under the current filter.',
     colTime: 'Time',
@@ -2318,26 +2466,26 @@ export const enUS: TranslationDict = {
     openCodePaymentFailure: 'Last upstream payment failure (402): {when}',
     openCodeBalanceLink: 'Check workspace balance in Console → Billing',
     pageTitle: 'Quota Tracking',
-    pageSubtitle: 'Every connected (provider × credential) pair of a covered provider with its tracked allowance — display-only, never gates routing',
+    pageSubtitle: 'Every connected provider credential of a covered provider with its tracked allowance — display-only, never gates routing',
     disabledBanner: 'Quota sync is OFF (quota.enabled: false) — only snapshots saved by a previous run are shown, nothing will be synced',
     refreshNow: 'Refresh',
     autoRefresh: 'Auto-refresh',
     autoRefreshHint: 'Quietly refresh every 60 seconds; paused while the tab is hidden or a dialog is open',
-    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+    /** Tooltip/aria of the per-card refresh: sync THIS credential only.
      *
      *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
      *  console's health-check vocabulary (breaker half-open probes, model test,
      *  node latency), and the backend mechanism name `QuotaProber` stays
      *  internal — the UI must not spend the same word on two different things. */
-    refreshPair: 'Refresh this pair only (one upstream request)',
-    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
+    refreshCredential: 'Refresh this credential only (one upstream request)',
+    /** Toast after a manual refresh finished: `{n}` credentials synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
-    refreshDone: 'Synced {n} pair(s)',
+    refreshDone: 'Synced {n} credential(s)',
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
-    refreshPartial: 'Synced {n} pair(s); {pending} exceeded this budget and will land on the next sync tick',
-    /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
-    refreshRateLimited: 'Upstream answered 429 — syncing paused by the engine-level backoff, retrying automatically',
+    refreshPartial: 'Synced {n} credential(s); {pending} exceeded this budget and will land on the next sync tick',
+    /** Toast when a provider's 429 gate stopped the cycle (never hammer). */
+    refreshRateLimited: 'Upstream answered 429 — syncing for that provider is paused by its backoff, retrying automatically',
     /** Toast when another cycle (tick or a second refresh) held the slot past
      *  the request budget — nothing was synced this time. */
     refreshBusy: 'A quota sync is already running (or another refresh is in flight) — try again in a moment',
@@ -2348,30 +2496,30 @@ export const enUS: TranslationDict = {
     /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: 'Sync unavailable — showing stored snapshots only',
     searchPlaceholder: 'search provider / credential',
-    pairsEmpty: 'No connected pairs yet — add a credential for a covered provider',
-    /** Pair identity for a provider that logs in through the machine CLI, not an OCR key. */
+    credentialsEmpty: 'No connected credentials yet — add a credential for a covered provider',
+    /** Credential identity for a provider that logs in through the machine CLI, not an OCR key. */
     cliLogin: 'CLI login',
     /** Status segmented control next to the search: healthy (default —
-     *  hides sync-failed pairs), failed only, or everything. */
+     *  hides sync-failed credentials), failed only, or everything. */
     filterOk: 'Healthy',
     filterFailed: 'Sync failed',
     filterAll: 'All',
-    /** Summary strip chips: covered-pair count, nearly-drained window count,
-     *  and the earliest upcoming window reset. (Failed-sync pairs are counted
+    /** Summary strip chips: covered-credential count, nearly-drained window
+     *  count, and the earliest upcoming window reset. (Failed-sync credentials are counted
      *  on the status segment's filterFailed, not repeated here.) */
-    sumPairs: '{n} covered pairs',
+    sumCredentials: '{n} covered credentials',
     sumLow: '{n} low-quota windows',
     sumNextReset: 'next reset in {when}',
     /** Badge words. `probed` is the backend badge STATE name; the wording is
-     *  "synced" (see `refreshPair`). */
+     *  "synced" (see `refreshCredential`). */
     stateProbed: 'synced',
     stateDeclared: 'declared',
     stateUnverified: 'unverified',
     stateStale: 'not updating',
-    /** State word for a covered pair whose last attempt has a recorded
+    /** State word for a covered credential whose last attempt has a recorded
      *  verdict (never "unverified" — that word means "not tried yet"). */
     stateFailed: 'sync failed',
-    /** A covered pair with no numbers and no failure record. */
+    /** A covered credential with no numbers and no failure record. */
     neverProbed: 'not synced yet',
     /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: 'credential rejected',
@@ -2775,7 +2923,6 @@ export const enUS: TranslationDict = {
     starsHint: 'GitHub stars. A star button on a row resolves that repository on demand; results are cached.',
     detailOpen: 'View details',
     detailLoading: 'Reading the package details…',
-    detailChannel: 'Channel',
     detailCatalog: 'Catalog',
     detailNoReadme: 'This source publishes no README — open it in the browser for the full page.',
     detailOpenExternal: 'Open in browser',
@@ -2999,6 +3146,10 @@ export const enUS: TranslationDict = {
     railCount: '{n} installed',
     railAria: '{name}, {count} installed',
     railUndetected: 'Not detected on this machine',
+    /** Rail section header: harnesses whose CLI is present on this machine. */
+    railInstalled: 'Installed',
+    /** Rail section header: harnesses whose CLI is absent here (kept for deep links, not targets). */
+    railNotInstalled: 'Not installed',
     sourceCountAria: '{name} — {count} items',
     railFilter: 'Filter harnesses…',
     railNoMatch: 'No harness matches that filter.',
@@ -3134,6 +3285,8 @@ export const enUS: TranslationDict = {
     /** Roster layout toggle: tile grid. */
     viewCard: 'Cards',
     configPath: 'Config Location:',
+    /** Detail-card note on roster rows that carry no setup hook (read-only). */
+    metadataOnlyNote: 'Read-only: OCR ships no setup hook for this client.',
     /** Cursor owns launcher scripts, not a config file: the card lists every
      *  launcher path (primary + CLI) under this label. */
     launcherPaths: 'Launcher files:',
@@ -3189,6 +3342,8 @@ export const enUS: TranslationDict = {
     zcodeHint: 'OCR adds its own provider to ~/.zcode/v2/provider_config.json and keeps yours; teardown removes only OCR entries. ZCode hot-reloads the file within a second.',
     /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: 'One hook covers Codex CLI and ChatGPT Desktop (~/.codex): adds an OCR custom provider (base URL → gateway, gateway key as bearer token) and one picker catalog — your selected OCR models first, then official models the gateway can route (pull them into the Codex CLI provider to list them); ChatGPT login untouched. Relaunch both after setup.',
+    /** Gemini CLI: the model list lands in settings.json's native model registry (/model dialog). */
+    geminiCliHint: 'OCR writes its model list into ~/.gemini/settings.json (modelConfigs.modelDefinitions) so it appears in Gemini CLI\'s /model dialog, with model.name as the default; your own definitions stay and teardown removes only OCR entries. Restart Gemini CLI after setup.',
     versionOk: 'Installed CLI version meets the minimum-compatible floor',
     /** Version probe found no such command on this machine. */
     versionMissing: 'Not installed',
@@ -3274,6 +3429,8 @@ export const enUS: TranslationDict = {
     warnProxyNotRunning: 'Launcher ready, but the ingress proxy is not running on port {port} — start the gateway before launching.',
     /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
     warnIdeTruststoreReadonly: 'The IDE’s own truststore is read-only, so the MITM CA went into {path} and its vmoptions point there — restart the IDE to load it.',
+    /** Hook exclusivity: enabling this mode removed the previous sibling hook. */
+    warnExclusiveTeardown: 'The previous {client} hook was removed automatically — the two modes cannot stay enabled together.',
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: 'Setup finished, but the hook reported “{code}” and its plugin declares no text for that code — update or reinstall the plugin.',
     vscodeSecretTitle: 'Save API Key in VS Code',
@@ -3438,13 +3595,14 @@ export const enUS: TranslationDict = {
     menuStyleFlat: 'Flat list',
     menuStyleHint: 'Rail + list keeps both levels visible; Flat list puts every group in one scrolling column.',
     menuRailLabels: 'Show short captions on rail buttons',
-    menuRailLabelsHint: 'A caption under every glyph competes with the item labels beside it.',
     menuDensity: 'Compact row height',
     menuDensityHint: 'Rows shrink from 40px to 32px so the whole group list fits one screen without scrolling.',
     menuCollapsible: 'Collapsible group headings',
     menuCollapsibleHint: 'Clicking a heading folds its group; folds last for this session.',
     menuLocalGroup: 'Show the Local Models group',
     menuLocalGroupHint: 'When off, the sidebar stops listing the Local Models group; its pages stay reachable by URL, the command palette and saved links. On by default.',
+    menuContextMenu: 'Custom right-click menu',
+    menuContextMenuHint: 'Replaces the browser menu with Back, Reload, Print and Copy; editable fields keep the native menu. On by default.',
     menuStorageHint: 'Browser-local preference, applied immediately - not part of config.yaml.',
     netTitle: 'Network & Server',
     port: 'Listening Port',
@@ -3491,10 +3649,20 @@ export const enUS: TranslationDict = {
     capAdminBytes: 'Console cap (MiB)',
     bodyLimitsHint: 'Decoded body cap: one for inference (all wires, incl. the agent-CLI side), one for the console. Over cap → 413. Needs a restart.',
     autoResyncFollowCatalogs: 'Auto-sync model lists',
-    autoResyncFollowCatalogsHint: 'When on (default), a key policy change or a pool rebuild rewrites every follow-mode client model list and every Follow-key plugin. Running apps wait until idle. Hot — no restart.',
+    autoResyncFollowCatalogsHint: 'When on (default), a key policy change, a pool rebuild, or a model-metadata change rewrites every follow-mode client model list, every other hooked client’s recorded model selection (metadata refreshed, list unchanged), and every Follow-key plugin. Running apps wait until idle. Hot — no restart.',
     sysoneModelLabel: 'System One default model',
     sysoneModelUnset: 'not set',
-    sysoneModelHint: 'Answers /v1/systemone requests without a model; also the judge decision model when judge.model is empty.',
+    sysoneModelHint: 'Answers /v1/systemone requests without a model, and the routing judge when judge.model is empty. A model, a combo or a tier alias all work — candidates are dialled in order until one answers within systemone.timeoutMs, and the reply names the model that actually answered.',
+    sysoneTimeoutLabel: 'Decision chain budget (ms)',
+    sysoneTimeoutHint: 'Total time the gateway may spend walking candidate models for one /v1/systemone decision — not a per-model wait. At most 4 candidates are tried, and a new one starts only while the remaining budget can still carry its answer. Applies on save.',
+    navRetry: 'Retry & Failover',
+    retryTitle: 'Retry & Failover',
+    failoverWindowLabel: 'Failover window (ms)',
+    failoverWindowHint: 'How long one request may keep walking the healthy candidate chain (default 180000, range 1000–900000). Failover skips unavailable (breaker-open) candidates and stops when the chain ends or this window expires — there is no fixed attempt count. The window only gates starting another candidate; an in-flight call stays bounded by the provider timeout. Applies on save.',
+    inplaceRetriesLabel: 'Same model + credential retries',
+    inplaceRetriesHint: 'Extra retries on the same candidate — the same model id AND the same credential (API key) — before failing over (default 2, range 0–10). In-place retries never switch the model or rotate the credential; a transient 503 is retried with exponential backoff; every candidate, pinned model included, uses this exact count. Applies on save.',
+    retryBackoffLabel: 'Retry backoff base (ms)',
+    retryBackoffHint: 'First retry waits this long; each further retry doubles it (default 200, range 0–10000) plus random jitter. Bounded by the in-place budget and the request window. Applies on save.',
     sysoneProbeOk: 'System One fallback works: {model} answered ({ms}ms)',
     sysoneProbeFail: 'System One fallback failed: {errors}',
     navDefaults: 'Model Settings',
@@ -3523,7 +3691,7 @@ export const enUS: TranslationDict = {
     capabilityMediaFallbackScope: 'Applies only when no model in allowed pools supports the requested media; tool_call and structured_output are never degraded.',
     translationModelLabel: 'Translation model',
     translationModelUnset: 'not set (lite)',
-    translationModelHint: 'Model for the console\'s internal translations (skill descriptions / READMEs). Unset = lite.',
+    translationModelHint: 'Model for the console\'s internal translations (skill descriptions / READMEs): a tier alias, a model, or a combo — whichever member is healthy answers. Unset = lite.',
     probeBtn: 'Test',
     probeOk: 'Translation chain works: {model} answered ({ms}ms)',
     probeFail: 'Translation chain failed: {errors}',
@@ -5492,11 +5660,20 @@ export const enUS: TranslationDict = {
     workProfileHint: 'Which criteria set the judge reads. Auto picks per request from the client family and request shape; changes criteria text only — never tiers, thresholds or cost caps.',
     judgeModelLabel: 'Judge model',
     judgeModelFollow: 'follow System One default model',
-    judgeModelHint: 'Model the judge calls. Empty = System One fallback model. Applies on save.',
+    judgeModelHint: 'Decider the judge calls: a model answers alone, a combo or a tier alias gives it a failover chain. Empty = the System One default model. Applies on save.',
     judgeModelEffective: 'Effective judge model: {model}',
     judgeModelUnset: 'No judge model resolves, so the judge is inert: every automatically routed request falls to the plus default tier. Pick one here or set the System One default.',
+    /** The resolved candidate chain (backend `providers/decider-candidates.ts`):
+     *  shown because a combo or a tier alias is a LIST, never a single blind
+     *  pick. Health only reorders the chain — an unhealthy candidate is tried
+     *  last, so it appears here marked, never missing. */
+    judgeChain: 'Failover chain, tried in order inside one timeout: {chain}',
+    judgeChainDown: '{model} (unhealthy)',
+    /** Tail marker when the chain is longer than the strip names (a tier alias
+     *  can stand for forty-odd pool members). */
+    judgeChainMore: ', +{count} more',
     judgeTimeoutLabel: 'Judge timeout (ms)',
-    judgeTimeoutHint: 'Max wait for the judge before falling back to the plus default tier. Default 5000 ms; applies on save.',
+    judgeTimeoutHint: 'Max wait for the whole failover chain before falling back to the plus default tier. A candidate whose remaining budget is too short to answer is not started. Default 5000 ms; applies on save.',
     decisionLastFail: 'Last judge call FAILED: {error} · {time} — automatically routed requests fall back to the plus default tier until a call succeeds.',
     judgeEffortDecision: 'The judge also decides thinking effort',
     judgeEffortDecisionHint: 'The judge call also returns an effort level when the request omits reasoning_effort; explicit client values always win.',
@@ -6925,5 +7102,18 @@ export const enUS: TranslationDict = {
     installSuccess: 'Installed "{name}" to {count} host(s)',
     installNoHosts: 'Select at least one target host',
     paramCount: '{n} params',
+  },
+  /** Console-wide right-click menu (components/GlobalContextMenu.tsx). */
+  contextMenu: {
+    /** Accessible name of the menu. */
+    label: 'Page actions',
+    /** Menu item: return to the previous console page. */
+    back: 'Back',
+    /** Menu item: reload the console page. */
+    reload: 'Reload',
+    /** Menu item: print the current page. */
+    print: 'Print',
+    /** Menu item: copy the selected text to the clipboard. */
+    copy: 'Copy',
   },
 };

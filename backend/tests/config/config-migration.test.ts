@@ -83,7 +83,9 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(flat.compression?.rtk?.enabled, true);
     assert.equal(flat.circuitBreaker?.failureThreshold, 5);
     assert.equal(flat.retry?.inplace?.maxAttempts, 2);
-    assert.equal(flat.retry?.failover?.maxAttempts, 3);
+    // v26 retires `retry.failover.maxAttempts` (window-based failover): the
+    // migrated view no longer carries it.
+    assert.equal('maxAttempts' in (flat.retry?.failover ?? {}), false);
     assert.equal(flat.requestCapture?.enabled, true);
     assert.equal(flat.tracePersist?.retentionDays, 14);
     assert.equal(flat.catalog?.syncIntervalMs, 43200000);
@@ -567,5 +569,88 @@ describe('v19 → v20: leak-safe proxy core DNS defaults are MATERIALISED on dis
       appendRequestHeaders: [],
     });
     assert.deepEqual((upstream.proxy as Record<string, Record<string, unknown>>).mihomo.dns, DNS);
+  });
+});
+
+describe('v25 → v26 retires retry.failover.maxAttempts', () => {
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  const retryOf = (disk: unknown) => asRecord(asRecord(asRecord(disk)?.resilience)?.retry);
+  const failoverOf = (disk: unknown) => asRecord(retryOf(disk)?.failover);
+
+  it('drops maxAttempts and keeps the rest of the retry block', () => {
+    const { disk } = migrateConfig({
+      schemaVersion: 25,
+      client: { port: 4000 },
+      resilience: {
+        retry: {
+          enabled: true,
+          inplace: { enabled: true, maxAttempts: 1, backoffMs: 10 },
+          failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        },
+      },
+    });
+    const retry = retryOf(disk);
+    assert.equal(asRecord(retry?.inplace)?.maxAttempts, 1);
+    assert.deepEqual(retry?.failover, { enabled: true, tierCrossPolicy: 'same_tier_only' });
+    assert.equal('maxAttempts' in (failoverOf(disk) ?? {}), false);
+  });
+
+  it('removes an empty failover node when maxAttempts was its only key', () => {
+    const { disk } = migrateConfig({
+      schemaVersion: 25,
+      client: { port: 4000 },
+      resilience: { retry: { enabled: true, failover: { maxAttempts: 2 } } },
+    });
+    const retry = retryOf(disk);
+    assert.equal('failover' in (retry ?? {}), false);
+    assert.equal(retry?.enabled, true);
+  });
+
+  it('leaves a retry block without failover.maxAttempts untouched', () => {
+    const { disk } = migrateConfig({
+      schemaVersion: 25,
+      client: { port: 4000 },
+      resilience: { retry: { enabled: true, failover: { enabled: false } } },
+    });
+    assert.deepEqual(retryOf(disk)?.failover, { enabled: false });
+  });
+});
+
+describe('v25 → v27 chains retry retirement and both breaker scope renames', () => {
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+  it('rewrites pair trip scopes and drops failover.maxAttempts in one walk', () => {
+    const input = {
+      schemaVersion: 25,
+      client: { port: 4000 },
+      resilience: {
+        circuitBreaker: {
+          rules: {
+            trip: {
+              rateLimit: { enabled: true, scope: 'pair' },
+              auth: { enabled: true, scope: 'credential' },
+            },
+          },
+        },
+        retry: { enabled: true, failover: { enabled: true, maxAttempts: 3 } },
+      },
+    };
+    const first = migrateConfig(input);
+    assert.equal(first.fromVersion, 25);
+    assert.equal(first.disk.schemaVersion, SCHEMA_VERSION);
+    const resilience = asRecord((first.disk as Record<string, unknown>).resilience);
+    const breaker = asRecord(resilience?.circuitBreaker);
+    const rules = asRecord(breaker?.rules);
+    const trip = asRecord(rules?.trip);
+    assert.deepEqual(asRecord(trip?.rateLimit), { enabled: true, scope: 'model_credential' });
+    assert.deepEqual(asRecord(trip?.auth), { enabled: true, scope: 'provider_credential' });
+    const retry = asRecord(resilience?.retry);
+    assert.deepEqual(asRecord(retry?.failover), { enabled: true });
+
+    const second = migrateConfig(first.disk);
+    assert.equal(second.fromVersion, SCHEMA_VERSION);
+    assert.deepEqual(second.disk, first.disk);
   });
 });

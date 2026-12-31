@@ -5,7 +5,6 @@ import type {
   AdapterContext,
   ExtSource,
   HostAdapter,
-  HostPresence,
   McpHost,
   McpCliSpec,
   PluginHost,
@@ -130,7 +129,6 @@ export abstract class BaseHostAdapter implements HostAdapter, SkillsHost, McpHos
   abstract readonly id: HarnessHostId;
   readonly configRootEnv?: string;
   readonly extensionDir?: string;
-  readonly presence?: HostPresence;
 
   protected readonly skillsSpec?: SkillsSpec;
   protected readonly mcpSpec?: HostMcpSpec;

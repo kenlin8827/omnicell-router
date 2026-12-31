@@ -1,5 +1,5 @@
 import { GitFork, Package, Scissors } from 'lucide-react';
-import type { SessionRecord } from '../../lib/api';
+import type { SessionHandoffTarget } from '../../lib/api';
 
 export const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
@@ -31,28 +31,6 @@ export const BRANCH_RAIL_BASE = 14 + 6 - 1;
  */
 export const NO_VALUE = '\u00A0';
 
-/** Tier display: show the tier's own name (Lite / Plus / Pro / Ultra), not opaque numbers. */
-export const TIER_LABEL: Record<SessionRecord['maxTier'], string> = {
-  lite: 'sessions.tierNameLite',
-  plus: 'sessions.tierNamePlus',
-  pro: 'sessions.tierNamePro',
-  ultra: 'sessions.tierNameUltra',
-};
-export const TIER_BADGE: Record<SessionRecord['maxTier'], string> = {
-  lite: 'badge-success',
-  plus: 'badge-info',
-  pro: 'badge-warning',
-  ultra: 'badge-amber',
-};
-// Hover tooltip restores the descriptor dropped from the compact badge
-// (reuses the tier-policy page's own vocabulary — one source per tier name).
-export const TIER_FULL_LABEL: Record<SessionRecord['maxTier'], string> = {
-  lite: 'tierPolicy.tierLite',
-  plus: 'tierPolicy.tierPlus',
-  pro: 'tierPolicy.tierPro',
-  ultra: 'tierPolicy.tierUltra',
-};
-
 /** Handoff modes as menu rows (ADR-0039 §8): the migrate button carries its own
  *  mode dropdown — the mode verb is the button label, the hint explains it in
  *  the menu — instead of a separate segmented control. */
@@ -61,6 +39,19 @@ export const HANDOFF_MODE_ROWS = [
   { value: 'compact', labelKey: 'sessions.handoffRunCompact', hintKey: 'sessions.handoffModeCompactHint', icon: Package },
   { value: 'trim', labelKey: 'sessions.handoffRunTrim', hintKey: 'sessions.handoffModeTrimHint', icon: Scissors },
 ] as const;
+
+/** Handoff target labels: mirror `RuntimeMetadata.label` in
+ *  `backend/src/runtime/metadata.ts` so the handoff picker, the toast and the
+ *  client roster call every client by the same name. */
+export const HANDOFF_TARGET_LABELS: Record<SessionHandoffTarget, string> = {
+  pi: 'Pi',
+  omp: 'OMP',
+  opencode: 'OpenCode',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  'gemini-cli': 'Gemini CLI',
+  'qwen-code': 'Qwen Code',
+};
 
 /**
  * Share of the decode window spent in felt pauses that reads as choppy. A
@@ -74,14 +65,19 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 
 // Column widths in PX, plus the horizontal floor derived from them. PX (not
 // percentages) is the point: a percentage layout shrinks every column with
-// the window until 13 columns are 20px wide and every value renders as an
-// ellipsis. With a px floor the cells keep their honest widths and the body
-// scrolls sideways below it (ScrollTable mirrors scrollLeft onto the head).
-//   session  id + client-ref chips + first-prompt line (the widest cell)
-//   apps     app-key / client badges, two lines deep when several appear
-//   model    model id over provider + tier badge on the provider line — the
-//            former standalone tier column merged here (a Combo badge or an
-//            explicit-mode dash is unreadable without the model context)
+// the window until the table's columns are 20px wide and every value renders
+// as an ellipsis. With a px floor the cells keep their honest widths and the
+// body scrolls sideways below it (ScrollTable mirrors scrollLeft onto the
+// head).
+//   apps     the app-key / client-family chips (thApps). Restored as its own
+//            column: 132px fits one key / client chip per line, and a session
+//            carrying both stacks two lines while the row height is still
+//            driven by the identity block. The former `model` (186) column
+//            stays merged into the identity block as a stacked line.
+//   session  the whole identity block, multi-line: id + client-ref chips +
+//            prompt + labeled current-model line (model id, serving
+//            provider, tier badge, bound credential) — apps no longer lives
+//            here.
 //   tokens   the 1×4 volume stack (In / Cached / Out / Hit): one metric
 //            per line — a 2×2 half-column proved too narrow for label +
 //            value, so the full width belongs to each row now
@@ -92,8 +88,8 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 //            values render 2 decimals (`$267.47`) and the exact number rides
 //            the cell tooltip.
 //   actions  ONE pinned column (sticky right): detail eye + usage chart +
-//            delete + capture jump — the row's whole click surface. With 12
-//            data columns the body scrolls sideways on narrow windows, and
+//            delete + capture jump — the row's whole click surface. The body
+//            scrolls sideways on narrow windows, and
 //            the actions would otherwise be the FIRST thing scrolled out of
 //            view; pinning keeps them reachable without scrolling. The
 //            former `detail` / `capture` columns are folded in here.
@@ -105,11 +101,12 @@ export const DETAIL_PROTOCOL_WIDTH = 244;
 // cost and leaves the table's total width (i.e. how much it scrolls
 // sideways) unchanged.
 export const COL_W = {
-  session: 156,
-  apps: 88,
-  // Model + tier in one cell (badge rides the provider line): the former
-  // standalone tier column's 82px moved here.
-  model: 186,
+  // App-key / client-family chips (OriginChips): one chip per line — the
+  // chips carry text (key name, client family name) and can stack.
+  apps: 132,
+  // Merged identity block: id/prompt/chips plus the labeled current-model
+  // line (the former standalone 186px `model` column).
+  session: 320,
   // Decision-mode icon sits inline before the switch count; 68 covers the
   // 12px icon + gap + GitBranch icon + ×N on one line.
   switches: 68,
@@ -122,8 +119,12 @@ export const COL_W = {
   // widest honest date line (a cross-year `11/21/2026` in text-2xs mono) must
   // fit whole rather than ellipsize — the date is the message there.
   active: 84,
-  actions: 128,
+  // 188 (was 128): the shared action bar now carries the handoff entry beside
+  // the transcript one. Seven 13px icons at the bar's 12px gap plus the 24px
+  // cell padding measure 187 (`7*13 + 6*12 + 24`); 128 left the last button
+  // clipped past the sticky column's right edge.
+  actions: 188,
 } as const;
 export const colMinWidth =
-  COL_W.session + COL_W.apps + COL_W.model + COL_W.switches + COL_W.turns +
+  COL_W.apps + COL_W.session + COL_W.switches + COL_W.turns +
   COL_W.requests + COL_W.tokens + COL_W.speed + COL_W.cost + COL_W.active + COL_W.actions;

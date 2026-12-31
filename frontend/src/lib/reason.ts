@@ -71,6 +71,13 @@ export const formatReason = (
     const vars: Record<string, string | number> = {};
     for (const [k, v] of Object.entries(params ?? {})) vars[k] = String(v);
 
+    // `breaker.rate_limit` templates render the upstream status. Rows persisted
+    // before the status rode the diagnosis carry no `status`, so they read as the
+    // 429 they were — otherwise the slot would survive literally into the console.
+    if ((code === 'breaker.rate_limit' || vars.cause_code === 'breaker.rate_limit') && vars.status === undefined) {
+      vars.status = '429';
+    }
+
     // Trigger templates render the wrapped cause into {detail} from the same flat
     // vars; an unknown cause_code keeps the raw English detail the backend sent.
     if (vars.cause_code) {

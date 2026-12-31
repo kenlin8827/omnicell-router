@@ -6,7 +6,10 @@ import type { ExecutionTrace } from './tracker.js';
 
 /**
  * Durable store for execution traces: a single SQLite database written
- * through on every record() and replayed into the in-memory ring at boot.
+ * through on every record(). The in-memory ring replays the newest rows at
+ * boot as a hot cache; the store itself is the read source for history beyond
+ * that window (session roster, per-session histories, paged queries and
+ * whole-history aggregates), so a restart never shrinks what the console sees.
  *
  * bun:sqlite is imported dynamically so a node fallback runtime (no bun
  * builtins) degrades gracefully to memory-only instead of crashing at import
@@ -80,10 +83,39 @@ function normalizeReplayedTrace(raw: unknown): ExecutionTrace | null {
   return record as unknown as ExecutionTrace;
 }
 
+/** Filtered, paged read over the persisted trace history (`GET /api/admin/traces`). */
+export interface TraceQuery {
+  sessionId?: string;
+  modelId?: string;
+  /** Inclusive lower bound on `ts`. */
+  sinceTs?: number;
+  /** Exclusive upper bound on `ts`. */
+  untilTs?: number;
+  limit: number;
+  offset: number;
+}
+
 export interface TraceStore {
   insert(trace: ExecutionTrace): void;
   /** Most recent `limit` traces, oldest first (ready for ring replay). */
   loadRecent(limit: number): ExecutionTrace[];
+  /**
+   * Distinct session ids holding at least one persisted row — the durable
+   * half of the tracker's session roster (the ring only holds the newest
+   * replay window).
+   */
+  listSessionIds(): string[];
+  /** Every persisted trace of one session, oldest first. */
+  loadSession(sessionId: string): ExecutionTrace[];
+  /** Exact row by the gateway-owned request id. */
+  loadTrace(requestId: string): ExecutionTrace | undefined;
+  /** Filtered newest-first page; `total` counts every matching row. */
+  queryTraces(query: TraceQuery): { total: number; data: ExecutionTrace[] };
+  /**
+   * Stream every row of the half-open `ts` window to `visit`, oldest first
+   * (whole-history aggregates without materializing the table).
+   */
+  scanTraces(range: { sinceTs?: number; untilTs?: number }, visit: (trace: ExecutionTrace) => void): void;
   /** Include traces evicted from the memory ring when checking a deletion. */
   hasOtherOwner(sessionId: string, keyId: string): boolean;
   /** Distinct non-empty `apiKey.id` values persisted for this session (throws on query error). */
@@ -93,8 +125,8 @@ export interface TraceStore {
   deleteBySession(sessionId: string): void;
   /** Delete every trace (console "clear sessions" — must match the in-memory clear). */
   clearAll(): void;
-  /** Age-based deletion, then oldest-first deletion to a total-size budget. */
-  sweep(retentionMs: number, maxTotalBytes: number): void;
+  /** Age-based deletion, then oldest-first deletion until the database's allocated bytes fit the budget. Returns rows removed. */
+  sweep(retentionMs: number, maxTotalBytes: number): number;
   close(): void;
 }
 
@@ -231,6 +263,29 @@ async function tryOpenTraceStore(dir: string): Promise<TraceStore | null> {
     db.run('CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(session_id)');
     db.run('CREATE INDEX IF NOT EXISTS idx_traces_ts ON traces(ts)');
 
+    const decodeTrace = (data: string): ExecutionTrace | null => {
+      try {
+        return normalizeReplayedTrace(JSON.parse(data));
+      } catch {
+        return null; // skip corrupted rows
+      }
+    };
+    const decodeRows = (rows: { data: string }[]): ExecutionTrace[] => {
+      const out: ExecutionTrace[] = [];
+      for (const row of rows) {
+        const trace = decodeTrace(row.data);
+        if (trace) out.push(trace);
+      }
+      return out;
+    };
+    /** Allocated database bytes (page_count − freelist_count) — O(1) page counters. */
+    const allocatedBytes = (): number => {
+      const pages = (db.query('PRAGMA page_count').get() as { page_count?: number } | null)?.page_count ?? 0;
+      const free = (db.query('PRAGMA freelist_count').get() as { freelist_count?: number } | null)?.freelist_count ?? 0;
+      const size = (db.query('PRAGMA page_size').get() as { page_size?: number } | null)?.page_size ?? 0;
+      return Math.max(0, pages - free) * size;
+    };
+
     // A storage failure must stay off the hot path, but it must not be
     // INVISIBLE either: a schema drift used to turn every write into a silent
     // no-op. One warning per process makes that state visible.
@@ -258,18 +313,95 @@ async function tryOpenTraceStore(dir: string): Promise<TraceStore | null> {
           const rows = db.query('SELECT data FROM traces ORDER BY ts DESC LIMIT ?').all([limit]) as {
             data: string;
           }[];
-          return rows
-            .map(r => {
-              try {
-                return normalizeReplayedTrace(JSON.parse(r.data));
-              } catch {
-                return null; // skip corrupted lines
-              }
-            })
-            .filter((t): t is ExecutionTrace => t !== null)
-            .reverse();
+          return decodeRows(rows).reverse();
         } catch {
           return [];
+        }
+      },
+
+      listSessionIds() {
+        try {
+          const rows = db.query('SELECT DISTINCT session_id FROM traces').all() as { session_id: string }[];
+          return rows.map(r => r.session_id).filter(Boolean);
+        } catch {
+          return [];
+        }
+      },
+
+      loadSession(sessionId) {
+        try {
+          const rows = db
+            .query('SELECT data FROM traces WHERE session_id = ? ORDER BY ts ASC, request_id ASC')
+            .all([sessionId]) as { data: string }[];
+          return decodeRows(rows);
+        } catch {
+          return [];
+        }
+      },
+
+      loadTrace(requestId) {
+        try {
+          const row = db.query('SELECT data FROM traces WHERE request_id = ?').get([requestId]) as {
+            data: string;
+          } | null;
+          return row ? (decodeTrace(row.data) ?? undefined) : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+
+      queryTraces(query) {
+        try {
+          const where: string[] = [];
+          const params: (string | number)[] = [];
+          if (query.sessionId !== undefined) {
+            where.push('session_id = ?');
+            params.push(query.sessionId);
+          }
+          if (query.sinceTs !== undefined) {
+            where.push('ts >= ?');
+            params.push(query.sinceTs);
+          }
+          if (query.untilTs !== undefined) {
+            where.push('ts < ?');
+            params.push(query.untilTs);
+          }
+          if (query.modelId !== undefined) {
+            where.push("json_extract(data, '$.execution.modelUsed') = ?");
+            params.push(query.modelId);
+          }
+          const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+          const total =
+            (db.query(`SELECT COUNT(*) AS c FROM traces ${clause}`).get(params) as { c?: number } | null)?.c ?? 0;
+          const rows = db
+            .query(`SELECT data FROM traces ${clause} ORDER BY ts DESC, request_id DESC LIMIT ? OFFSET ?`)
+            .all([...params, query.limit, query.offset]) as { data: string }[];
+          return { total, data: decodeRows(rows) };
+        } catch {
+          return { total: 0, data: [] };
+        }
+      },
+
+      scanTraces(range, visit) {
+        const where: string[] = [];
+        const params: number[] = [];
+        if (range.sinceTs !== undefined) {
+          where.push('ts >= ?');
+          params.push(range.sinceTs);
+        }
+        if (range.untilTs !== undefined) {
+          where.push('ts < ?');
+          params.push(range.untilTs);
+        }
+        const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+        try {
+          const stmt = db.query(`SELECT data FROM traces ${clause} ORDER BY ts ASC`);
+          for (const row of stmt.iterate(...params) as IterableIterator<{ data: string }>) {
+            const trace = decodeTrace(row.data);
+            if (trace) visit(trace);
+          }
+        } catch {
+          // Fail open: an unreadable store contributes nothing to the aggregate.
         }
       },
 
@@ -321,17 +453,27 @@ async function tryOpenTraceStore(dir: string): Promise<TraceStore | null> {
       },
 
       sweep(retentionMs, maxTotalBytes) {
+        let deleted = 0;
         try {
-          db.query('DELETE FROM traces WHERE ts < ?').run([Date.now() - retentionMs]);
-          // Size budget: drop the oldest rows in batches until the payload fits.
+          deleted += db.query('DELETE FROM traces WHERE ts < ?').run([Date.now() - retentionMs]).changes;
+          // Size budget: gauge the database's allocated bytes (O(1) page
+          // counters) instead of SUM(LENGTH(data)) — a full payload scan costs
+          // seconds at a GiB-scale budget and ran once per batch. The shared
+          // file also holds the rollup/ledger tables, so the budget covers the
+          // whole database. Drop the oldest trace rows in batches until usage
+          // fits.
           for (let i = 0; i < 200; i++) {
-            const row = db.query('SELECT SUM(LENGTH(data)) AS bytes FROM traces').get() as { bytes: number | null };
-            if (!row?.bytes || row.bytes <= maxTotalBytes) break;
-            db.run('DELETE FROM traces WHERE request_id IN (SELECT request_id FROM traces ORDER BY ts ASC LIMIT 500)');
+            if (allocatedBytes() <= maxTotalBytes) break;
+            const changes = db
+              .query('DELETE FROM traces WHERE request_id IN (SELECT request_id FROM traces ORDER BY ts ASC LIMIT 500)')
+              .run().changes;
+            if (changes === 0) break;
+            deleted += changes;
           }
         } catch {
           // ignore
         }
+        return deleted;
       },
 
       close() {

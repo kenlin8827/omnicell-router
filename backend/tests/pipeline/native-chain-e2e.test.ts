@@ -92,7 +92,7 @@ function makeHarness(
       ...(base.retry ?? {}),
       enabled: false,
       inplace: { ...(base.retry?.inplace ?? {}), enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-      failover: { ...(base.retry?.failover ?? {}), enabled: false, maxAttempts: 1 },
+      failover: { ...(base.retry?.failover ?? {}), enabled: false },
     },
     circuitBreaker: { ...(base.circuitBreaker ?? {}), enabled: false },
     ...overrides,

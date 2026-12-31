@@ -1,5 +1,5 @@
 import type { BreakerInfo, CredentialHealth } from './api';
-import { credentialDisplayName } from './credential-name';
+import { credentialDisplayName, credentialFallbackName } from './credential-name';
 
 /**
  * Pure (model × credential) matrix builder for the guardrails grid
@@ -14,15 +14,13 @@ export const STATE_ORDER: Record<BreakerInfo['state'], number> = { OPEN: 0, HALF
  * The grid unit: one (model × credential) tuple — the atomic breaker key.
  *
  * `snap` resolves the tuple's own breaker state:
- *   pair breaker    — the tuple's state machine (scope label explains the
- *                     blast radius: 'pair' | 'credential' | 'model' | 'provider')
- *   sentinel        — a single-credential chain routes through the '' tuple,
- *                     which IS this credential's breaker
- *   model fold      — single-credential chains fall back to the derived model
- *                     fold when the sentinel has no state yet
- *   undefined       — never failed on this pairing, no breaker yet
+ *   model_credential — the tuple's state machine (scope label explains the
+ *                      blast radius: 'model_credential' | 'provider_credential' | 'model' | 'provider');
+ *                      single-credential chains key this tuple by the real prefix
+ *   model fold       — display fallback when this tuple has no breaker yet
+ *   undefined        — never failed on this model × credential, no breaker yet
  */
-export interface PairCard {
+export interface ModelCredentialCard {
   key: string;
   modelId: string;
   provider: string;
@@ -40,11 +38,11 @@ export interface PairCard {
   disabled: boolean;
   disabledReason?: string;
   snap?: BreakerInfo;
-  /** The snapshot's OWN tuple key — where recovery must aim. Differs from
-   *  `prefix` only for the sentinel ('') single-credential fallback: the card
-   *  represents the store credential, but the trip lives on the sentinel tuple. */
+  /** The snapshot's OWN tuple key — where recovery must aim. Set when the
+   *  card joins a real-prefix model-credential snapshot; absent for the
+   *  model-mirror fallback (a single-credential chain with no tuple breaker). */
   snapPrefix?: string;
-  snapSource: 'pair' | 'model-mirror';
+  snapSource: 'model_credential' | 'model-mirror';
   /** The DERIVED model fold (worst tuple state) — display/button context only,
    *  never painted onto this card's own state. */
   modelSnap?: BreakerInfo;
@@ -59,7 +57,8 @@ export interface CredentialHash {
 
 /** Injected display strings — the module stays i18n-free to stay testable. */
 export interface MatrixLabels {
-  /** Stand-in for an unlabeled store row (i18n key: credentialUnnamed). */
+  /** Last-resort stand-in when an unlabeled store row has neither a masked key
+   *  nor a `#prefix` (i18n key: credentialUnnamed). */
   unnamed: string;
   /** Display name for the provider's config-baked key. */
   configKey: string;
@@ -76,24 +75,24 @@ export interface MatrixLabels {
  * a tripped card IS tripped, and a healthy card stays healthy even when a
  * sibling credential is cooling down (no more cross-credential pollution).
  */
-export function effectiveState(c: PairCard): BreakerInfo['state'] {
+export function effectiveState(c: ModelCredentialCard): BreakerInfo['state'] {
   return c.snap?.state ?? 'CLOSED';
 }
 
-/** Routing truth (`isPairOut`): selection will NEVER pick this pairing. */
-export function isTakenDown(c: PairCard): boolean {
+/** Routing truth (`isModelCredentialOut`): selection will NEVER pick this model × credential. */
+export function isTakenDown(c: ModelCredentialCard): boolean {
   return c.disabled || c.suspect;
 }
 
 /**
  * Whether this card may surface the derived model fold as a MODEL-level
  * takedown. Only a fold whose own blast radius is `model` or `provider`
- * qualifies: a credential- or pair-scoped sibling trip raises the same fold
+ * qualifies: a provider-credential- or model_credential-scoped sibling trip raises the same fold
  * (worst-state aggregate), and painting THAT as the model layer relabels a
  * credential fault as a model outage on a card whose own tuple is healthy
  * (ADR-0004 §2: the fold is display context, never the card's own truth).
  */
-export function isModelWideTrip(c: PairCard): boolean {
+export function isModelWideTrip(c: ModelCredentialCard): boolean {
   return (
     !!c.modelSnap &&
     c.modelSnap.state !== 'CLOSED' &&
@@ -101,21 +100,32 @@ export function isModelWideTrip(c: PairCard): boolean {
   );
 }
 
-export function effectiveCooldown(c: PairCard): number {
+export function effectiveCooldown(c: ModelCredentialCard): number {
   return c.snap?.remainingCooldownMs ?? 0;
 }
 
-export function buildPairCards(
+/**
+ * The triple's identity — mirrors backend `suspectCredentialId`
+ * (`providerId::keyHashPrefix`): a key fingerprint can exist under two
+ * providers and must stay two distinct tuples/cards. Used for the card key,
+ * the breaker join index and the covered set — never key any of them on
+ * `modelId + prefix` alone.
+ */
+function tupleKey(modelId: string, provider: string, keyHashPrefix: string): string {
+  return `${modelId}#${provider}#${keyHashPrefix}`;
+}
+
+export function buildModelCredentialCards(
   modelBreakers: BreakerInfo[],
-  pairBreakers: BreakerInfo[],
+  modelCredentialBreakers: BreakerInfo[],
   storeCredentials: CredentialHealth[],
   credentialHashes: CredentialHash[],
   labels: MatrixLabels
-): PairCard[] {
-  const pairBy = new Map<string, BreakerInfo>();
-  for (const p of pairBreakers) {
+): ModelCredentialCard[] {
+  const breakerBy = new Map<string, BreakerInfo>();
+  for (const b of modelCredentialBreakers) {
     // `''` (sentinel chain-less tuple) is a valid key — only undefined is absent.
-    if (p.keyHashPrefix !== undefined) pairBy.set(`${p.modelId}#${p.keyHashPrefix}`, p);
+    if (b.keyHashPrefix !== undefined) breakerBy.set(tupleKey(b.modelId, b.provider, b.keyHashPrefix), b);
   }
   const credentialsByProvider = new Map<string, CredentialHealth[]>();
   for (const a of storeCredentials) {
@@ -124,14 +134,14 @@ export function buildPairCards(
     if (arr) arr.push(a);
     else credentialsByProvider.set(a.providerId, [a]);
   }
-  const items: PairCard[] = [];
+  const items: ModelCredentialCard[] = [];
   const covered = new Set<string>();
   for (const b of modelBreakers) {
     const accts = credentialsByProvider.get(b.provider) ?? [];
     if (accts.length === 0) {
       // Chainless provider (mock/stub call sites): one synthetic column.
       items.push({
-        key: `${b.modelId}#@config`,
+        key: `${b.modelId}#${b.provider}#@config`,
         modelId: b.modelId,
         provider: b.provider,
         prefix: '',
@@ -148,56 +158,64 @@ export function buildPairCards(
     }
     for (const a of accts) {
       const prefix = a.keyHashPrefix!;
-      const pairSnap = pairBy.get(`${b.modelId}#${prefix}`);
-      // A single-credential chain routes through the SENTINEL '' tuple (the
-      // config-baked key); fall back to it before degenerating to the fold.
-      const sentinelSnap = accts.length === 1 ? pairBy.get(`${b.modelId}#`) : undefined;
-      covered.add(`${b.modelId}#${prefix}`);
+      const modelCredentialSnap = breakerBy.get(tupleKey(b.modelId, b.provider, prefix));
+      covered.add(tupleKey(b.modelId, b.provider, prefix));
       items.push({
-        key: `${b.modelId}#${prefix}`,
+        key: tupleKey(b.modelId, b.provider, prefix),
         modelId: b.modelId,
         provider: b.provider,
         prefix,
         credentialId: a.id,
-        // ProvidersPage convention (credentialName): unlabeled rows read the
-        // credentialUnnamed stand-in — never the raw internal credentialId,
-        // never an invented name.
-        label: credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin }),
+        // ProvidersPage convention (credentialName): an unlabeled row names
+        // itself by the masked key, then `#prefix` — never the raw internal
+        // credentialId, never an invented name.
+        label: credentialDisplayName(a, {
+          unnamed: credentialFallbackName({ maskedKey: a.maskedKey, keyHashPrefix: prefix }, labels.unnamed),
+          machineLogin: labels.machineLogin,
+        }),
         synthetic: false,
         maskedKey: a.maskedKey,
         suspect: a.suspect,
         disabled: a.disabled,
         disabledReason: a.disabledReason,
-        snap: pairSnap ?? sentinelSnap ?? (accts.length === 1 ? b : undefined),
-        snapPrefix: pairSnap ? prefix : sentinelSnap ? '' : undefined,
-        snapSource: pairSnap || sentinelSnap ? 'pair' : 'model-mirror',
+        snap: modelCredentialSnap ?? (accts.length === 1 ? b : undefined),
+        snapPrefix: modelCredentialSnap ? prefix : undefined,
+        snapSource: modelCredentialSnap ? 'model_credential' : 'model-mirror',
         modelSnap: b,
         chainLen: accts.length,
       });
     }
   }
-  // Orphan pair breakers: the model left the registry, or the prefix belongs
+  // Orphan model-credential breakers: the model left the registry, or the prefix belongs
   // to a serving key the store roster does not list (the inline config-baked
   // default credential — boot-direct unshifts it outside the store). Identify the
   // latter through the runtime credential directory before falling back to a
   // bare #hash + unmatched explanation.
-  for (const p of pairBreakers) {
+  for (const p of modelCredentialBreakers) {
     // The matrix module OWNS this orphan contract (pinned by
     // scripts/check-guardrails-matrix): a tuple whose model left the registry
     // still renders — dropping it would hide a live breaker.
-    if (p.keyHashPrefix === undefined || covered.has(`${p.modelId}#${p.keyHashPrefix}`)) continue;
-    const a = storeCredentials.find((x) => x.keyHashPrefix === p.keyHashPrefix);
+    if (p.keyHashPrefix === undefined || covered.has(tupleKey(p.modelId, p.provider, p.keyHashPrefix))) continue;
+    // Provider-scoped lookup: the same fingerprint under another provider is a
+    // different credential row and must never lend this orphan its label/takedown.
+    const a = storeCredentials.find((x) => x.providerId === p.provider && x.keyHashPrefix === p.keyHashPrefix);
     const isServingKey = credentialHashes.some(
       (h) => h.keyHashPrefix === p.keyHashPrefix && h.provider === p.provider
     );
     items.push({
-      key: `${p.modelId}#${p.keyHashPrefix}`,
+      key: tupleKey(p.modelId, p.provider, p.keyHashPrefix),
       modelId: p.modelId,
       provider: p.provider,
       prefix: p.keyHashPrefix,
       credentialId: a?.id,
       label: a
-        ? credentialDisplayName(a, { unnamed: labels.unnamed, machineLogin: labels.machineLogin })
+        ? credentialDisplayName(a, {
+            unnamed: credentialFallbackName(
+              { maskedKey: a.maskedKey, keyHashPrefix: a.keyHashPrefix ?? p.keyHashPrefix },
+              labels.unnamed,
+            ),
+            machineLogin: labels.machineLogin,
+          })
         : isServingKey ? labels.configKey : `#${p.keyHashPrefix}`,
       synthetic: false,
       unmatched: !a && !isServingKey,
@@ -206,8 +224,8 @@ export function buildPairCards(
       disabled: a?.disabled ?? false,
       disabledReason: a?.disabledReason,
       snap: p,
-      snapSource: 'pair',
-      modelSnap: modelBreakers.find((b) => b.modelId === p.modelId),
+      snapSource: 'model_credential',
+      modelSnap: modelBreakers.find((b) => b.modelId === p.modelId && b.provider === p.provider),
       chainLen: a ? 1 : 0,
     });
   }

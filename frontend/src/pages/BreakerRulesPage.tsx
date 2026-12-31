@@ -26,6 +26,9 @@ import {
   DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
   RATE_LIMIT_MIN_COOLDOWN_MS,
   RATE_LIMIT_NO_RETRY_AFTER_CAP_MS,
+  RATE_LIMIT_ESCALATION_DISTINCT_MODELS,
+  RATE_LIMIT_ESCALATION_WINDOW_MS,
+  RATE_LIMIT_ESCALATION_COOLDOWN_MS,
 } from '../lib/defaults';
 import { ICON_SIZE } from '../lib/icon-size';
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -72,8 +75,13 @@ const durationLabels = (t: (path: string, params?: Record<string, string | numbe
   s: t('duration.s'),
 });
 
-const asScope = (v: string): BreakerScopeOverride =>
-  v === 'pair' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+// Read-only input aliases: normalize historical `'pair'` to `'model_credential'`
+// and `'credential'` to `'provider_credential'`.
+const asScope = (v: string): BreakerScopeOverride => {
+  if (v === 'pair') return 'model_credential';
+  if (v === 'credential') return 'provider_credential';
+  return v === 'model_credential' || v === 'provider_credential' || v === 'model' || v === 'provider' ? v : 'auto';
+};
 const asCanary = (v: string): OnCanaryFailureMode => (v === 'initial' || v === 'close' ? v : 'backoff');
 
 /** Client-side mirror of backend resolveBreakerRules — the fallback view of
@@ -127,6 +135,18 @@ function deriveResolvedRules(cb: CircuitBreakerConfig, maxRateLimitWaitMs?: numb
         hardTripAboveMs: num(r.trip?.rateLimit?.hardTripAboveMs, maxRateLimitWaitMs ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS),
         minCooldownMs: num(r.trip?.rateLimit?.minCooldownMs, RATE_LIMIT_MIN_COOLDOWN_MS),
         scope: asScope(r.trip?.rateLimit?.scope ?? 'auto'),
+        escalate: {
+          enabled: bool(r.trip?.rateLimit?.escalate?.enabled, true),
+          distinctModels: Math.max(1, Math.floor(num(r.trip?.rateLimit?.escalate?.distinctModels, RATE_LIMIT_ESCALATION_DISTINCT_MODELS))),
+          windowMs: Math.max(1, Math.floor(num(r.trip?.rateLimit?.escalate?.windowMs, RATE_LIMIT_ESCALATION_WINDOW_MS))),
+          cooldownMs: Math.min(
+            maxCd,
+            Math.max(
+              RATE_LIMIT_MIN_COOLDOWN_MS,
+              num(r.trip?.rateLimit?.escalate?.cooldownMs, RATE_LIMIT_ESCALATION_COOLDOWN_MS)
+            )
+          ),
+        },
       },
       consecutiveFailures: {
         enabled: bool(r.trip?.consecutiveFailures?.enabled, true),
@@ -181,7 +201,7 @@ function hydrateCb(cb: CircuitBreakerConfig): CircuitBreakerConfig {
       trip: {
         quota: { enabled: t.quota?.enabled ?? true, cooldownMs: t.quota?.cooldownMs, scope: asScope(t.quota?.scope ?? 'auto') },
         auth: { enabled: t.auth?.enabled ?? true, cooldownMs: t.auth?.cooldownMs, markSuspect: t.auth?.markSuspect ?? true, scope: asScope(t.auth?.scope ?? 'auto') },
-        rateLimit: { enabled: t.rateLimit?.enabled ?? true, hardTripAboveMs: t.rateLimit?.hardTripAboveMs, minCooldownMs: t.rateLimit?.minCooldownMs, scope: asScope(t.rateLimit?.scope ?? 'auto') },
+        rateLimit: { enabled: t.rateLimit?.enabled ?? true, hardTripAboveMs: t.rateLimit?.hardTripAboveMs, minCooldownMs: t.rateLimit?.minCooldownMs, scope: asScope(t.rateLimit?.scope ?? 'auto'), escalate: t.rateLimit?.escalate },
         consecutiveFailures: { enabled: t.consecutiveFailures?.enabled ?? true, threshold: t.consecutiveFailures?.threshold, initialCooldownMs: t.consecutiveFailures?.initialCooldownMs, cooldownMultiplier: t.consecutiveFailures?.cooldownMultiplier, maxCooldownMs: t.consecutiveFailures?.maxCooldownMs, scope: asScope(t.consecutiveFailures?.scope ?? 'auto') },
         failureRate: { enabled: t.failureRate?.enabled ?? true, windowSize: t.failureRate?.windowSize, failureRate: t.failureRate?.failureRate, minCalls: t.failureRate?.minCalls, cooldownMs: t.failureRate?.cooldownMs, scope: asScope(t.failureRate?.scope ?? 'auto') },
       },
@@ -190,6 +210,9 @@ function hydrateCb(cb: CircuitBreakerConfig): CircuitBreakerConfig {
         cooldownMultiplier: rec.cooldownMultiplier,
         halfOpen: { maxProbes: rec.halfOpen?.maxProbes, successThreshold: rec.halfOpen?.successThreshold, maxWaitMs: rec.halfOpen?.maxWaitMs },
       },
+      // Per-provider overrides are sparse authored config — preserve them
+      // verbatim so a save round-trips every provider entry untouched.
+      ...(r.byProvider ? { byProvider: r.byProvider } : {}),
     },
   };
 }
@@ -359,11 +382,11 @@ const Params: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px' }}>{children}</div>
 );
 
-const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'pair', 'credential', 'model', 'provider'];
+const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'model_credential', 'provider_credential', 'model', 'provider'];
 const SCOPE_R_KEY: Record<BreakerScopeOverride, string> = {
   auto: 'breakerRules.rScopeAuto',
-  pair: 'breakerRules.rScopePair',
-  credential: 'breakerRules.rScopeCredential',
+  model_credential: 'breakerRules.rScopeModelCredential',
+  provider_credential: 'breakerRules.rScopeProviderCredential',
   model: 'breakerRules.rScopeModel',
   provider: 'breakerRules.rScopeProvider',
 };
@@ -576,7 +599,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
   const clientCount = counting.clientErrors?.enabled === true;
   const consOn = trip.consecutiveFailures?.enabled !== false;
   const rateDetOn = trip.failureRate?.enabled !== false;
-  // Block A badge — classes with a non-ignore disposition; 429 has no ignore
+  // Block A badge — classes with a non-ignore disposition; a throttle has no ignore
   // option (UX rule 2), so it counts unconditionally.
   const handled = [quotaTrip, authTrip, true, serverCount, unknownCount, clientCount].filter(
     Boolean
@@ -710,11 +733,14 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
               Notes are only shown on hover so rows stay compact. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             {clsPill(t(SCOPE_R_KEY[e.defaultScope]), notCountedByDefault ? 'var(--text-dim)' : 'var(--accent)', notCountedByDefault)}
-            {(e.hostScope || e.credentialScope || (notCountedByDefault && e.countingToggle)) ? (
+            {(e.hostScope || e.providerCredentialScope || e.modelScopeStatuses?.length || (notCountedByDefault && e.countingToggle)) ? (
               <InfoTip
                 text={[
                   e.hostScope ? t('breakerRules.clsHostNote', { scope: t(SCOPE_R_KEY[e.hostScope]) }) : '',
-                  e.credentialScope ? t('breakerRules.clsCredNote', { scope: t(SCOPE_R_KEY[e.credentialScope]) }) : '',
+                  e.providerCredentialScope ? t('breakerRules.clsProviderCredentialNote', { scope: t(SCOPE_R_KEY[e.providerCredentialScope]) }) : '',
+                  e.modelScopeStatuses?.length
+                    ? t('breakerRules.clsModelScopeNote', { statuses: e.modelScopeStatuses.join('/'), scope: t(SCOPE_R_KEY['model']) })
+                    : '',
                   notCountedByDefault && e.countingToggle ? t('breakerRules.clsClientNote') : '',
                 ].filter(Boolean).join('\n')}
               />
@@ -740,7 +766,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
     { label: t('breakerRules.kInterval'), value: fmtMs(cb.activeProbing?.intervalMs ?? CB_KNOB_DEFAULTS.activeProbingIntervalMs, durLabels), key: 'circuitBreaker.activeProbing.intervalMs' },
     { label: t('breakerRules.kAffinity'), value: fmtMs(cb.credentialAffinity?.cacheTtlMs ?? 300_000, durLabels), key: 'circuitBreaker.credentialAffinity.cacheTtlMs' },
     { label: t('breakerRules.kDebounce'), value: fmtMs(cb.persistence?.debounceMs ?? 1000, durLabels), key: 'circuitBreaker.persistence.debounceMs' },
-    { label: t('breakerRules.kHardBoundary'), value: fmtMs(retryBoundary ?? 2000, durLabels), key: 'retry.inplace.maxRateLimitWaitMs', note: t('breakerRules.kHardBoundaryNote') },
+    { label: t('breakerRules.kHardBoundary'), value: fmtMs(retryBoundary ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS, durLabels), key: 'retry.inplace.maxRateLimitWaitMs', note: t('breakerRules.kHardBoundaryNote') },
   ];
 
   return (
@@ -907,7 +933,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
             <tr>
               <th scope="row" style={{ ...td, fontWeight: 'var(--font-semibold)', textAlign: 'left' }}>{t('breakerRules.rowRate')}</th>
               <td style={td}>
-                {/* No "ignore" — the classifier counts every 429 (UX rule 2). */}
+                {/* No "ignore" — throttles (429) are always counted while 5xx stays under serverErrors (UX rule 2). */}
                 {disp(dispOptions.hard, rateHard ? 'dispTripAbove' : 'dispCountOnly', (v) =>
                   rulePatch('trip', 'rateLimit', { enabled: v === 'dispTripAbove' })
                 )}
@@ -951,8 +977,74 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
                     </>
                   )}
                   {/* The hard-trip scope is consumed only by the hard disposition; counted
-                      429s ride the block-B detectors' scopes. */}
+                      hits ride the block-B detectors' scopes. */}
                   {rateHard ? blast('trip', 'rateLimit', trip.rateLimit?.scope) : null}
+                  {/* Escalation: only executes for model_credential-scoped throttles (auto/model_credential),
+                      never when scope is overridden to provider_credential/model/provider (UX rule 1). */}
+                  {rateHard && (trip.rateLimit?.scope === undefined || trip.rateLimit.scope === 'auto' || trip.rateLimit.scope === 'model_credential') ? (
+                    <>
+                      <label
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-sm)', cursor: 'pointer' }}
+                        title={t('breakerRules.escalateTip')}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={trip.rateLimit?.escalate?.enabled !== false}
+                          onChange={(e) =>
+                            rulePatch('trip', 'rateLimit', {
+                              escalate: { ...trip.rateLimit?.escalate, enabled: e.target.checked },
+                            })
+                          }
+                          style={{ accentColor: 'var(--accent)' }}
+                        />
+                        <span>{t('breakerRules.escalateToggle')}</span>
+                      </label>
+                      {trip.rateLimit?.escalate?.enabled !== false ? (
+                        <>
+                          <AutoField
+                            label={t('breakerRules.escalateAfter')}
+                            suffix={t('breakerRules.escalateModels')}
+                            value={trip.rateLimit?.escalate?.distinctModels}
+                            live={resolved.trip.rateLimit.escalate.distinctModels}
+                            unit="int"
+                            autoKnob={`circuitBreaker.rules.trip.rateLimit.escalate.distinctModels (default ${RATE_LIMIT_ESCALATION_DISTINCT_MODELS})`}
+                            keyName="circuitBreaker.rules.trip.rateLimit.escalate.distinctModels"
+                            onChange={(v) =>
+                              rulePatch('trip', 'rateLimit', {
+                                escalate: { ...trip.rateLimit?.escalate, distinctModels: v },
+                              })
+                            }
+                          />
+                          <AutoField
+                            label={t('breakerRules.escalateWithin')}
+                            value={trip.rateLimit?.escalate?.windowMs}
+                            live={resolved.trip.rateLimit.escalate.windowMs}
+                            unit="ms"
+                            autoKnob={`circuitBreaker.rules.trip.rateLimit.escalate.windowMs (default ${RATE_LIMIT_ESCALATION_WINDOW_MS})`}
+                            keyName="circuitBreaker.rules.trip.rateLimit.escalate.windowMs"
+                            onChange={(v) =>
+                              rulePatch('trip', 'rateLimit', {
+                                escalate: { ...trip.rateLimit?.escalate, windowMs: v },
+                              })
+                            }
+                          />
+                          <AutoField
+                            label={t('breakerRules.escalateCooldown')}
+                            value={trip.rateLimit?.escalate?.cooldownMs}
+                            live={resolved.trip.rateLimit.escalate.cooldownMs}
+                            unit="ms"
+                            autoKnob={`circuitBreaker.rules.trip.rateLimit.escalate.cooldownMs (default ${RATE_LIMIT_ESCALATION_COOLDOWN_MS})`}
+                            keyName="circuitBreaker.rules.trip.rateLimit.escalate.cooldownMs"
+                            onChange={(v) =>
+                              rulePatch('trip', 'rateLimit', {
+                                escalate: { ...trip.rateLimit?.escalate, cooldownMs: v },
+                              })
+                            }
+                          />
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
                 </Params>
               </td>
             </tr>

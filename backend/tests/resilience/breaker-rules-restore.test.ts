@@ -97,14 +97,13 @@ function bootedWith(tag: string, file: BreakerStateFile, rules?: BreakerRulesCon
   return { manager, store, clock };
 }
 
-const file = (models: BreakerRecord[], pairs: BreakerRecord[] = []): BreakerStateFile => ({
-  version: 1,
+const file = (breakers: BreakerRecord[] = []): BreakerStateFile => ({
+  version: 2,
   savedAt: 1,
-  models,
-  pairs,
+  breakers,
 });
 
-// (reasonCode, rules-with-that-switch-off) pairs per disabledTripReasonCodes().
+// One (reasonCode, rules-with-that-switch-off) case per disabledTripReasonCodes().
 const RULE_OFF_CASES: Array<[BreakerReasonCode, BreakerRulesConfig]> = [
   ['breaker.quota', { trip: { quota: { enabled: false } } }],
   ['breaker.auth', { trip: { auth: { enabled: false } } }],
@@ -115,18 +114,18 @@ const RULE_OFF_CASES: Array<[BreakerReasonCode, BreakerRulesConfig]> = [
 
 describe('restore drops OPEN records of disabled rules (invariant 2)', () => {
   it.each(RULE_OFF_CASES)('OPEN %s with its rule disabled: skipped, gate stays open', (code, rules) => {
-    const { manager } = bootedWith(`drop-${code}`, file([], [rec({ keyHashPrefix: 'K1', reasonCode: code })]), rules);
-    expect(manager.restoreState()).toEqual({ pairs: 0 });
+    const { manager } = bootedWith(`drop-${code}`, file([rec({ keyHashPrefix: 'K1', reasonCode: code })]), rules);
+    expect(manager.restoreState()).toEqual({ breakers: 0 });
     // The tuple is never materialized: the OPEN record was skipped, not
     // applied (invariant 2).
-    expect(manager.getPairBreaker(X, 'K1')).toBeUndefined();
+    expect(manager.getModelCredentialBreaker(X, 'K1')).toBeUndefined();
     expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(true);
   });
 
   it('the same records DO restore when the rule is enabled (control)', () => {
     for (const [code] of RULE_OFF_CASES) {
-      const { manager } = bootedWith(`keep-${code}`, file([], [rec({ keyHashPrefix: 'K1', reasonCode: code })]));
-      expect(manager.restoreState()).toEqual({ pairs: 1 });
+      const { manager } = bootedWith(`keep-${code}`, file([rec({ keyHashPrefix: 'K1', reasonCode: code })]));
+      expect(manager.restoreState()).toEqual({ breakers: 1 });
       expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(false);
     }
   });
@@ -134,8 +133,11 @@ describe('restore drops OPEN records of disabled rules (invariant 2)', () => {
   it('legacy model-level records are IGNORED entirely — the model level is a derived view', () => {
     // A pre-tuple file carrying a models[] ledger: restoreState never applies
     // it, whatever the records say and whichever rules are enabled.
-    const { manager } = bootedWith('ignore-models', file([rec({ reasonCode: 'breaker.quota' })]));
-    expect(manager.restoreState()).toEqual({ pairs: 0 });
+    const { manager } = bootedWith(
+      'ignore-models',
+      { version: 1, savedAt: 1, models: [rec({ reasonCode: 'breaker.quota' })], pairs: [] } as unknown as BreakerStateFile,
+    );
+    expect(manager.restoreState()).toEqual({ breakers: 0 });
     expect(manager.getSnapshot(X)?.state).toBe('CLOSED'); // no tuple was ever created from the model record
     expect(manager.canExecute(X).allowed).toBe(true);
   });
@@ -143,15 +145,15 @@ describe('restore drops OPEN records of disabled rules (invariant 2)', () => {
   it('dropping one record does not drop the rest of the ledger', () => {
     const { manager } = bootedWith(
       'mixed',
-      file([], [
+      file([
         rec({ keyHashPrefix: 'K1', reasonCode: 'breaker.quota' }),
         rec({ keyHashPrefix: 'K2', reasonCode: 'breaker.manual' }),
       ]),
       { trip: { quota: { enabled: false } } },
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    expect(manager.getPairBreaker(X, 'K1')).toBeUndefined(); // dropped: pristine
-    expect(manager.getPairBreaker(X, 'K2')?.getState()).toBe('OPEN'); // manual: kept
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    expect(manager.getModelCredentialBreaker(X, 'K1')).toBeUndefined(); // dropped: pristine
+    expect(manager.getModelCredentialBreaker(X, 'K2')?.getState()).toBe('OPEN'); // manual: kept
   });
 });
 
@@ -159,11 +161,11 @@ describe('restore keeps what reconciliation must not touch', () => {
   it('HALF_OPEN records survive their reasonCode\u2019s rule being off (revived = OPEN only)', () => {
     const { manager } = bootedWith(
       'halfopen',
-      file([], [rec({ keyHashPrefix: 'K1', state: 'HALF_OPEN', reasonCode: 'breaker.quota', cooldownUntil: 900 })]),
+      file([rec({ keyHashPrefix: 'K1', state: 'HALF_OPEN', reasonCode: 'breaker.quota', cooldownUntil: 900 })]),
       { trip: { quota: { enabled: false } } },
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    expect(manager.getPairBreaker(X, 'K1')?.getState()).toBe('HALF_OPEN');
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    expect(manager.getModelCredentialBreaker(X, 'K1')?.getState()).toBe('HALF_OPEN');
     expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(true); // re-triggered probe slot
   });
 
@@ -179,11 +181,11 @@ describe('restore keeps what reconciliation must not touch', () => {
     };
     const { manager } = bootedWith(
       'manual',
-      file([], [rec({ keyHashPrefix: 'K1', reasonCode: 'breaker.manual', category: 'MANUAL' })]),
+      file([rec({ keyHashPrefix: 'K1', reasonCode: 'breaker.manual', category: 'MANUAL' })]),
       allOff,
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    const snap = manager.getPairBreaker(X, 'K1')?.getSnapshot();
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    const snap = manager.getModelCredentialBreaker(X, 'K1')?.getSnapshot();
     expect(snap?.category).toBe('MANUAL');
     expect(snap?.state).toBe('OPEN');
     expect(manager.canExecuteScoped(X, 'K1').allowed).toBe(false);
@@ -192,21 +194,21 @@ describe('restore keeps what reconciliation must not touch', () => {
   it('canary-wrapped OPEN records are not reconciled (canary is not a rule\u2019s direct code)', () => {
     const { manager } = bootedWith(
       'canary',
-      file([], [rec({ keyHashPrefix: 'K1', reasonCode: 'breaker.canary', category: 'SERVICE_UNAVAILABLE' })]),
+      file([rec({ keyHashPrefix: 'K1', reasonCode: 'breaker.canary', category: 'SERVICE_UNAVAILABLE' })]),
       { trip: { consecutiveFailures: { enabled: false } } },
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    expect(manager.getPairBreaker(X, 'K1')?.getSnapshot().reasonCode).toBe('breaker.canary');
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    expect(manager.getModelCredentialBreaker(X, 'K1')?.getSnapshot().reasonCode).toBe('breaker.canary');
   });
 
   it('records without a reasonCode survive any toggle (legacy ledger control)', () => {
     const { manager } = bootedWith(
       'noreason',
-      file([], [rec({ keyHashPrefix: 'K1', reasonCode: undefined, reason: 'pre-code trip' })]),
+      file([rec({ keyHashPrefix: 'K1', reasonCode: undefined, reason: 'pre-code trip' })]),
       { trip: { quota: { enabled: false } } },
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    expect(manager.getPairBreaker(X, 'K1')?.getState()).toBe('OPEN');
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    expect(manager.getModelCredentialBreaker(X, 'K1')?.getState()).toBe('OPEN');
   });
 });
 
@@ -237,7 +239,7 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
     );
 
     const loaded = store.load()!;
-    const loadedRec = loaded.pairs[0]!;
+    const loadedRec = loaded.breakers[0]!;
     expect(loadedRec.halfOpenSuccesses).toBe(0); // sanitized to zero, never undefined-into-the-machine
     expect(loadedRec.halfOpenEnteredAt).toBe(0);
     expect(loadedRec.outcomeWindow).toEqual([]);
@@ -246,8 +248,8 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
     const manager = new CircuitBreakerManager(BASE, clock.now, new CredentialStateStore({ paths, now: clock.now }));
     manager.registerModel(model(X));
     manager.attachStateStore(store);
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    const snap = manager.getPairBreaker(X, 'K1')!.getSnapshot();
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    const snap = manager.getModelCredentialBreaker(X, 'K1')!.getSnapshot();
     expect(snap.state).toBe('OPEN');
     expect(snap.consecutiveFailures).toBe(4); // old accumulation intact
     expect(snap.halfOpenSuccesses).toBe(0);
@@ -260,9 +262,9 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
     const { manager } = bootedWith(
       'legacy-halfopen',
       {
-        version: 1,
-        models: [],
-        pairs: [
+        version: 2,
+        savedAt: 1,
+        breakers: [
           {
             modelId: X, provider: 'p', keyHashPrefix: 'K1', state: 'HALF_OPEN',
             consecutiveFailures: 2, totalRequests: 3, totalSuccesses: 0, totalFailures: 3,
@@ -273,8 +275,8 @@ describe('legacy record files without the new fields sanitize to 0/undefined', (
       },
       { recovery: { halfOpen: { maxProbes: 2, successThreshold: 2 } } },
     );
-    expect(manager.restoreState()).toEqual({ pairs: 1 });
-    const snap = manager.getPairBreaker(X, 'K1')!.getSnapshot();
+    expect(manager.restoreState()).toEqual({ breakers: 1 });
+    const snap = manager.getModelCredentialBreaker(X, 'K1')!.getSnapshot();
     expect(snap.state).toBe('HALF_OPEN');
     expect(snap.halfOpenProbes).toBe(0); // today's quota refresh
     expect(snap.halfOpenSuccesses).toBe(0); // new counter refreshed too (rule #10)

@@ -9,7 +9,7 @@ import {
   MAX_INBOUND_GRACE_MS,
   MAX_GRACE_SLEEPERS,
 } from './config/index.js';
-import { getRateLimiter, apiKeySubject } from './ratelimit/rate-limiter.js';
+import { getRateLimiter, apiKeySubject, parseCredentialSubject, formatLimitState } from './ratelimit/rate-limiter.js';
 import { getRateLimitEventLog, recordRateLimitEvent } from './ratelimit/event-log.js';
 import { getFailureEventLog } from './observability/failure-events.js';
 import { registerEnvironmentRoutes } from './routes/environments.js';
@@ -51,12 +51,11 @@ import { noteClientActivityFromUserAgent } from './cli/clients/activity.js';
 import {
   comboEnvelope,
   findMemberCatalogRecords,
-  modelsDevBlock,
+  registrationModelsDevBlock,
   tierAliasEnvelope,
   virtualModelsDevBlock,
   type VirtualEnvelope,
 } from './providers/virtual-meta.js';
-import { modelSupportsEfforts } from './types/router.js';
 import { isInternalSessionId, isUtilitySessionId, type ClientConversationRef } from './session/session-manager.js';
 import {
   currentModelOf,
@@ -73,7 +72,8 @@ import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
 import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
 import { buildMessageTree } from './snapshot/tree.js';
-import { HANDOFF_MODES, HANDOFF_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget } from './snapshot/handoff/index.js';
+import { sessionContextBreakdownOf, sessionContextCountsOf } from './snapshot/context-breakdown.js';
+import { HANDOFF_MODES, HANDOFF_TARGETS, JSONL_EXPORT_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget, type JsonlExportTarget } from './snapshot/handoff/index.js';
 import { summarizeHandoff } from './snapshot/handoff/summarize.js';
 import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
 import { TIER_RANK } from './types/router.js';
@@ -379,10 +379,11 @@ function distinctTraceUserAgents(traces: ExecutionTrace[]): string[] {
 
 /**
  * Distinct client fingerprints across a session's traces (write order, first
- * element = display anchor), pairing each request's self-declared
- * `x-ocr-client` hint with the UA that request carried so family
- * classification can prefer the hint PER REQUEST (a browser strips a
- * script-set UA, but another caller on the same session may not declare one).
+ * element = display anchor), pairing each request's self-declared hint
+ * (`x-ocr-client`, else the vendor IDE identity header) with the UA that
+ * request carried so family classification can prefer the hint PER REQUEST
+ * (a browser strips a script-set UA, WorkBuddy's agent CLI strips it from its
+ * model fetch, but another caller on the same session may not declare one).
  */
 function distinctTraceClientFingerprints(traces: ExecutionTrace[]): ClientFingerprint[] {
   const seen = new Set<string>();
@@ -946,7 +947,7 @@ export function createServer(
               tokenEstimate > 0 ? rl.tryDispatchWithEstimate(subject, tokenEstimate) : rl.tryDispatch(subject);
             if (recheck.allowed) {
               req.log.info(
-                `[ratelimit] key '${validation.keyConfig!.name}' grace-admitted after ${sleptMs}ms wait (${verdict.rule})`
+                `[ratelimit] key '${validation.keyConfig!.name}' grace-admitted after ${sleptMs}ms wait (${verdict.rule}, ${formatLimitState(verdict)})`
               );
               recordRateLimitEvent({
                 direction: 'inbound',
@@ -954,6 +955,8 @@ export function createServer(
                 subject,
                 rule: verdict.rule,
                 limitedBy: verdict.limitedBy,
+                limit: verdict.limit,
+                used: verdict.used,
                 retryAfterMs: 0, // waited out — the window reopened within grace
                 apiKeyName: validation.keyConfig.name,
                 note: `grace wait ${sleptMs}ms`,
@@ -982,6 +985,8 @@ export function createServer(
             subject,
             rule: verdict.rule,
             limitedBy: verdict.limitedBy,
+            limit: verdict.limit,
+            used: verdict.used,
             retryAfterMs: verdict.retryAfterMs,
             apiKeyName: validation.keyConfig.name,
             note: sleptMs > 0 ? `grace wait ${sleptMs}ms exhausted` : undefined,
@@ -989,7 +994,7 @@ export function createServer(
             noteParams: sleptMs > 0 ? { ms: sleptMs } : undefined,
           });
           req.log.info(
-            `[ratelimit] key '${validation.keyConfig!.name}' denied by ${verdict.rule} — retry after ${retryAfterSec}s${sleptMs > 0 ? ` (grace wait ${sleptMs}ms exhausted)` : ''}`
+            `[ratelimit] key '${validation.keyConfig!.name}' denied by ${verdict.rule} (${formatLimitState(verdict)}) — retry after ${retryAfterSec}s${sleptMs > 0 ? ` (grace wait ${sleptMs}ms exhausted)` : ''}`
           );
           if (sleptMs > 0) {
             // Deterministic abort — a plain reply.send() finalizes a tick later
@@ -1069,15 +1074,54 @@ export function createServer(
 
   // 1B. Circuit Breakers Inspection Endpoint
   app.get('/api/admin/health/circuit-breakers', async () => {
-    return registry.getCircuitBreakerManager().getSummary();
+    const cbManager = registry.getCircuitBreakerManager();
+    return {
+      ...cbManager.getSummary(),
+      modelCredentials: cbManager.getModelCredentialSummary(),
+      rules: cbManager.getRulesStatus(),
+    };
   });
+
+  // Display identity for a rate-limit subject: outbound credential subjects
+  // (`credential:<provider>:<prefix>` / `…#<modelId>`) join the provider's LIVE
+  // credential chain at read time — the same `boundCredentialOf` join failure
+  // events use — so a rename shows on the next read without rewriting history.
+  // Inbound `apikey:<id>` subjects fill `apiKeyName` from the active auth keys
+  // (an event's recorded client name wins when present).
+  type CredentialDisplayProjection = {
+    credentialLabel?: string;
+    credentialMaskedKey?: string;
+    credentialMachineLogin?: boolean;
+    apiKeyName?: string;
+  };
+  const withCredentialDisplay = <T extends { subject: string; apiKeyName?: string }>(
+    row: T
+  ): T & CredentialDisplayProjection => {
+    const parsed = parseCredentialSubject(row.subject);
+    if (parsed) {
+      const cred = boundCredentialOf(registry.getCredentialChain(parsed.provider), parsed.keyHashPrefix);
+      return {
+        ...row,
+        ...(cred.label ? { credentialLabel: cred.label } : {}),
+        ...(cred.maskedKey ? { credentialMaskedKey: cred.maskedKey } : {}),
+        ...(cred.machineLogin ? { credentialMachineLogin: true } : {}),
+      };
+    }
+    if (row.subject.startsWith('apikey:')) {
+      const id = row.subject.slice('apikey:'.length);
+      const name = row.apiKeyName || resolveActiveAuthConfig().activeKeys.find((k) => k.id === id)?.name;
+      if (name) return { ...row, apiKeyName: name };
+    }
+    return row as T & CredentialDisplayProjection;
+  };
 
   // 1B'. Rate-Limiter Snapshot — every active window with its live sum, so an
   // operator can verify a cap is active (and see headroom) without reading
   // code. Subjects carry only key ids / sha256 prefixes (display-safe
-  // identities), never key material.
+  // identities), never key material; outbound credential rows carry the live
+  // label/masked-key projection for the console.
   app.get('/api/admin/ratelimit', async () => {
-    return { status: 'ok', windows: getRateLimiter().snapshot() };
+    return { status: 'ok', windows: getRateLimiter().snapshot().map(withCredentialDisplay) };
   });
 
   // 1B''. Rate-Limiter Event Log — every triggered cap from both directions
@@ -1086,7 +1130,7 @@ export function createServer(
   // ledger survives restarts via its SQLite mirror (rateLimit.persist), like
   // the window checkpoints.
   app.get('/api/admin/ratelimit/events', async () => {
-    return { status: 'ok', events: getRateLimitEventLog().list() };
+    return { status: 'ok', events: getRateLimitEventLog().list().map(withCredentialDisplay) };
   });
 
   // 1B'''. Wipe the event ledger — ring AND its durable mirror (history
@@ -1145,6 +1189,20 @@ export function createServer(
       errorClass: query.errorClass || undefined,
       role: query.role || undefined,
       limit,
+    }).map((e) => {
+      // Display identity joins the same way session rows do: ledger rows persist
+      // only the display-safe `keyHashPrefix` (ADR-0006), while the operator's
+      // label and the machine-login marker come from the provider's LIVE chain
+      // at read time — a rename shows immediately without rewriting history.
+      // A prefix no longer in that chain keeps no label (the console falls back
+      // to `#prefix`).
+      const cred = boundCredentialOf(registry.getCredentialChain(e.provider), e.keyHashPrefix);
+      return {
+        ...e,
+        ...(cred.label ? { credentialLabel: cred.label } : {}),
+        ...(cred.maskedKey ? { credentialMaskedKey: cred.maskedKey } : {}),
+        ...(cred.machineLogin ? { credentialMachineLogin: true } : {}),
+      };
     });
     return { status: 'ok', events };
   });
@@ -1172,13 +1230,18 @@ export function createServer(
   registerTranslationRoutes(app);
   registerProjectRoutes(app);
 
+  // Read-only input aliases for historical breaker trip-scope tokens.
+  const normalizeTripScopeInput = (raw: string | undefined): string | undefined =>
+    raw === 'pair' ? 'model_credential' : raw === 'credential' ? 'provider_credential' : raw;
+
   // 1C. Reset Tripped Circuit Breakers (Admin recovery after quota top-up)
-  // optional `scope` (default 'model' = legacy behavior):
-  //   model   -> every tuple breaker of the model (modelId); no model = reset everything
-  //   credential -> every tuple breaker of one credential (keyHash prefix)
-  //   pair    -> one (model, credential) tuple breaker
-  //   provider -> every tuple breaker of every model of the provider
-  // Resetting an credential never lifts its SUSPECT flag — that is administrative
+  // optional `scope` (default 'model'):
+  //   model               -> every tuple breaker of the model (modelId); no model = reset everything
+  //   provider_credential -> every tuple breaker of one provider credential (keyHash prefix)
+  //   model_credential    -> one (model, credential) tuple breaker
+  //   provider            -> every tuple breaker of every model of the provider
+  // Historical read-only aliases: 'pair' -> 'model_credential', 'credential' -> 'provider_credential'.
+  // Resetting a credential never lifts its SUSPECT flag — that is administrative
   // state and needs 1E (or a console reconnect / Push).
   app.post('/api/admin/health/circuit-breakers/reset', async (req, reply) => {
     const query = req.query as { model?: string; credential?: string; provider?: string; scope?: string };
@@ -1186,55 +1249,69 @@ export function createServer(
     const targetModel = query?.model || body?.model;
     const credential = query?.credential || body?.credential;
     const provider = query?.provider || body?.provider;
-    // No model AND no credential = the legacy BULK reset (every tuple breaker);
+    // No model AND no credential = BULK reset (every tuple breaker);
     // with no target there is no scope to validate — everything resets.
     const scopeRaw: string | undefined =
       body?.scope || query?.scope || (targetModel || credential || provider ? 'model' : undefined);
+    const scopeNorm = normalizeTripScopeInput(scopeRaw);
     const cbManager = registry.getCircuitBreakerManager();
 
     if (
-      scopeRaw !== undefined &&
-      scopeRaw !== 'model' &&
-      scopeRaw !== 'credential' &&
-      scopeRaw !== 'pair' &&
-      scopeRaw !== 'provider'
+      scopeNorm !== undefined &&
+      scopeNorm !== 'model' &&
+      scopeNorm !== 'provider_credential' &&
+      scopeNorm !== 'model_credential' &&
+      scopeNorm !== 'provider'
     ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'pair' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'model_credential', 'provider_credential' or 'provider')`,
       });
     }
-    if (scopeRaw === 'credential' && !credential) {
+    if (scopeNorm === 'provider_credential' && !credential) {
       return reply.status(400).send({
         status: 'error',
-        message: `scope 'credential' requires an credential (keyHash prefix)`,
+        message: `scope 'provider_credential' requires a credential (keyHash prefix)`,
       });
     }
-    if (scopeRaw === 'pair' && (!targetModel || !credential)) {
-      return reply.status(400).send({ status: 'error', message: "scope 'pair' requires a model and an credential" });
+    if (scopeNorm === 'model_credential' && (!targetModel || !credential)) {
+      return reply.status(400).send({
+        status: 'error',
+        message: "scope 'model_credential' requires a model and a credential",
+      });
     }
-    if (scopeRaw === 'provider' && !provider) {
+    if (scopeNorm === 'provider' && !provider) {
       return reply.status(400).send({ status: 'error', message: "scope 'provider' requires a provider id" });
     }
 
     // No scope (no target) = bulk reset of every tuple breaker.
-    if (scopeRaw === undefined) {
+    if (scopeNorm === undefined) {
       const result = cbManager.reset();
       return { status: 'ok', scope: 'all' as const, ...result };
     }
 
-    const scope = scopeRaw as TripScope;
+    const scope = scopeNorm as TripScope;
     const result = cbManager.resetByScope(scope, {
       modelId: targetModel,
       keyHashPrefix: credential,
       providerId: provider ?? (targetModel ? registry.getModel(targetModel)?.provider : undefined),
     });
+    if (result.resetCount === 0) {
+      return reply.status(404).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        ...result,
+      });
+    }
     return { status: 'ok', scope, model: targetModel, credential, provider, ...result };
   });
 
   // 1D. Manually trip a circuit breaker (admin takes a model, one credential,
-  // one (model, credential) pair, or a whole provider out of rotation from the
-  // console). Legacy body {model, reason?, cooldownMs?} is scope 'model'.
+  // one (model, credential) tuple, or a whole provider out of rotation from the
+  // console). Body {model, reason?, cooldownMs?} defaults to scope 'model'.
   app.post('/api/admin/health/circuit-breakers/trip', async (req, reply) => {
     const query = req.query as { model?: string; credential?: string; provider?: string; scope?: string };
     const body = (req.body || {}) as {
@@ -1249,32 +1326,70 @@ export function createServer(
     const credential = query?.credential || body?.credential;
     const provider = query?.provider || body?.provider;
     const scopeRaw = body?.scope || query?.scope || 'model';
+    const scopeNorm = normalizeTripScopeInput(scopeRaw) ?? scopeRaw;
     const cbManager = registry.getCircuitBreakerManager();
 
-    if (scopeRaw !== 'model' && scopeRaw !== 'credential' && scopeRaw !== 'pair' && scopeRaw !== 'provider') {
+    if (
+      scopeNorm !== 'model' &&
+      scopeNorm !== 'provider_credential' &&
+      scopeNorm !== 'model_credential' &&
+      scopeNorm !== 'provider'
+    ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'pair' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'model_credential', 'provider_credential' or 'provider')`,
       });
     }
-    if (scopeRaw === 'model' && !targetModel) {
+    if (scopeNorm === 'model' && !targetModel) {
       return reply.status(400).send({ status: 'error', message: 'Model id is required (?model= or body.model)' });
     }
-    if ((scopeRaw === 'credential' || scopeRaw === 'pair') && !credential) {
+    if ((scopeNorm === 'provider_credential' || scopeNorm === 'model_credential') && !credential) {
       return reply.status(400).send({
         status: 'error',
-        message: `scope '${scopeRaw}' requires an credential (keyHash prefix)`,
+        message: `scope '${scopeNorm}' requires a credential (keyHash prefix)`,
       });
     }
-    if (scopeRaw === 'pair' && !targetModel) {
-      return reply.status(400).send({ status: 'error', message: "scope 'pair' requires a model" });
+    if (scopeNorm === 'model_credential' && !targetModel) {
+      return reply.status(400).send({ status: 'error', message: "scope 'model_credential' requires a model" });
     }
-    if (scopeRaw === 'provider' && !provider) {
+    if (scopeNorm === 'provider' && !provider) {
       return reply.status(400).send({ status: 'error', message: "scope 'provider' requires a provider id" });
     }
 
-    const scope = scopeRaw as TripScope;
+    const scope = scopeNorm as TripScope;
     const providerId = provider ?? (targetModel ? registry.getModel(targetModel)?.provider : undefined);
+    // Validate existence before the manager creates any tuple: a manual trip
+    // on an unknown model/provider must not create a ghost breaker tuple.
+    if ((scope === 'model' || scope === 'model_credential') &&
+        (!targetModel || registry.getModel(targetModel) === undefined)) {
+      return reply.status(400).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        affected: 0,
+        message: `Model '${targetModel ?? ''}' not found.`,
+      });
+    }
+    const providerKnown = (id: string | undefined): boolean =>
+      id !== undefined && (
+        registry.getAllModels().some((m) => m.provider === id) ||
+        registry.getCredentialChain(id) !== undefined ||
+        registry.getProviderConfig(id) !== undefined
+      );
+    if ((scope === 'provider' || scope === 'provider_credential') &&
+        provider !== undefined && !providerKnown(provider)) {
+      return reply.status(400).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        affected: 0,
+        message: `Provider '${provider}' not found.`,
+      });
+    }
     // A manual trip is a temporary takedown with a cooldown; it NEVER marks
     // SUSPECT (that is the administrative state an auth failure earns).
     const result = cbManager.tripByScope(
@@ -1335,12 +1450,14 @@ export function createServer(
   // Consumers that want provider-grouped capability data (opencode-style
   // clients) read this instead. OCR routing plugins (kind/tier/selection/
   // members/parent/variant) live under each model's `ocr` key:
-  //  - concrete models: verbatim passthrough of the catalog record's
-  //    capability fields;
+  //  - concrete models: registration facts overlaid on the catalog fallback
+  //    (limits, modalities/attachment, tool/structured/temperature, reasoning
+  //    ladder, pricing) through the shared registration block;
   //  - virtual refs (auto*/combos): the member envelope — tier aliases and
   //    `auto` publish their DECLARED rung window (ADR-0041), combos the safe-min
-  //    limits; intersection capability flags, leader cost, full effort ladder (the
-  //    gateway clamps per request and reports truth via X-OCR-Thinking-*).
+  //    limits; union media/tool/structured-output flags, conservative
+  //    temperature, leader cost/name, full effort ladder (the gateway clamps
+  //    per request and reports truth via X-OCR-Thinking-*).
   app.get('/v1/models', async (req) => {
     const policy = getModelAccessPolicy((req as any).authInfo?.keyConfig);
     const providers = await catalogProviders(policy);
@@ -1459,23 +1576,10 @@ export function createServer(
       const key = provider.models[m.upstreamModel] === undefined ? m.upstreamModel : m.id;
       provider.models[key] = {
         id: key,
-        ...(cat
-          ? modelsDevBlock(cat)
-          : {
-            reasoning: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable),
-            // A model without a catalog record (a local run model, whose
-            // registration carries the SERVED context window from its launch
-            // form) still publishes the one limit the registration knows.
-            // Output/modality/tool facts are not on the registration, so no
-            // number is invented for them.
-            ...(m.contextWindow ? { limit: { context: m.contextWindow } } : {}),
-            // Omit `cost` entirely when the price is unknown — an absent block
-            // makes the emitted catalog say "no price", whereas a synthesized
-            // one would be indistinguishable from a real quote.
-            ...(m.pricing
-              ? { cost: { input: m.pricing.input, output: m.pricing.output, cache_read: m.pricing.cacheRead, ...(m.pricing.cacheWrite !== undefined ? { cache_write: m.pricing.cacheWrite } : {}) } }
-              : {}),
-          }),
+        // Registration facts are live truth; the catalog row is the fallback.
+        // The SAME projection feeds concrete and variant rows (no second
+        // capability matrix drifting from `/v1/models`' siblings).
+        ...registrationModelsDevBlock(m, cat),
         ocr: { tier: m.tier, model: m.id },
       };
     }
@@ -1496,7 +1600,7 @@ export function createServer(
           : `${base.id}-${variant.id}`;
       provider.models[vKey] = {
         id: vKey,
-        ...(cat ? modelsDevBlock(cat) : {}),
+        ...registrationModelsDevBlock(base, cat),
         reasoning: false,
         reasoning_options: [{ type: 'effort', values: [variant.reasoningEffort] }],
         ocr: {
@@ -1557,10 +1661,14 @@ export function createServer(
     // resolution the request path applies, so a client validating a variant
     // id it got from the list (or typed) keeps working.
     const variantRef = specific ? null : registry.resolveVariantRef(model);
-    const found = specific ||
-      variantRef ||
-      ['auto', 'lite', 'plus', 'pro', 'ultra'].includes(model) ||
-      (registry.isCombo(model) && !registry.isComboDisabled(model));
+    const isVirtual = ['auto', 'lite', 'plus', 'pro', 'ultra'].includes(model);
+    const comboConfig = registry.isCombo(model) && !registry.isComboDisabled(model)
+      ? registry.getCombos().find((c) => c.id === model)
+      : undefined;
+    // A combo whose members resolve to nothing is not routable — never invent a
+    // `200` for an id `/v1/models` deliberately omits.
+    const liveCombo = !!comboConfig && registry.resolveCombo(model).length > 0;
+    const found = specific || variantRef || isVirtual || liveCombo;
 
     if (!found) {
       return reply.status(404).send({
@@ -1573,9 +1681,8 @@ export function createServer(
     // their base model's verdict; combos pass only when EVERY member does;
     // virtual auto* ids honor the same runtime viability as the listing.
     if (policy) {
-      const isVirtual = model === 'auto' || ['lite', 'plus', 'pro', 'ultra'].includes(model);
       const tierAllowed = (t: string) => all.some((m) => m.tier === t && isModelAllowed(m.id, policy, m.tier));
-      const allowed = registry.isCombo(model)
+      const allowed = liveCombo
         ? registry.resolveCombo(model).every((mem) => isModelAllowed(mem.id, policy, mem.tier))
         : variantRef
           ? isModelAllowed(variantRef.base.id, policy, variantRef.base.tier)
@@ -1589,19 +1696,45 @@ export function createServer(
       }
     }
 
+    // The single-model answer carries the same capability block the list
+    // exposes (concrete / variant / virtual alias / combo). One catalog
+    // snapshot per request keeps every shape on the same generation.
+    const { catalogRepository } = await import('./opencode/catalog/repository.js');
+    const catalogOnce = await catalogRepository.list();
+    const listCatalogOnce = async () => catalogOnce;
+    let metadata: Record<string, unknown>;
+    if (variantRef) {
+      const { byId } = await findMemberCatalogRecords([variantRef.base.id], listCatalogOnce);
+      metadata = {
+        ...registrationModelsDevBlock(variantRef.base, byId.get(variantRef.base.id)),
+        reasoning: false,
+        reasoning_options: [{ type: 'effort', values: [variantRef.variant.reasoningEffort] }],
+        parent: variantRef.base.id,
+        variant: { id: variantRef.variant.id, reasoningEffort: variantRef.variant.reasoningEffort },
+      };
+    } else if (specific) {
+      const { byId } = await findMemberCatalogRecords([specific.id], listCatalogOnce);
+      metadata = { ...registrationModelsDevBlock(specific, byId.get(specific.id)) };
+    } else if (isVirtual) {
+      const env = await tierAliasEnvelope(registry, listCatalogOnce, model, policy);
+      metadata = {
+        ...(env.memberCount > 0 ? { memberCount: env.memberCount } : {}),
+        ...virtualModelsDevBlock(env),
+      };
+    } else {
+      const env = await comboEnvelope(registry, listCatalogOnce, comboConfig!, policy);
+      metadata = {
+        ...(env.memberCount > 0 ? { memberCount: env.memberCount } : {}),
+        ...virtualModelsDevBlock(env),
+      };
+    }
+
     return {
       id: model,
       object: 'model',
       created: 1700000000,
       owned_by: specific ? specific.provider : variantRef ? variantRef.base.provider : 'omnicell-router',
-      ...(variantRef
-        ? {
-          metadata: {
-            parent: variantRef.base.id,
-            variant: { id: variantRef.variant.id, reasoningEffort: variantRef.variant.reasoningEffort },
-          },
-        }
-        : {}),
+      metadata,
     };
   };
   app.get('/v1/models/:model', singleModel);
@@ -1780,7 +1913,12 @@ export function createServer(
         registry.getCredentialChain(row.currentProvider ?? ''),
         row.boundKeyHashPrefix
       );
-      return { ...row, ...(bound.label ? { boundCredentialLabel: bound.label } : {}), ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}) };
+      return {
+        ...row,
+        ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+        ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
+        ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
+      };
     });
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
@@ -1919,17 +2057,39 @@ export function createServer(
   // 3D. Single Session Details Query
   app.get('/api/admin/sessions/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
+    const traceTracker = orchestrator.getTraceTracker();
     const session = orchestrator.getSessionManager()?.adminSession(id);
     if (!session) {
-      return reply.status(404).send({
-        error: {
-          message: `Session '${id}' not found`,
-          type: 'invalid_request_error',
-        },
-      });
+      // A session that exists only in the persisted trace history (after a
+      // restart, or one whose live entity was never minted): the list route
+      // reconstructs it (ADR-0002 §3), so the detail route answers with the
+      // same reconstructed row instead of a 404 for a listed session.
+      const traces = traceTracker.getTracesBySession(id);
+      if (traces.length === 0) {
+        return reply.status(404).send({
+          error: {
+            message: `Session '${id}' not found`,
+            type: 'invalid_request_error',
+          },
+        });
+      }
+      const row = reconstructSessionFromTraces(traceTracker, id);
+      const bound = boundCredentialOf(
+        orchestrator.getRegistry().getCredentialChain(row.currentProvider ?? ''),
+        row.boundKeyHashPrefix
+      );
+      return {
+        object: 'session',
+        ...row,
+        ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+        ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
+        ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
+        traceCount: traces.length,
+        recentTraces: traces.slice(-5),
+      };
     }
 
-    const traces = orchestrator.getTraceTracker().getTracesBySession(id);
+    const traces = traceTracker.getTracesBySession(id);
     const execution = currentModelOf(traces);
     // Same display identity join as the list rows: match the bound prefix
     // against the serving provider's live chain.
@@ -1951,6 +2111,7 @@ export function createServer(
       firstUserMessage: session.firstUserMessage ?? sessionTitleOf(traces),
       ...execution,
       ...(bound.label ? { boundCredentialLabel: bound.label } : {}),
+      ...(bound.maskedKey ? { boundCredentialMaskedKey: bound.maskedKey } : {}),
       ...(bound.machineLogin ? { boundCredentialMachineLogin: true } : {}),
       traceCount: traces.length,
       recentTraces: traces.slice(-5),
@@ -2093,7 +2254,9 @@ export function createServer(
     return {
       object: 'list',
       sessionId: id,
-      sessionExists: Boolean(session),
+      // A reconstructed session (persisted traces, no live entity) exists on
+      // every console read — the list and detail routes serve it too.
+      sessionExists: Boolean(session) || traces.length > 0,
       total: traces.length,
       data: traces,
     };
@@ -2112,6 +2275,53 @@ export function createServer(
       });
     }
     return { object: 'session_snapshot', ...snap };
+  });
+
+  /**
+   * Context breakdown of one stored snapshot request (ADR-0038): section
+   * sizes estimated from the pre-compression request plus the
+   * provider-reported prompt tokens and the served model's context window.
+   * Defaults to the session's latest stored request; `requestId` picks one.
+   */
+  app.get('/api/admin/sessions/:id/context', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { requestId?: string | string[] };
+    const requestId = typeof query.requestId === 'string'
+      ? query.requestId
+      : Array.isArray(query.requestId) && typeof query.requestId[0] === 'string'
+        ? query.requestId[0]
+        : undefined;
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap || snap.turns.length === 0) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const turn = requestId ? snap.turns.find((t) => t.requestId === requestId) : snap.turns[snap.turns.length - 1];
+    if (!turn) {
+      return reply.status(404).send({
+        error: { message: `No snapshot request '${requestId}' in session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const trace = orchestrator.getTraceTracker().getTrace(turn.requestId);
+    const model = trace?.execution.modelUsed ?? turn.servedModel;
+    const counts = sessionContextCountsOf(orchestrator.getTraceTracker().getTracesBySession(id));
+    return {
+      object: 'session_context',
+      sessionId: id,
+      ...sessionContextBreakdownOf({
+        requestId: turn.requestId,
+        turnIndex: turn.turnIndex,
+        timestamp: turn.ts,
+        model,
+        request: turn.request,
+        usedTokens: trace?.finops.inputTokens ?? turn.response.usage?.inputTokens ?? null,
+        windowTokens: orchestrator.getRegistry().getModel(model)?.contextWindow ?? null,
+        compressed: Boolean(trace?.request.compression),
+        compactionCount: counts.compactionCount,
+        gatewayCompression: counts.gatewayCompression,
+      }),
+    };
   });
 
   app.get('/api/admin/sessions/:id/resume', async (req, reply) => {
@@ -2187,20 +2397,20 @@ export function createServer(
   });
 
   /**
-   * JSONL export (ADR-0039): the SAME session file a pi/omp migration would
-   * write, returned as a download instead of filed under the client's home.
-   * The working directory only rides in the session header's `cwd` (the file
-   * lands wherever the operator saves it), so it defaults to the gateway's own
-   * cwd. opencode has no JSONL session format — its export is the migration's
-   * `session import` path.
+   * JSONL export (ADR-0039): the SAME session file a file-backend migration
+   * (pi/omp/claude/codex/gemini-cli/qwen-code) would write, returned as a download instead of filed
+   * under the client's home. The working directory only rides in the session
+   * header's `cwd` (the file lands wherever the operator saves it), so it
+   * defaults to the gateway's own cwd. opencode has no JSONL session format —
+   * its export is the migration's `session import` path.
    */
   app.get('/api/admin/sessions/:id/handoff/export', async (req, reply) => {
     const { id } = req.params as { id: string };
     const query = req.query as { target?: string; workingDir?: string; mode?: string; model?: string };
     const target = query.target ?? 'pi';
-    if (target !== 'pi' && target !== 'omp') {
+    if (!JSONL_EXPORT_TARGETS.includes(target as JsonlExportTarget)) {
       return reply.status(400).send({
-        error: { message: `JSONL export targets are pi and omp — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
+        error: { message: `JSONL export targets are ${JSONL_EXPORT_TARGETS.join(', ')} — '${target}' has no JSONL session format`, type: 'invalid_request_error' },
       });
     }
     const mode = (query.mode ?? 'fork') as HandoffMode;
@@ -2210,7 +2420,7 @@ export function createServer(
     try {
       const out = await exportJsonlSession(orchestrator.getSnapshotStore(), {
         sessionId: id,
-        target,
+        target: target as JsonlExportTarget,
         mode,
         model: typeof query.model === 'string' ? query.model : undefined,
         summarize: summarizeHandoff,
@@ -2227,10 +2437,10 @@ export function createServer(
   });
 
   /**
-   * Migrate a session into another client as a NEW session (ADR-0039). pi/omp
-   * get a JSONL session file under `<agentDir>/sessions/<slug>/`; opencode goes
-   * through its own `session import`. Never mutates the gateway's state, and a
-   * failure leaves nothing half-written.
+   * Migrate a session into another client as a NEW session (ADR-0039).
+   * pi/omp/claude/codex/gemini-cli/qwen-code get a session JSONL file under each client's own
+   * layout; opencode goes through its own `session import`. Never mutates the
+   * gateway's state, and a failure leaves nothing half-written.
    */
   app.post('/api/admin/sessions/:id/handoff', async (req, reply) => {
     const { id } = req.params as { id: string };

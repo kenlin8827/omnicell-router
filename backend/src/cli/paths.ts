@@ -2,6 +2,8 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { findExecutableInDirs } from '../utils/executable.js';
+import { DSH_DESKTOP_CLI_DIRS, runtimeCliPath } from '../runtime/metadata.js';
 
 export function getOcrHomeDir(): string {
   const home = os.homedir();
@@ -87,8 +89,9 @@ export function openclawStateDir(): string {
  *
  *   1. `DSH_CLI` — explicit operator override (a file, not a directory).
  *   2. PATH — a standalone install (npm/pnpm/bun/volta/…) the user already selected there.
- *   3. Package-manager shim dirs and the desktop app's bundled launcher, so a machine that has
- *      DSH but never registered `dsh` on PATH still works.
+ *   3. Package-manager shim dirs and the desktop app's bundled launcher — declared once in
+ *      `RUNTIME_METADATA.dsh.install.cli` (runtime/metadata.ts), so a machine that has DSH but
+ *      never registered `dsh` on PATH still works.
  *
  * Falls back to `'dsh'` when nothing exists (the child then reports its own ENOENT). Nothing is
  * cached: a profile/bundle installed while the gateway runs becomes visible on the next plan.
@@ -96,53 +99,12 @@ export function openclawStateDir(): string {
 export function dshCliPath(): string {
   const override = process.env.DSH_CLI?.trim();
   if (override) return override;
-  return findOnPath() ?? findKnownDsh() ?? 'dsh';
-}
-
-function isFile(candidate: string): boolean {
-  try {
-    return fs.statSync(candidate).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function dshNames(): string[] {
-  if (process.platform !== 'win32') return ['dsh'];
-  const pathext = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map((ext) => ext.trim().toLowerCase())
-    .filter(Boolean);
-  // A Windows command is a file with an executable suffix — scanning `dsh.cmd` is how the global
-  // npm/pnpm shim is found. A bare `dsh` goes LAST: npm ships an extensionless POSIX script next
-  // to it, and picking that one makes CreateProcess fail even though the command exists.
-  return [
-    ...new Set([
-      ...pathext.map((ext) => `dsh${ext}`),
-      'dsh.cmd',
-      'dsh.exe',
-      'dsh.bat',
-      'dsh.com',
-      'dsh',
-    ]),
-  ];
-}
-
-function findOnPath(): string | undefined {
-  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  const names = dshNames();
-  for (const dir of dirs) {
-    for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (isFile(candidate)) return candidate;
-    }
-  }
-  return undefined;
+  return runtimeCliPath('dsh') ?? 'dsh';
 }
 
 /** The desktop app's bundled launcher only — no PATH, no package-manager shims. */
 export function dshDesktopCliPath(): string | undefined {
-  return findLauncher(desktopCliDirs());
+  return findExecutableInDirs(['dsh'], DSH_DESKTOP_CLI_DIRS);
 }
 
 /**
@@ -172,102 +134,6 @@ export function dshDesktopRunning(): boolean {
   } catch {
     return false;
   }
-}
-
-function desktopCliDirs(): string[] {
-  const home = os.homedir();
-  const tail = ['resources', 'runtime', 'cli', 'bin'];
-  if (process.platform === 'win32') {
-    const local = process.env.LOCALAPPDATA;
-    const dirs = local
-      ? [
-          path.join(local, 'Programs', 'DeepSeek Harness', ...tail),
-          path.join(local, 'DeepSeek Harness', ...tail),
-        ]
-      : [];
-    for (const root of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432]) {
-      if (root) dirs.push(path.join(root, 'DeepSeek Harness', ...tail));
-    }
-    return dirs;
-  }
-  if (process.platform === 'darwin') {
-    return [
-      path.join('/Applications/DeepSeek Harness.app/Contents', ...tail),
-      path.join(home, 'Applications/DeepSeek Harness.app/Contents', ...tail),
-    ];
-  }
-  return [
-    path.join(home, '.local', 'share', 'DeepSeek Harness', ...tail),
-    path.join('/opt', 'DeepSeek Harness', ...tail),
-  ];
-}
-
-function findLauncher(dirs: string[]): string | undefined {
-  const names = dshNames();
-  for (const dir of dirs) {
-    for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (isFile(candidate)) return candidate;
-    }
-  }
-  return undefined;
-}
-
-/** Install roots the vendor/known package managers use; first existing launcher wins. */
-function findKnownDsh(): string | undefined {
-  const home = os.homedir();
-  const local = process.env.LOCALAPPDATA;
-  const roaming = process.env.APPDATA;
-  const dirs = desktopCliDirs();
-  if (process.platform === 'win32') {
-    if (local) {
-      dirs.push(
-        path.join(local, 'pnpm'),
-        path.join(local, 'Yarn', 'bin'),
-        path.join(local, 'Volta', 'bin'),
-        path.join(local, 'Microsoft', 'WinGet', 'Links'),
-        path.join(local, 'Microsoft', 'WindowsApps')
-      );
-    }
-    if (roaming) dirs.push(path.join(roaming, 'npm'));
-    dirs.push(
-      path.join(home, '.bun', 'bin'),
-      path.join(home, '.asdf', 'shims'),
-      path.join(home, 'scoop', 'shims'),
-      path.join(process.env.ProgramData ?? 'C:\\ProgramData', 'chocolatey', 'bin')
-    );
-  } else if (process.platform === 'darwin') {
-    dirs.push(
-      '/usr/local/bin',
-      '/opt/homebrew/bin',
-      path.join(home, '.bun', 'bin'),
-      path.join(home, '.local', 'bin'),
-      path.join(home, 'Library', 'pnpm'),
-      path.join(home, '.yarn', 'bin'),
-      path.join(home, '.volta', 'bin'),
-      path.join(home, '.npm-global', 'bin'),
-      path.join(home, '.asdf', 'shims'),
-      path.join(home, '.local', 'share', 'mise', 'shims')
-    );
-  } else {
-    dirs.push(
-      '/usr/local/bin',
-      '/usr/bin',
-      '/snap/bin',
-      path.join(home, '.local', 'bin'),
-      path.join(home, '.local', 'share', 'pnpm'),
-      path.join(home, '.bun', 'bin'),
-      path.join(home, '.yarn', 'bin'),
-      path.join(home, '.volta', 'bin'),
-      path.join(home, '.npm-global', 'bin'),
-      path.join(home, '.asdf', 'shims'),
-      path.join(home, '.local', 'share', 'mise', 'shims')
-    );
-  }
-  for (const prefix of [process.env.PNPM_HOME, process.env.NPM_CONFIG_PREFIX, process.env.npm_config_prefix]) {
-    if (prefix) dirs.push(path.join(prefix, 'bin'), prefix);
-  }
-  return findLauncher(dirs);
 }
 
 export function getPidFilePath(): string {

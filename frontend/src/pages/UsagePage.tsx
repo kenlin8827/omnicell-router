@@ -30,6 +30,7 @@ import {
 } from '../lib/api';
 import { formatCost, formatCostCompact, formatCompactTokens, formatTzLabel, shortId, decodeRate, formatRate, fmtLatency } from '../lib/format';
 import { Combobox } from '../components/Combobox';
+import { modelIdentityMark } from '../lib/model-options';
 import { RefreshControl } from '../components/RefreshControl';
 import { UsageStackedBarChart, type StackedChartMetric } from '../components/UsageStackedBarChart';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
@@ -1304,8 +1305,11 @@ export const UsagePage: React.FC = () => {
                             : undefined
                         }
                         style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          minWidth: 0,
                           color: 'var(--text-main)',
-                          wordBreak: 'break-all',
                           cursor: sessionFilter ? 'pointer' : 'default',
                           textDecoration: sessionFilter ? 'underline' : 'none',
                           textDecorationColor: 'var(--divider)',
@@ -1316,7 +1320,10 @@ export const UsagePage: React.FC = () => {
                             : undefined
                         }
                       >
-                        {tr.execution.modelUsed}
+                        {modelIdentityMark(tr.execution.modelUsed, tr.execution.provider)}
+                        <span style={{ minWidth: 0, wordBreak: 'break-all' }} title={tr.execution.modelUsed}>
+                          {tr.execution.modelUsed}
+                        </span>
                       </span>
                       <span>{tr.finops.inputTokens.toLocaleString()}</span>
                       <span>{tr.finops.outputTokens.toLocaleString()}</span>
@@ -1449,6 +1456,7 @@ export const UsagePage: React.FC = () => {
                               onClick={() => toggleFilter(groupBy, r.id)}
                             >
                               <span style={{ display: 'flex', alignItems: 'center', gap: '6px', maxWidth: '320px' }}>
+                                {groupBy === 'model' && r.id !== 'unknown' && modelIdentityMark(r.id)}
                                 <span
                                   title={r.name}
                                   style={{
@@ -1532,6 +1540,7 @@ export const UsagePage: React.FC = () => {
                             onClick={() => toggleFilter(groupBy, r.id)}
                           >
                             <span style={{ display: 'flex', alignItems: 'center', gap: '6px', maxWidth: '320px' }}>
+                              {groupBy === 'model' && r.id !== 'unknown' && modelIdentityMark(r.id)}
                               <span
                                 title={name}
                                 style={{

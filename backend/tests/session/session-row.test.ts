@@ -188,11 +188,15 @@ describe('boundCredentialOf (display identity of the bound credential)', () => {
   ];
 
   it('matches the serving chain by prefix and trims the operator label', () => {
-    assert.deepEqual(boundCredentialOf(chain, 'aaaaaaaaaaaa'), { label: 'primary', machineLogin: false });
+    assert.deepEqual(boundCredentialOf(chain, 'aaaaaaaaaaaa'), {
+      label: 'primary',
+      maskedKey: 'k1••••',
+      machineLogin: false,
+    });
   });
 
   it('unnamed credential / absent binding / missing chain → no label (console falls back to #prefix)', () => {
-    assert.deepEqual(boundCredentialOf(chain, 'bbbbbbbbbbbb'), { machineLogin: false });
+    assert.deepEqual(boundCredentialOf(chain, 'bbbbbbbbbbbb'), { maskedKey: 'k2••••', machineLogin: false });
     assert.deepEqual(boundCredentialOf(chain, undefined), { machineLogin: false });
     assert.deepEqual(boundCredentialOf(undefined, 'aaaaaaaaaaaa'), { machineLogin: false });
   });
@@ -200,7 +204,10 @@ describe('boundCredentialOf (display identity of the bound credential)', () => {
   it('flags the machine-login member by its marker VALUE', () => {
     // That row's name is fixed and it carries no label, so `label: undefined` alone
     // would read as "unnamed" — the flag is what lets the console name it.
-    assert.deepEqual(boundCredentialOf(chain, 'cccccccccccc'), { machineLogin: true });
+    assert.deepEqual(boundCredentialOf(chain, 'cccccccccccc'), {
+      maskedKey: 'ocr:••••hine',
+      machineLogin: true,
+    });
   });
 
   it('a prefix that left the chain is not guessed from another provider', () => {

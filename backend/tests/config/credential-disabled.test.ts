@@ -17,7 +17,7 @@ import type { ModelRegistration } from '../../src/config/types.js';
  * every reconnect/Push gesture must leave it in place — a routine credential
  * write silently restoring a deliberate takedown is the failure this design
  * exists to avoid. Enforcement is asserted through the shared out-of-service
- * predicate the router reads (`isPairOut`), so no consumer can skip it by
+ * predicate the router reads (`isModelCredentialOut`), so no consumer can skip it by
  * reimplementing the rule.
  */
 
@@ -115,14 +115,14 @@ describe('CredentialStateStore — disabled branch', () => {
   });
 });
 
-describe('isPairOut — the shared out-of-service gate', () => {
+describe('isModelCredentialOut — the shared out-of-service gate', () => {
   it('a disabled credential is out for EVERY model of its provider, no breaker involved', () => {
     const store = new CredentialStateStore({ paths: tmpPaths('cb-all'), now: () => 1 });
     store.disable('anthropic', 'k1', '');
     const cb = managerWith(store);
 
-    expect(cb.isPairOut('anthropic/claude-x', 'k1')).toBe(true);
-    expect(cb.isPairOut('anthropic/claude-y', 'k1')).toBe(true);
+    expect(cb.isModelCredentialOut('anthropic/claude-x', 'k1')).toBe(true);
+    expect(cb.isModelCredentialOut('anthropic/claude-y', 'k1')).toBe(true);
     // Availability aggregates over the chain: one live prefix keeps the model up.
     expect(cb.modelAvailability('anthropic/claude-x', ['k1', 'k2']).available).toBe(true);
     expect(cb.modelAvailability('anthropic/claude-x', ['k1']).available).toBe(false);
@@ -131,12 +131,12 @@ describe('isPairOut — the shared out-of-service gate', () => {
   it('a cooldown reset does NOT bring a taken-down credential back', () => {
     const store = new CredentialStateStore({ paths: tmpPaths('cb-reset'), now: () => 1 });
     const cb = managerWith(store);
-    cb.tripPair('anthropic/claude-x', 'k1', { cooldownMs: 1000 }, 'anthropic');
+    cb.tripModelCredential('anthropic/claude-x', 'k1', { cooldownMs: 1000 }, 'anthropic');
     store.disable('anthropic', 'k1', '');
 
     cb.resetScoped('anthropic/claude-x', 'k1');
-    expect(cb.getPairBreaker('anthropic/claude-x', 'k1')?.getState()).toBe('CLOSED');
-    expect(cb.isPairOut('anthropic/claude-x', 'k1')).toBe(true);
+    expect(cb.getModelCredentialBreaker('anthropic/claude-x', 'k1')?.getState()).toBe('CLOSED');
+    expect(cb.isModelCredentialOut('anthropic/claude-x', 'k1')).toBe(true);
   });
 });
 
@@ -164,9 +164,10 @@ describe('selectCredential — takedown is absolute, failover is not', () => {
     expect(sel.bind).toEqual({ keyHashPrefix: 'k2', forced: true });
   });
 
-  it('single-credential degeneracy does NOT bypass the takedown', () => {
-    // That path serves the boot-baked key with no selector: returning
-    // 'single-credential' here would route traffic the operator just parked.
+  it('a single-credential chain still honors the takedown', () => {
+    // A single-credential chain selects its real credential like any other
+    // chain; an operator-DISABLED credential must yield 'all-disabled', never a
+    // baked-key fallback that would route traffic the operator just parked.
     const store = new CredentialStateStore({ paths: tmpPaths('sel-single'), now: () => 1 });
     store.disable('anthropic', 'only', '');
     const cb = managerWith(store);
@@ -177,8 +178,8 @@ describe('selectCredential — takedown is absolute, failover is not', () => {
 
   it("'all-unhealthy' (a health guess) still forces; 'all-disabled' (a decision) never does", () => {
     const live = managerWith(new CredentialStateStore({ paths: tmpPaths('sel-unhealthy'), now: () => 1 }));
-    live.tripPair('anthropic/claude-x', 'k1', { cooldownMs: 60000 }, 'anthropic');
-    live.tripPair('anthropic/claude-x', 'k2', { cooldownMs: 60000 }, 'anthropic');
+    live.tripModelCredential('anthropic/claude-x', 'k1', { cooldownMs: 60000 }, 'anthropic');
+    live.tripModelCredential('anthropic/claude-x', 'k2', { cooldownMs: 60000 }, 'anthropic');
     expect(selectCredential(undefined, model, chain('k1', 'k2'), live, ctx).reason).toBe('all-unhealthy');
 
     const store = new CredentialStateStore({ paths: tmpPaths('sel-ald'), now: () => 1 });

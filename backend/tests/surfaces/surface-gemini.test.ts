@@ -15,6 +15,7 @@ import { canonicalToAnthropicPayload } from '../../src/ir/adapters/anthropic-mes
 import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
 import { irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
 import { toPluginChatRequest } from '../../src/providers/executors/plugin-adapter.js';
+import { degradePortableChatRequest } from '../../src/ir/portable-chat-compat.js';
 import {
   GoogleGeminiEventEncoder,
   canonicalToGoogleResponseObject,
@@ -129,15 +130,18 @@ describe('gemini surface — metadata', () => {
     assert.equal(geminiSurface.wire, 'google-gemini');
     assert.equal(geminiSurface.exec, 'chat-pipeline');
     assert.equal(geminiSurface.capture, true);
-    assert.equal(geminiSurface.routePath, '/v1beta/models/:modelaction');
+    assert.equal(geminiSurface.routePath, '/v1beta/models/*');
     assert.equal(geminiSurface.detectSuffix, ':modelaction');
     assert.ok(SURFACES.includes(geminiSurface));
-    assert.equal(geminiSurface.matchesPath!('/v1beta/models/:modelaction'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:generateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:streamGenerateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/Gemini-Pro:GenerateContent'), true);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn/step-5:generateContent'), true);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn%2Fstep-5:generateContent'), true);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro:countTokens'), false);
     assert.equal(geminiSurface.matchesPath!('/v1beta/models/gemini-2.5-pro/:generateContent'), false);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/workbuddy-cn//step-5:generateContent'), false);
+    assert.equal(geminiSurface.matchesPath!('/v1beta/models/'), false);
   });
 });
 
@@ -161,6 +165,14 @@ describe('gemini surface — parse and path context', () => {
 
     const bodyStream = geminiSurface.parse(geminiBody({ stream: true }), { path, query: '' });
     assert.equal(bodyStream.request!.stream, true);
+
+    const multiSegment = geminiSurface.parse(geminiBody(), {
+      path: '/v1beta/models/workbuddy-cn/step-5:streamGenerateContent',
+      query: 'alt=sse',
+    });
+    assert.equal(multiSegment.error, undefined);
+    assert.equal(multiSegment.request!.model, 'workbuddy-cn/step-5');
+    assert.equal(multiSegment.request!.stream, true);
 
     const pathWins = geminiSurface.parse(geminiBody({ model: 'body-model' }), { path, query: '' });
     assert.equal(pathWins.request!.model, 'gemini-2.5-pro');
@@ -205,6 +217,16 @@ describe('gemini surface — parse and path context', () => {
       query: '',
     });
     assert.equal((wrapped.state as { encoder?: unknown }).encoder instanceof GoogleGeminiEventEncoder, true);
+
+    const trailingSlash = geminiSurface.parse(geminiBody(), { path: '/v1beta/models/', query: '' });
+    assert.equal(trailingSlash.error, 'Invalid Gemini model path.');
+    assert.equal(trailingSlash.errorCode, 'unsupported_parameter');
+    const emptySegment = geminiSurface.parse(geminiBody(), {
+      path: '/v1beta/models/workbuddy-cn//step-5:generateContent',
+      query: '',
+    });
+    assert.equal(emptySegment.error, 'Invalid Gemini model path.');
+    assert.equal(emptySegment.errorCode, 'unsupported_parameter');
   });
 
   it('handles a capitalized action without rejecting it', () => {
@@ -582,6 +604,62 @@ describe('googleRequestToIR — tools, tool config and generation parameters', (
     );
   });
 
+  it('canonicalizes Gemini uppercase schema types, stringified numeric constraints and nullable to JSON Schema', () => {
+    const parameters = {
+      type: 'OBJECT',
+      properties: {
+        path: { type: 'STRING', minLength: '1' },
+        lines: { type: 'ARRAY', items: { type: 'INTEGER' }, maxItems: '12', minimum: '1' },
+        note: { type: 'STRING', nullable: true },
+        extra: { nullable: true, anyOf: [{ type: 'STRING', minLength: '2' }, { type: 'INTEGER', minimum: '0' }] },
+        meta: {
+          type: 'OBJECT',
+          properties: {
+            kind: { type: 'STRING', enum: ['FILE', 'DIR'] },
+            type: { type: 'STRING', default: 'OBJECT' },
+          },
+          additionalProperties: { type: 'BOOLEAN' },
+        },
+      },
+      required: ['path'],
+    };
+    const expectedParameters = {
+      type: 'object',
+      properties: {
+        path: { type: 'string', minLength: 1 },
+        lines: { type: 'array', items: { type: 'integer' }, maxItems: 12, minimum: 1 },
+        note: { type: ['string', 'null'] },
+        extra: { anyOf: [{ type: 'string', minLength: 2 }, { type: 'integer', minimum: 0 }, { type: 'null' }] },
+        meta: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['FILE', 'DIR'] },
+            type: { type: 'string', default: 'OBJECT' },
+          },
+          additionalProperties: { type: 'boolean' },
+        },
+      },
+      required: ['path'],
+    };
+    const request = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'read a file' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file', parameters }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } },
+      },
+    });
+    assert.deepEqual(request.tools, [
+      { type: 'function', function: { name: 'read_file', parameters: expectedParameters } },
+    ]);
+    assert.deepEqual(request.text, {
+      format: { type: 'json_schema', schema: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+    });
+    const model = { id: 'm', provider: 'p', upstreamModel: 'm' };
+    const payload = canonicalToAnthropicPayload(request, model) as { tools?: Array<{ input_schema: unknown }> };
+    assert.deepEqual(payload.tools?.[0]?.input_schema, expectedParameters);
+  });
+
   it('maps every functionCallingConfig mode into canonical toolChoice', () => {
     const withChoice = (functionCallingConfig: Record<string, unknown>) => googleRequestToIR({
       contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
@@ -723,7 +801,20 @@ describe('googleRequestToIR — tools, tool config and generation parameters', (
             assert.ok(request);
             assert.deepEqual(canonicalToGooglePayload(request, model).generationConfig.thinkingConfig,
               { ...budget, includeThoughts });
-            assertForeignRefusal(request, 'include_thoughts');
+            // The thought-visibility preference is output-shaping, never prompt
+            // content: strict adapters still refuse an unprojected write, while
+            // every executor projects it away before the gate; Gemini replays it.
+            expectIrError(() => irToChatRequest(request, model.id), 'include_thoughts');
+            expectIrError(() => canonicalToResponsesPayload(request, model), 'include_thoughts');
+            expectIrError(() => canonicalToAnthropicPayload(request, model), 'include_thoughts');
+            const chat = degradePortableChatRequest(request, 'openai-chat');
+            assert.deepEqual(chat.droppedControls, ['gemini.include_thoughts']);
+            assert.equal(chat.request.vendor?.['google-gemini'], undefined);
+            assert.ok(irToChatRequest(chat.request, model.id, { carrierExtensions: false }));
+            assert.ok(irToChatRequest(toPluginChatRequest(request), model.id, { carrierExtensions: false }));
+            assert.ok(canonicalToResponsesPayload(degradePortableChatRequest(request, 'openai-responses').request, model));
+            assert.ok(canonicalToAnthropicPayload(degradePortableChatRequest(request, 'anthropic-messages').request, model));
+            assert.equal(degradePortableChatRequest(request, 'google-gemini').request, request);
           }
         }
       }

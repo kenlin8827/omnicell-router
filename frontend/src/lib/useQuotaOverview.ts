@@ -7,7 +7,7 @@ import { useSwr } from './swr-store';
  * the sidebar peek). The key is shared through `swr-store`, so both surfaces
  * always paint the same answer and cost ONE request between them.
  *
- * The backend writes the snapshot on its own probe cadence (per-pair TTL,
+ * The backend writes the snapshot on its own probe cadence (per-credential TTL,
  * defaults 5 min for window caps and 2 min for balance/credit), so a 60 s
  * re-read is enough to notice it moved; a page-level 3 s loop would only
  * repeat the same snapshot. The poll pauses while the

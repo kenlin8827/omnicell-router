@@ -5,6 +5,7 @@ import type { ChatSurface, SurfacePathContext, TransportContext } from './types.
 import type { StreamEvent } from '../ir/types.js';
 import { ClientAbortedError } from '../resilience/error-classifier.js';
 import { streamingPosture } from '../pipeline/streaming-posture.js';
+import { retryAfterHeaders } from './retry-after-headers.js';
 
 /** Preserve synchronous sinks while serializing writes when the transport applies backpressure. */
 function writeSseFrames(t: TransportContext, frames: Iterable<string>): void | Promise<void> {
@@ -259,7 +260,10 @@ export async function runChatSurface(
       t.logError(err, 'Chat completion execution failed');
     }
     const mapped = surface.executionError(err);
-    t.sendJson(mapped.status, mapped.body);
+    // The upstream's stated wait rides out with the refusal when nothing else
+    // could serve the turn, so the client's own retry loop waits the right
+    // amount instead of guessing (see retry-after-headers.ts).
+    t.sendJson(mapped.status, mapped.body, retryAfterHeaders(err, mapped.status));
   }
 }
 

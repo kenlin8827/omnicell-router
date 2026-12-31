@@ -1,12 +1,12 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionSummary } from '../../../lib/api';
 import { I18nProvider } from '../../../i18n/testing';
 import { SessionsChronologyRail } from './SessionsChronologyRail';
 
 /**
- * Regression pin for the chronology rail: day-bucket grouping, the visible-page
- * page marker, and the locate callback. The index→page math lives in
+ * Regression pin for the chronology rail: day-bucket grouping, the selected-node
+ * styling, and the locate callback. The index→page math lives in
  * `SessionsPage` (covered there); this locks the rail's own contracts.
  */
 
@@ -46,7 +46,6 @@ describe('SessionsChronologyRail', () => {
       summaries,
       total: summaries.length,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate: () => {},
     });
     // Two day buckets: today holds a + c, two-days-ago holds b.
@@ -58,26 +57,6 @@ describe('SessionsChronologyRail', () => {
     expect(todayIds).toContain('b');
   });
 
-  it('leaves current-page and other sessions without a default background', () => {
-    const summaries = [
-      mk({ id: 'vis', lastActiveAt: now }),
-      mk({ id: 'hid', lastActiveAt: now }),
-    ];
-    const { container } = renderRail({
-      summaries,
-      total: 2,
-      loading: false,
-      currentPageIds: new Set<string>(['vis']),
-      onLocate: () => {},
-    });
-    const vis = container.querySelector('[data-session-node="vis"]') as HTMLElement;
-    const hid = container.querySelector('[data-session-node="hid"]') as HTMLElement;
-    expect(vis.dataset.railVisible).toBe('true');
-    expect(hid.dataset.railVisible).toBeUndefined();
-    expect(vis.style.background).toBe('transparent');
-    expect(hid.style.background).toBe('transparent');
-  });
-
   it('shows client marks and retains all client names in the row tooltip', () => {
     const { container } = renderRail({
       summaries: [mk({ id: 'clients', firstUserMessage: 'Hello', clientFamilies: [
@@ -87,12 +66,66 @@ describe('SessionsChronologyRail', () => {
       ] })],
       total: 1,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate: () => {},
     });
     const row = container.querySelector('[data-session-node="clients"]')!;
     expect(row.querySelector('[aria-label="Claude Code, pi, OpenCode"]')?.textContent).toContain('+1');
     expect(row.getAttribute('title')).toContain('Claude Code, pi, OpenCode');
+  });
+
+  it('renders a parent before its subagent even when the child was active later', () => {
+    const summaries = [
+      mk({ id: 'child', lastActiveAt: now, agentRole: 'subagent', parentSessionId: 'parent' }),
+      mk({ id: 'parent', lastActiveAt: now - 1000 }),
+      mk({ id: 'other', lastActiveAt: now - 2000 }),
+    ];
+    const { container } = renderRail({
+      summaries,
+      total: 3,
+      loading: false,
+      onLocate: () => {},
+    });
+    const ids = [...container.querySelectorAll('[data-session-node]')].map((n) =>
+      n.getAttribute('data-session-node'),
+    );
+    expect(ids).toEqual(['parent', 'child', 'other']);
+  });
+
+  it('marks subagent rows with a branch glyph naming the parent and leaves roots unmarked', () => {
+    const summaries = [
+      mk({ id: 'root' }),
+      mk({ id: 'child', agentRole: 'subagent', parentSessionId: 'root' }),
+    ];
+    const { container } = renderRail({
+      summaries,
+      total: 2,
+      loading: false,
+      onLocate: () => {},
+    });
+    const root = container.querySelector('[data-session-node="root"]') as HTMLElement;
+    const child = container.querySelector('[data-session-node="child"]') as HTMLElement;
+    expect(root.dataset.railSubagent).toBeUndefined();
+    expect(child.dataset.railSubagent).toBe('true');
+    expect(child.querySelector('[role="img"]')?.getAttribute('aria-label')).toContain('root');
+    expect(root.querySelector('[role="img"]')).toBeNull();
+  });
+
+  it('reports a context-menu request on a node with its id, cursor point and trigger', () => {
+    const onSessionMenu = vi.fn();
+    const { container } = renderRail({
+      summaries: [mk({ id: 'target', lastActiveAt: now })],
+      total: 1,
+      loading: false,
+      onLocate: () => {},
+      onSessionMenu,
+    });
+    const node = container.querySelector('[data-session-node="target"]') as HTMLElement;
+    fireEvent.contextMenu(node, { clientX: 120, clientY: 80 });
+    expect(onSessionMenu).toHaveBeenCalledTimes(1);
+    expect(onSessionMenu.mock.calls[0][0]).toBe('target');
+    expect(onSessionMenu.mock.calls[0][1]).toBe(120);
+    expect(onSessionMenu.mock.calls[0][2]).toBe(80);
+    expect(onSessionMenu.mock.calls[0][3]).toBe(node);
   });
 
   it('fires onLocate with the clicked node id', () => {
@@ -102,7 +135,6 @@ describe('SessionsChronologyRail', () => {
       summaries,
       total: 1,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate,
     });
     fireEvent.click(container.querySelector('[data-session-node="target"]')!);
@@ -114,7 +146,6 @@ describe('SessionsChronologyRail', () => {
       summaries: [],
       total: 0,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate: () => {},
     });
     expect(container.querySelectorAll('[data-session-node]')).toHaveLength(0);
@@ -129,8 +160,7 @@ describe('SessionsChronologyRail', () => {
       summaries,
       total: 2,
       loading: false,
-      currentPageIds: new Set<string>(),
-      activeSessionId: 'located',
+      selectedSessionId: 'located',
       onLocate: () => {},
     });
     const located = container.querySelector('[data-session-node="located"]') as HTMLElement;
@@ -148,7 +178,6 @@ describe('SessionsChronologyRail', () => {
       summaries: [mk({ id: 'a', lastActiveAt: now })],
       total: 547,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate: () => {},
     });
     expect(inline.container.querySelector('button.sessions-rail-close')).toBeNull();
@@ -161,8 +190,7 @@ describe('SessionsChronologyRail', () => {
       summaries: [mk({ id: 'a', lastActiveAt: now })],
       total: 547,
       loading: false,
-      currentPageIds: new Set<string>(),
-      activeSessionId: undefined,
+      selectedSessionId: undefined,
       onLocate: () => {},
       onCollapse,
     });
@@ -171,22 +199,6 @@ describe('SessionsChronologyRail', () => {
     expect(drawer.container.querySelector('.sessions-rail')!.textContent).toContain('547');
     fireEvent.click(close!);
     expect(onCollapse).toHaveBeenCalledTimes(1);
-  });
-
-  it('distinguishes the located session from the current page', () => {
-    const { container } = renderRail({
-      summaries: [mk({ id: 'located' }), mk({ id: 'onpage' })],
-      total: 2,
-      loading: false,
-      currentPageIds: new Set<string>(['located', 'onpage']),
-      activeSessionId: 'located',
-      onLocate: () => {},
-    });
-    const located = container.querySelector('[data-session-node="located"]') as HTMLElement;
-    const onpage = container.querySelector('[data-session-node="onpage"]') as HTMLElement;
-    expect(located.getAttribute('aria-current')).toBe('true');
-    expect(onpage.getAttribute('aria-current')).toBeNull();
-    expect(located.style.background).not.toBe(onpage.style.background);
   });
 
   it('progressively renders nodes in batches with a load-more / reached-bottom control', () => {
@@ -198,7 +210,6 @@ describe('SessionsChronologyRail', () => {
       summaries,
       total: 65,
       loading: false,
-      currentPageIds: new Set<string>(),
       onLocate: () => {},
     });
     // First paint: exactly 60 nodes mounted, plus a "load more" button.
@@ -215,5 +226,61 @@ describe('SessionsChronologyRail', () => {
       e.textContent?.includes('bottom') ?? false,
     );
     expect(reached).toBeTruthy();
+  });
+
+  it('reveals and scrolls the selected node past the render cap', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const summaries = Array.from({ length: 65 }, (_, i) =>
+      mk({ id: `n${i}`, lastActiveAt: now }),
+    );
+    const { container } = renderRail({
+      summaries,
+      total: 65,
+      loading: false,
+      selectedSessionId: 'n64',
+      selectionSeq: 1,
+      onLocate: () => {},
+    });
+    await waitFor(() => expect(container.querySelector('[data-session-node="n64"]')).not.toBeNull());
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.instances).toContain(container.querySelector('[data-session-node="n64"]'));
+  });
+
+  it('unfolds the selected day bucket on a repeated selection request', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const summaries = [
+      mk({ id: 'today', lastActiveAt: now }),
+      mk({ id: 'older', lastActiveAt: now - 2 * DAY }),
+    ];
+    const view = renderRail({
+      summaries,
+      total: 2,
+      loading: false,
+      selectedSessionId: 'older',
+      selectionSeq: 1,
+      onLocate: () => {},
+    });
+    await waitFor(() => expect(view.container.querySelector('[data-session-node="older"]')).not.toBeNull());
+
+    const dayButtons = view.container.querySelectorAll('.sessions-rail-day');
+    expect(dayButtons).toHaveLength(2);
+    fireEvent.click(dayButtons[1]);
+    expect(view.container.querySelector('[data-session-node="older"]')).toBeNull();
+
+    view.rerender(
+      <I18nProvider>
+        <SessionsChronologyRail
+          summaries={summaries}
+          total={2}
+          loading={false}
+          selectedSessionId="older"
+          selectionSeq={2}
+          onLocate={() => {}}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-session-node="older"]')).not.toBeNull());
   });
 });

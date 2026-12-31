@@ -13,6 +13,15 @@ import {
 } from './base.js';
 import { resolveClientModelMeta } from './model-meta.js';
 import { ClientHookStatus } from '../types.js';
+import { AUTO_CONTEXT_WINDOW } from '../../providers/virtual-meta.js';
+
+const CLAUDE_SLOT_ENV: Record<string, { model: string; name?: string; label: string }> = {
+  main: { model: 'ANTHROPIC_MODEL', label: 'main' },
+  opus: { model: 'ANTHROPIC_DEFAULT_OPUS_MODEL', name: 'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME', label: 'Opus' },
+  sonnet: { model: 'ANTHROPIC_DEFAULT_SONNET_MODEL', name: 'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME', label: 'Sonnet' },
+  haiku: { model: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME', label: 'Haiku' },
+  fable: { model: 'ANTHROPIC_DEFAULT_FABLE_MODEL', name: 'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME', label: 'Fable' },
+};
 
 export class ClaudeClientAdapter implements ClientAdapter {
   name = 'claude' as const;
@@ -24,6 +33,19 @@ export class ClaudeClientAdapter implements ClientAdapter {
   /** Claude Code's published releases; the native installer and the npm
    *  package ship the same version numbers. */
   updateSource = { kind: 'npm', package: '@anthropic-ai/claude-code' } as const;
+
+  /** Slot env values a setup leaves untouched but the derived window still reads. */
+  async modelMetadataIds(): Promise<string[]> {
+    const data = safeReadJson(this.getConfigPath());
+    const env = data && typeof data === 'object' && data.env && typeof data.env === 'object'
+      ? data.env as Record<string, unknown>
+      : undefined;
+    if (!env) return [];
+    return Object.values(CLAUDE_SLOT_ENV)
+      .map(({ model }) => env[model])
+      .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+      .map((value) => value.trim());
+  }
 
   getConfigPath(): string {
     const home = os.homedir();
@@ -121,13 +143,8 @@ export class ClaudeClientAdapter implements ClientAdapter {
     // Concrete id → pin via env; 'auto' → clear (the auto policy decides).
     // Slots absent from the record are left untouched (plain `ocr setup` passes none).
     const pinned: string[] = [];
-    const slotEnv: Record<string, { model: string; name?: string; label: string }> = {
-      main: { model: 'ANTHROPIC_MODEL', label: 'main' },
-      opus: { model: 'ANTHROPIC_DEFAULT_OPUS_MODEL', name: 'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME', label: 'Opus' },
-      sonnet: { model: 'ANTHROPIC_DEFAULT_SONNET_MODEL', name: 'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME', label: 'Sonnet' },
-      haiku: { model: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME', label: 'Haiku' },
-      fable: { model: 'ANTHROPIC_DEFAULT_FABLE_MODEL', name: 'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME', label: 'Fable' },
-    };
+    let hasAutoSlot = false;
+    const slotEnv = CLAUDE_SLOT_ENV;
     for (const [slot, { model, name, label }] of Object.entries(slotEnv)) {
       const v = options?.models?.[slot]?.trim();
       if (v === undefined) continue;
@@ -136,6 +153,7 @@ export class ClaudeClientAdapter implements ClientAdapter {
         if (name) data.env[name] = label;
         pinned.push(`${slot}=${v}`);
       } else {
+        hasAutoSlot = true;
         if (data.env[model]) delete data.env[model];
         if (name && data.env[name]) delete data.env[name];
       }
@@ -145,20 +163,30 @@ export class ClaudeClientAdapter implements ClientAdapter {
 
     // Context window hint: the hooked client can't know the real context of
     // dynamically routed models (it would assume Anthropic's native 200K).
-    // The explicit dial wins. Without one, derive the fleet compromise from
-    // the live catalog: the SMALLEST window across the active slots (a mix
-    // of 200K and 1M models compacting at the 1M figure would overflow the
-    // 200K one). Only CONCRETE pinned slots count — 'auto' routes anywhere,
-    // so no single number is truthful for it and none is written.
-    const contextWindow = options?.contextWindow;
-    if (contextWindow && contextWindow > 0) {
-      const cw = String(Math.floor(contextWindow));
+    // The explicit dial wins, capped by auto's declared window when an auto
+    // slot is configured: a larger dial would tell Claude it can send more
+    // than auto guarantees (including a legacy stored 256K default). Without
+    // one, derive the fleet compromise from the declared/catalog windows: the
+    // SMALLEST window across active slots — an explicit `auto` slot
+    // contributes its declared 200K (ADR-0041), so a mix of auto and a 1M pin
+    // compacts at 200K, never at the 1M figure.
+    const requestedContextWindow = options?.contextWindow;
+    const contextWindow = requestedContextWindow && requestedContextWindow > 0
+      ? hasAutoSlot
+        ? Math.min(Math.floor(requestedContextWindow), AUTO_CONTEXT_WINDOW)
+        : Math.floor(requestedContextWindow)
+      : undefined;
+    if (contextWindow) {
+      const cw = String(contextWindow);
       data.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = cw;
       data.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = cw;
     } else {
-      const activeIds = [...new Set(Object.values(slotEnv)
-        .map(({ model }) => data.env[model])
-        .filter((v): v is string => typeof v === 'string' && v !== '' && v !== 'auto'))];
+      const activeIds = [...new Set([
+        ...Object.values(slotEnv)
+          .map(({ model }) => data.env[model])
+          .filter((v): v is string => typeof v === 'string' && v !== ''),
+        ...(hasAutoSlot ? ['auto'] : []),
+      ])];
       const windows = activeIds.length
         ? Object.values(await resolveClientModelMeta(activeIds))
             .map(m => m.contextWindow)

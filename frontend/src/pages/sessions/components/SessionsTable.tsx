@@ -11,7 +11,16 @@ import { SessionRow } from './SessionRow';
  * with `SessionCardList`, so the page wires both views with one object.
  */
 export const SessionsTable: React.FC<SessionListProps> = (props) => {
-  const { rows, collapsedBranches, onToggleBranch, captureOn, empty, highlightSessionId } = props;
+  const {
+    rows,
+    expandedBranches,
+    onToggleBranch,
+    captureOn,
+    empty,
+    highlightSessionId,
+    selectedSessionId,
+    onSelectSession,
+  } = props;
   const { t } = useI18n();
   const actions = pickRowActions(props);
 
@@ -19,9 +28,8 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
     <ScrollTable
       fill
       columns={[
-        { key: 'session', label: t('sessions.thSessionId'), width: COL_W.session },
+        { key: 'session', label: t('sessions.thSession'), width: COL_W.session },
         { key: 'apps', label: t('sessions.thApps'), width: COL_W.apps, align: 'center' },
-        { key: 'model', label: t('sessions.thCurrent'), width: COL_W.model, align: 'center' },
         { key: 'switches', label: t('sessions.thSwitches'), width: COL_W.switches, align: 'center' },
         {
           key: 'turns',
@@ -54,11 +62,13 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
         <SessionRow
           key={row.session.id}
           row={row}
-          collapsedBranches={collapsedBranches}
+          expandedBranches={expandedBranches}
           onToggleBranch={onToggleBranch}
           captureOn={captureOn}
           actions={actions}
           highlight={highlightSessionId === row.session.id}
+          selected={selectedSessionId === row.session.id}
+          onSelect={() => onSelectSession(row.session.id)}
         />
       ))}
     </ScrollTable>

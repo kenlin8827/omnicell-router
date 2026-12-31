@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type SessionRecord } from '../../../lib/api';
-import type { SessionQueryParams } from '../types';
+import { sessionQueryOptionsOf, type SessionQueryParams } from '../types';
 
 /** Background refresh cadence while the page is open. */
 const POLL_INTERVAL_MS = 5000;
@@ -74,15 +74,17 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
         const res = await api.getSessions({
           limit: pageSize,
           offset: (page - 1) * pageSize,
-          q: filter || undefined,
-          apiKey: apiKeyFilter || undefined,
-          client: clientFilter || undefined,
-          tier: tierFilter || undefined,
-          activeAfter: daysFilter ? Date.now() - Number(daysFilter) * 86_400_000 : undefined,
-          hideInternal,
-          hideOneShot,
-          hideSubagents,
-          hasChildren,
+          ...sessionQueryOptionsOf({
+            filter,
+            apiKeyFilter,
+            clientFilter,
+            tierFilter,
+            daysFilter,
+            hideInternal,
+            hideOneShot,
+            hideSubagents,
+            hasChildren,
+          }),
         });
         if (seq !== seqRef.current) return;
         setSessions(res.sessions);

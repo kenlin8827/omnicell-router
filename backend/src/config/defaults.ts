@@ -61,15 +61,49 @@ export const DEFAULT_DEV_CONSOLE_PORT = 5173;
  *
  * Why 30 and not 2 h: a buffered call has NO progress signal, so the wall clock
  * is its only bound — and while it runs it holds the request, a credential's
- * concurrency/quota and the client's patience. A timeout is retriable, so the
- * retry budget multiplies it (`retry.inplace.maxAttempts` + the failover hops
- * ≈ 3 attempts worst case = 90 min for ONE client request). 30 min is already
- * ~3× the ceiling vendors impose on non-stream calls (Anthropic's SDK floors
- * its dynamic timeout at 10 min for a non-streaming large-max_tokens request),
- * so it never truncates a legitimate answer while it still caps a dead socket.
- * Override per provider with `provider.timeoutMs`.
+ * concurrency/quota and the client's patience. A timeout is retriable, so one
+ * attempt cap would be multiplied by the chain: `retry.inplace.budgetMs` stops
+ * a SECOND in-place dial on the same candidate, and `retry.totalBudgetMs`
+ * (this value by default) is the wall-clock ceiling on the whole chain of
+ * candidates, so the hops cannot add up past one attempt's worth. 30 min is
+ * already ~3× the ceiling vendors impose on non-stream calls (Anthropic's SDK
+ * floors its dynamic timeout at 10 min for a non-streaming large-max_tokens
+ * request), so it never truncates a legitimate answer while it still caps a
+ * dead socket. Override per provider with `provider.timeoutMs`.
  */
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
+
+/**
+ * Wall-clock ceiling for ONE request's entire retry chain
+ * (`retry.totalBudgetMs`): every candidate the pool may dial plus their
+ * in-place ladders, measured from the pool's first dial.
+ *
+ * Why it exists: `DEFAULT_PROVIDER_TIMEOUT_MS` bounds one ATTEMPT, and a chain
+ * of N candidates multiplied it into an unbounded client wait — N × 30 min
+ * with no deadline anywhere in the pool.
+ * The in-place budget stops a second dial on the SAME candidate, but every
+ * failover hop is a candidate of its own and kept its own full attempt.
+ *
+ * The FIRST dial is never gated (a budget below one attempt would otherwise
+ * refuse every request); the ceiling only refuses to START another candidate,
+ * and it clamps what is left of each candidate's in-place ladder. Default =
+ * one full provider attempt, so a single slow-but-legitimate answer still fits.
+ */
+export const DEFAULT_RETRY_TOTAL_BUDGET_MS = DEFAULT_PROVIDER_TIMEOUT_MS;
+
+/**
+ * Failover polling window for one request (`retry.failover.windowMs`, 180 s):
+ * the pool keeps walking healthy candidates until one succeeds or this window
+ * expires — there is no attempt-count cap any more. Measured from the pool's
+ * first dial, shared across the lite-lead cascade and the direct path, and
+ * clamped into the request ceiling `retry.totalBudgetMs` (the effective pool
+ * deadline is the earlier of the two). Like `totalBudgetMs`, the window only
+ * refuses to START another candidate; an in-flight dial stays bounded by the
+ * provider timeout.
+ */
+export const DEFAULT_FAILOVER_WINDOW_MS = 180_000;
+export const FAILOVER_WINDOW_MIN_MS = 1_000;
+export const FAILOVER_WINDOW_MAX_MS = 900_000;
 
 /**
  * STREAMED provider call (`createStream`) wall-clock cap when
@@ -92,6 +126,44 @@ export const DEFAULT_STREAM_TIMEOUT_MS = 60 * 60 * 1000;
  * Override per provider with `provider.streamIdleTimeoutMs`.
  */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
+
+/**
+ * Wall-clock ceiling for the in-place retry ladder on ONE candidate model
+ * (`retry.inplace.budgetMs`), measured from that candidate's first dial.
+ *
+ * Why a clock and not just an attempt count: `retry.inplace.maxAttempts` caps
+ * how many times we re-dial, but says nothing about how long the FAILED dial
+ * already took. `network_timeout` is an in-place-retriable cause and the
+ * buffered cap above is 30 minutes, so an attempt-count-only rule re-pays a
+ * half-hour timeout before a candidate that may answer in one second is ever
+ * tried. A guess is cheap only while the attempt was cheap — once the budget
+ * is spent, the next step has to be a different candidate.
+ *
+ * 2 s is the shape of a fast 503 (the endpoint ANSWERED — it refused), so the
+ * ladder still gets its short retries and the KV cache stays usable. A
+ * provider-STATED wait (`Retry-After`) is not a guess and is bounded by
+ * `retry.inplace.maxRateLimitWaitMs` instead; the budget only asks that it was
+ * not already blown before the failure.
+ */
+export const DEFAULT_INPLACE_RETRY_BUDGET_MS = 2_000;
+
+/**
+ * Extra in-place retry attempts on ONE candidate model
+ * (`retry.inplace.maxAttempts`, default 2) — e.g. a transient 503 is retried
+ * twice with exponential backoff before the pool moves to the next candidate.
+ * Applies uniformly to every candidate (no last-hope widening): the operator's
+ * configured count is the exact count. Bounded by
+ * `retry.inplace.budgetMs` and the pool deadline.
+ */
+export const DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS = 2;
+export const INPLACE_RETRY_MAX_ATTEMPTS_MAX = 10;
+
+/** Base backoff for the in-place ladder (`retry.inplace.backoffMs`, default
+ *  200 ms): `backoffMs * 2^attempt + jitter`. */
+export const DEFAULT_INPLACE_RETRY_BACKOFF_MS = 200;
+export const INPLACE_RETRY_BACKOFF_MAX_MS = 10_000;
+/** Jitter added to the in-place backoff (`retry.inplace.jitterMs`, default 100 ms). */
+export const DEFAULT_INPLACE_RETRY_JITTER_MS = 100;
 
 /**
  * Synthetic health-probe wall-clock bound (backend/src/resilience/health-prober.ts).
@@ -123,7 +195,7 @@ export const DEFAULT_QUOTA_PROBE_TIMEOUT_MS = 10_000;
  * cap (session / weekly / monthly) moves as the account spends, not per
  * second, and the vendor's own usage surfaces are not real-time either; 5 min
  * keeps the badge honest without turning the scheduler into a poller that the
- * upstream rate-limits (a 429 pauses the WHOLE engine, ADR-0009 §7).
+ * upstream rate-limits (a 429 gates that provider only, ADR-0009 §7).
  *
  * Per-entry `cacheTtlMs` overrides this (clamped [1 min, 24 h]); code adapters
  * use it as their default.
@@ -139,7 +211,7 @@ export const DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS = 2 * 60_000;
 
 /**
  * Quota scheduler tick (how often the due list is checked) when
- * `quota.intervalMs` is unset. The tick does NOT probe every pair — a pair is
+ * `quota.intervalMs` is unset. The tick does NOT probe every credential — one is
  * probed only when its own cacheTtl has elapsed — so 30 s buys finer due-date
  * granularity (relevant at the 1 min floor) at no upstream cost. It is
  * deliberately separate from `DEFAULT_PROBE_INTERVAL_MS`, which the active
@@ -241,14 +313,17 @@ export const DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES = 1_048_576;
  *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_RETENTION_DAYS. */
 export const DEFAULT_RETENTION_DAYS = 30;
 
-/** `tracePersist.maxTotalMB` budget (30 d of per-request trace rows).
- *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
-export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+/** `tracePersist.maxTotalMB` budget for the per-env trace database (3 GiB;
+ *  the sweep gauges the database's allocated bytes and trims the oldest trace
+ *  rows once exceeded). Mirrors frontend
+ *  `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 3072;
 
-/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts). The ring
- *  feeds the console session/traces lists before the SQLite replay; 20 000 rows
- *  cover the 30-day retention window without evicting a busy day. Boot replay
- *  loads this many newest persisted traces. */
+/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts): the hot
+ *  cache and boot-replay window (this many newest persisted traces). It is NOT
+ *  the history boundary — session rosters, per-session traces, aggregates and
+ *  paged queries read the durable store, so a store larger than this window
+ *  never shrinks what the console lists. */
 export const TRACE_RING_CAPACITY = 20_000;
 /** Durable hourly usage rollup retention (calendar heatmap & long-range usage). */
 export const DEFAULT_USAGE_ROLLUP_RETENTION_DAYS = 366;
@@ -730,8 +805,21 @@ export const INGRESS_PROXY_START_RETRY_STEADY_MS = 60_000;
  */
 export const PORT_HOLDER_LOOKUP_TIMEOUT_MS = 10_000;
 
-/** Routing judge timeout when `judge.timeoutMs` is unset. */
+/**
+ * Routing judge timeout when `judge.timeoutMs` is unset. It is the WHOLE
+ * candidate chain's deadline, not a per-model wait (ADR-0001 §4): a slow
+ * candidate burns shared budget, so the chain can only cost what a single
+ * model already could.
+ */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
+
+/**
+ * Remaining budget below which the routing judge stops trying further
+ * candidates (ADR-0001 §4). A dial that cannot answer inside this window is
+ * guaranteed to be abandoned at the deadline — it would spend upstream tokens
+ * for an outcome nobody consumes, and the outer request is already waiting.
+ */
+export const JUDGE_MIN_ATTEMPT_MS = 1000;
 
 /**
  * Judge adoption floor when `judge.adoptThreshold` is unset: a judge answer
@@ -771,6 +859,37 @@ export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
+
+/**
+ * Candidate ceiling for the `POST /v1/systemone` chain (ADR-0008 §7). A tier
+ * alias can stand for forty-odd pool members and one converted decision dial may
+ * run minutes, so an unbounded walk would hunt a decision for hours on a client
+ * that wanted an answer. Past the fourth candidate nothing is being rescued.
+ */
+export const SYSTEMONE_MAX_ATTEMPTS = 4;
+
+/**
+ * Whole-chain budget for the decision surface when `systemone.timeoutMs` is unset.
+ * The gateway's own inbound request bound is the honest number: a chain longer
+ * than that is one the client socket would not have survived anyway, so the
+ * default neither adds a hang nor cuts a dial that could still answer.
+ */
+export const DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS = SERVER_REQUEST_TIMEOUT_MS;
+
+/** Floor for `systemone.timeoutMs`: a budget under half a second cannot carry one
+ *  decision dial, so a typo'd single digit is read as the floor, not as abort. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MIN_MS = 250;
+
+/** Ceiling for `systemone.timeoutMs`: past fifteen minutes a chain is a hang. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 15 * 60 * 1000;
+
+/**
+ * Extra room the console's System One probe adds on top of the chain budget it is
+ * probing: the surface answers its own verdict AT that deadline, and the probe is a
+ * loopback HTTP call that still has to read the answer. A bigger grace is the probe
+ * inventing a second, shorter deadline for a walk it does not own.
+ */
+export const SYSTEMONE_PROBE_GRACE_MS = 5_000;
 
 /** Console decider-call hard deadline (smart assign, combo regrouping)
  *  — a dead upstream must never hang an admin request. */
@@ -923,6 +1042,13 @@ export const FOLLOW_CATALOG_POOL_DEBOUNCE_MS = 2_000;
 
 /** Default for `client.autoResyncFollowCatalogs` — lazy-operator default ON. */
 export const DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS = true;
+
+/**
+ * Client context-window override older console builds stamped for an untouched
+ * picker (256K default); normalized to `AUTO_CONTEXT_WINDOW` on read/replay
+ * (ADR-0041). Mirror: frontend/src/lib/defaults.ts.
+ */
+export const PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT = 262_144;
 
 
 /**

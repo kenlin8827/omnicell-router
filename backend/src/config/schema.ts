@@ -24,8 +24,10 @@
  *     value cleaners — migrations move shapes, never enforce semantics.
  *   - Writers ALWAYS emit the current version (a save upgrades the file).
  *     There is no inverse migration: the previous version's shadow file is a
- *     forward-only PROJECTION of the current shape through that version's own
- *     layout table (`projectDiskToPreviousVersion`).
+ *     forward-only layout PROJECTION of the current shape through that
+ *     version's own layout table (`projectDiskToPreviousVersion`), plus any
+ *     narrow value back-projection a migration step declares for a token it
+ *     renamed (`Migration.projectBack`).
  *   - A file authored against a NEWER schema than this build takes the boot
  *     recovery path first (`upgradeConfigFile` restores the newest per-version
  *     snapshot this build can read and keeps the newer file); with no such
@@ -56,8 +58,11 @@ import { migrationV19ToV20, SECTION_MOVES_V20 } from './migrations/v19-to-v20.js
 import { migrationV20ToV21, SECTION_MOVES_V21 } from './migrations/v20-to-v21.js';
 import { migrationV21ToV22, SECTION_MOVES_V22 } from './migrations/v21-to-v22.js';
 import { migrationV22ToV23, SECTION_MOVES_V23 } from './migrations/v22-to-v23.js';
-import { migrationV23ToV24, SECTION_MOVES_V24, type DiskConfigV24 } from './migrations/v23-to-v24.js';
-import { migrationV24ToV25, SECTION_MOVES_V25, type DiskConfigV25 } from './migrations/v24-to-v25.js';
+import { migrationV23ToV24, SECTION_MOVES_V24 } from './migrations/v23-to-v24.js';
+import { migrationV24ToV25, SECTION_MOVES_V25 } from './migrations/v24-to-v25.js';
+import { migrationV25ToV26, SECTION_MOVES_V26 } from './migrations/v25-to-v26.js';
+import { migrationV26ToV27, SECTION_MOVES_V27 } from './migrations/v26-to-v27.js';
+import { migrationV27ToV28, SECTION_MOVES_V28, type DiskConfigV28 } from './migrations/v27-to-v28.js';
 import {
   getPath,
   setPath,
@@ -68,16 +73,16 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 25;
+export const SCHEMA_VERSION = 28;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV25;
+export type DiskConfig = DiskConfigV28;
 
 /**
  * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
  * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V25;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V28;
 
 /**
  * Per-version layout tables, indexed by the version they describe (v0 has
@@ -85,7 +90,9 @@ const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V25;
  * its frozen migration file, so the current build can PROJECT its disk shape
  * back to the previous version without an inverse migration: the downgrade
  * shadow writes `config.yaml.v<current-1>` from the CURRENT runtime values
- * through the previous table.
+ * through the previous table. A step that renamed a value token may also
+ * declare `projectBack` to restore the token the previous build reads; layout
+ * projection never becomes a full inverse migration.
  */
 const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> = [
   undefined,
@@ -114,6 +121,9 @@ const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> =
   SECTION_MOVES_V23,
   SECTION_MOVES_V24,
   SECTION_MOVES_V25,
+  SECTION_MOVES_V26,
+  SECTION_MOVES_V27,
+  SECTION_MOVES_V28,
 ];
 
 export interface PreviousVersionProjection {
@@ -126,25 +136,26 @@ export interface PreviousVersionProjection {
 
 /**
  * Project a CURRENT-version disk shape back to the immediately previous
- * schema (ADR-0016 §2). Round-trips through the runtime flat shape, so no
- * inverse migration exists or can drift: the previous version's own layout
- * table decides which paths survive. Returns null when there is no previous
- * schema (v1).
+ * schema (ADR-0016 §2). Round-trips through the runtime flat shape, so the
+ * previous version's own layout table decides which paths survive; a narrow
+ * step-owned `projectBack` hook restores renamed value tokens the previous
+ * build's reader understands. Returns null when there is no previous schema
+ * (v1).
  */
 export function projectDiskToPreviousVersion(disk: Record<string, unknown>): PreviousVersionProjection | null {
   const version = SCHEMA_VERSION - 1;
   const moves = LAYOUT_BY_VERSION[version];
   if (!moves) return null;
-  // v24 cannot express modelRules or named endpoints. Labeling these v24
+  // v27 cannot express modelRules or named endpoints. Labeling these v27
   // would make an old build silently pick a different egress.
-  // Keep the real v24 snapshot instead of inventing an inverse migration.
+  // Keep the real v27 snapshot instead of inventing an inverse migration.
   const proxy = getPath(disk, 'upstream.proxy');
-  if (version === 24 && proxy && typeof proxy === 'object' && !Array.isArray(proxy)) {
+  if (version === 27 && proxy && typeof proxy === 'object' && !Array.isArray(proxy)) {
     const row = proxy as Record<string, unknown>;
     const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
     if (nonempty(row.modelRules) || nonempty(row.endpoints) || nonempty(row.routes)) return null;
     // A current table explicitly overrides old list fields, even if it is
-    // empty. A v24 reader would instead apply those fields.
+    // empty. A v27 reader would instead apply those fields.
     if ('modelRules' in row && (nonempty(row.includes) || nonempty(row.excludes))) return null;
     const mihomo = row.mihomo;
     if (row.mode === 'url' && mihomo && typeof mihomo === 'object' && !Array.isArray(mihomo)
@@ -152,10 +163,13 @@ export function projectDiskToPreviousVersion(disk: Record<string, unknown>): Pre
   }
   const flat = toRuntimeConfigWith(LATEST_LAYOUT, disk);
   const projected = toDiskConfigWith(moves, flat);
+  const projectedDisk: Record<string, unknown> = { schemaVersion: version, ...projected };
+  const step = MIGRATIONS.find((m) => m.from === version);
+  const diskWithValues: Record<string, unknown> = step?.projectBack ? step.projectBack(projectedDisk) : projectedDisk;
   const expressible = new Set(moves.map(([diskPath]) => diskPath));
   return {
     version,
-    disk: { schemaVersion: version, ...projected },
+    disk: { schemaVersion: version, ...diskWithValues },
     dropped: LATEST_LAYOUT.map(([diskPath]) => diskPath).filter((p) => !expressible.has(p)),
   };
 }
@@ -196,6 +210,12 @@ export interface Migration {
   warn: string[];
   /** Pure disk-shape transform. Frozen after release. */
   migrate: (disk: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * Optional value back-projection for the downgrade shadow (ADR-0016 §2):
+   * map a token this step renamed back to the spelling the previous build
+   * reads. Pure and step-owned; shape stays the layout table's job.
+   */
+  projectBack?: (disk: Record<string, unknown>) => Record<string, unknown>;
 }
 
 /**
@@ -229,6 +249,9 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV22ToV23,
   migrationV23ToV24,
   migrationV24ToV25,
+  migrationV25ToV26,
+  migrationV26ToV27,
+  migrationV27ToV28,
 ];
 
 /** Runtime flat config → current-version disk shape. */

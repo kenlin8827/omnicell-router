@@ -18,6 +18,10 @@ export type DialogProps = {
   headerActions?: React.ReactNode;
   /** Scrollable body. */
   children: React.ReactNode;
+  /** Footer content rendered in place of the left/right split — the whole
+   *  footer row is handed to one component (e.g. the handoff bar, which lays
+   *  its own groups out left/right). */
+  footer?: React.ReactNode;
   /** Footer left slot (destructive / "restore defaults"). */
   footerLeft?: React.ReactNode;
   /** Footer right slot (cancel / save). */
@@ -59,6 +63,7 @@ export const Dialog: React.FC<DialogProps> = ({
   subtitle,
   headerActions,
   children,
+  footer,
   footerLeft,
   footerRight,
   onClose,
@@ -199,7 +204,7 @@ export const Dialog: React.FC<DialogProps> = ({
         >
           {children}
         </div>
-        {footerLeft || footerRight ? (
+        {footer || footerLeft || footerRight ? (
           // The two slots may WRAP onto separate rows: a footer with a long label
           // plus a picker plus a primary button cannot fit one line on a narrow
           // viewport, and forcing it produced a button pushed past the card's
@@ -216,10 +221,14 @@ export const Dialog: React.FC<DialogProps> = ({
               minWidth: 0,
             }}
           >
-            {footerLeft ? <div style={{ marginRight: 'auto', minWidth: 0, maxWidth: '100%' }}>{footerLeft}</div> : null}
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, maxWidth: '100%' }}>
-              {footerRight}
-            </div>
+            {footer ?? (
+              <>
+                {footerLeft ? <div style={{ marginRight: 'auto', minWidth: 0, maxWidth: '100%' }}>{footerLeft}</div> : null}
+                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, maxWidth: '100%' }}>
+                  {footerRight}
+                </div>
+              </>
+            )}
           </div>
         ) : null}
       </div>

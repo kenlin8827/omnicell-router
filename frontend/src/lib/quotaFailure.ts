@@ -3,12 +3,12 @@ import type { CredentialQuotaView } from './api';
 /**
  * Sync-failure presentation — the honest answer to "covered, but empty".
  *
- * WORDING: user-facing text says SYNC, never "probe" (see `quotaPage.refreshPair`
+ * WORDING: user-facing text says SYNC, never "probe" (see `quotaPage.refreshCredential`
  * in `i18n/types.ts`). The backend mechanism is still called a prober and its
  * closed reason vocabulary is `QuotaProbeFailure`, so identifiers and the
  * `reason` tokens below keep that spelling — only the rendered words changed.
  *
- * A covered pair with no numbers is NOT necessarily "waiting for its first
+ * A covered credential with no numbers is NOT necessarily "waiting for its first
  * sync": the last attempt may have been rejected by the upstream (dead key →
  * 401), refused at plan level (MiniMax `base_resp.status_code: 2062`, Zhipu
  * `success: false`), or not parseable into windows at all. The backend keeps
@@ -77,7 +77,7 @@ export function failureVerdict(failure: NonNullable<CredentialQuotaView['lastFai
  * conclusion, then the upstream's own sentence as EVIDENCE (verbatim, never
  * translated), then the status/code only when the upstream said nothing at all
  * — a 200 that carries the answer needs no status decoration. Null when the
- * pair has no failure record (never attempted, or the last attempt succeeded).
+ * credential has no failure record (never attempted, or the last attempt succeeded).
  */
 export function failureCaption(quota: CredentialQuotaView | undefined, t: TFn): string | null {
   const failure = quota?.lastFailure;
@@ -92,7 +92,7 @@ export function failureCaption(quota: CredentialQuotaView | undefined, t: TFn): 
 }
 
 /**
- * The "these numbers are the last good read" prefix, used where a failing pair
+ * The "these numbers are the last good read" prefix, used where a failing credential
  * still shows meters (`quotaPage.staleNumbers`). Null when there is nothing to
  * qualify. Kept next to the caption so both read the same timestamp.
  */
@@ -102,7 +102,7 @@ export function staleNumbersPrefix(quota: CredentialQuotaView | undefined, t: TF
   return t('quotaPage.staleNumbers', { when: fmt(Date.now() - failure.at) });
 }
 
-/** Localized state word for the badge pill: a pair whose covered-but-empty
+/** Localized state word for the badge pill: a credential whose covered-but-empty
  *  state has a recorded verdict reads "sync failed", never "unverified". */
 export function quotaStateWord(quota: CredentialQuotaView, t: TFn): string {
   if (quota.badge === 'probed') return t('quotaPage.stateProbed');
@@ -113,10 +113,10 @@ export function quotaStateWord(quota: CredentialQuotaView, t: TFn): string {
 
 /**
  * Sync-failure verdict shared by every quota surface (page directory, page
- * summary strip, sidebar peek): a stale snapshot, or a covered pair whose
- * last sync has a recorded upstream verdict (dead key, plan refusal,
+ * summary strip, sidebar peek): a stale snapshot, or a covered credential
+ * whose last sync has a recorded upstream verdict (dead key, plan refusal,
  * network). The status segments use it to split the directory; urgency
- * ranking sinks such pairs independently.
+ * ranking sinks such credentials independently.
  */
 export function quotaSyncFailed(quota: CredentialQuotaView | undefined): boolean {
   return quota?.badge === 'stale' || (quota?.badge === 'unverified' && !!quota.lastFailure);

@@ -6,6 +6,7 @@ import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js
 import { isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import type { ModelAccessConfig } from '../config/types.js';
 import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/router.js';
+import { resolveModelReasoning } from './reasoning-ladder.js';
 
 /**
  * Capability envelope for VIRTUAL model refs (auto* aliases, tier aliases,
@@ -18,8 +19,9 @@ import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/route
  *    (`VIRTUAL_CONTEXT_WINDOWS`, ADR-0041) — a property of the rung, not a
  *    min over whatever members currently populate it; combos keep the safe
  *    MIN across members (any member overflowing breaks the request);
- *  - image input: claimed only when EVERY member declares it (a
- *    vision-incapable failover member would 400 the attachment);
+ *  - image input: claimed when ANY accessible member declares it (ADR-0064
+ *    routes media requests only to capable members, so a text-only failover
+ *    member must not hide a vision-capable pool);
  *  - pricing: the chain-order LEADER (first member of the first tier in
  *    ladder order / first config-ordered combo member — the member that
  *    serves the request under priority selection);
@@ -93,9 +95,11 @@ export function modelsDevBlock(cat: CatalogModel): Record<string, unknown> {
 
 /**
  * models.dev-shaped capability block for a VIRTUAL ref from its envelope:
- * `reasoning:true` + the full effort ladder (the gateway clamps per request —
- * X-OCR-Thinking-* reports the truth), intersection tool/temperature/
- * structured-output flags, and min limits / leader cost from the members.
+ * a non-empty ref carries `reasoning:true` + the full effort ladder (the
+ * gateway clamps per request — X-OCR-Thinking-* reports the truth), union
+ * media/tool/structured-output flags, conservative temperature, and min
+ * limits / leader cost from the members. An empty alias keeps only its
+ * declared window and states no invented capabilities.
  */
 export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unknown> {
   const input = env.inputModalities && env.inputModalities.length > 0
@@ -106,8 +110,14 @@ export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unkn
     : ['text'];
   return {
     ...(env.imageInput || input.includes('image') ? { attachment: true } : {}),
-    reasoning: true,
-    reasoning_options: [{ type: 'effort', values: [...EFFORT_LADDER] }],
+    // An empty virtual ref has no routeable member to clamp against; its
+    // declared window still publishes, but a thinking claim would be invented.
+    ...(env.memberCount > 0
+      ? {
+          reasoning: true,
+          reasoning_options: [{ type: 'effort', values: [...EFFORT_LADDER] }],
+        }
+      : {}),
     ...(env.toolCall ? { tool_call: true } : {}),
     ...(env.temperature ? { temperature: true } : {}),
     ...(env.structuredOutput ? { structured_output: true } : {}),
@@ -133,8 +143,9 @@ export const TIER_LADDER: readonly TierLevel[] = ['lite', 'plus', 'pro', 'ultra'
  *
  * A member whose real window is SMALLER than its rung's declared window is an
  * operator configuration error (the console flags it on save); the gateway
- * never silently truncates or rewrites the declaration, and an upstream
- * overflow is relayed as the failure it is.
+ * never silently truncates or rewrites the declaration. An upstream overflow
+ * is relayed as the failure it is, except on the auto/cost lite-lead path,
+ * where context overflow escalates to the escalation tail (ADR-0041).
  */
 export const VIRTUAL_CONTEXT_WINDOWS: Record<TierLevel, number> = {
   lite: 128_000,
@@ -143,10 +154,13 @@ export const VIRTUAL_CONTEXT_WINDOWS: Record<TierLevel, number> = {
   ultra: 1_000_000,
 };
 
-/** `auto` may land on any rung, so its declared window is the smallest one. */
-export const AUTO_CONTEXT_WINDOW: number = Math.min(
-  ...TIER_LADDER.map((tier) => VIRTUAL_CONTEXT_WINDOWS[tier])
-);
+/**
+ * `auto` declares the plus rung. Its default smart path serves plus (the judge
+ * only raises above it), and the cost-mode lite anchor escalates an overflowing
+ * request to the escalation tier (plus under the cost ceiling) instead of
+ * leaving a 128K window under a 200K declaration.
+ */
+export const AUTO_CONTEXT_WINDOW: number = VIRTUAL_CONTEXT_WINDOWS.plus;
 
 /** Declared window for a tier alias or `auto`; undefined for any other id. */
 export function virtualContextWindow(alias: string): number | undefined {
@@ -196,6 +210,202 @@ export function pricingFromCost(cost: CatalogCost | undefined): ModelPricing | u
   };
 }
 
+/** Positive finite value only — absent/invalid stays absent, never 0. */
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** Registration input/output modality arrays are declarations only when non-empty. */
+function declaredModalities<T>(value: readonly T[] | undefined): T[] | undefined {
+  return Array.isArray(value) && value.length > 0 ? [...value] : undefined;
+}
+
+/**
+ * One member's effective facts, registration first with the catalog as
+ * fallback. This ONE rule is shared by the virtual envelopes, client-hook
+ * metadata, `/v1/models`, and the gateway capability map: a registration is
+ * live truth (operator/plugin facts), the catalog only fills what it leaves
+ * undeclared. Explicit registration modalities override the catalog's
+ * `attachment` fact; an explicit catalog `reasoning: false` still wins over a
+ * ladder (handled by capability readers).
+ */
+export interface ResolvedModelFacts {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  inputModalities?: ModalityInput[];
+  outputModalities?: ModalityOutput[];
+  imageInput?: boolean;
+  toolCall?: boolean;
+  structuredOutput?: boolean;
+  temperature?: boolean;
+  pricing?: ModelPricing;
+}
+
+export function resolveModelFacts(
+  reg: ModelRegistration | undefined,
+  cat: CatalogModel | undefined
+): ResolvedModelFacts {
+  const regInput = declaredModalities(reg?.modalities?.input) as ModalityInput[] | undefined;
+  const regOutput = declaredModalities(reg?.modalities?.output) as ModalityOutput[] | undefined;
+  const catInput = Array.isArray(cat?.modalities?.input)
+    ? (cat!.modalities!.input as ModalityInput[])
+    : undefined;
+  const catOutput = Array.isArray(cat?.modalities?.output)
+    ? (cat!.modalities!.output as ModalityOutput[])
+    : undefined;
+
+  let inputModalities: ModalityInput[] | undefined;
+  if (regInput) {
+    inputModalities = regInput;
+  } else if (cat) {
+    const set = new Set<ModalityInput>(catInput ?? []);
+    if (cat.attachment === true) set.add('image');
+    if (set.size > 0) inputModalities = [...set];
+  }
+
+  const outputModalities = regOutput ?? (catOutput ? [...catOutput] : undefined);
+
+  let imageInput: boolean | undefined;
+  if (regInput) {
+    imageInput = regInput.includes('image');
+  } else if (cat) {
+    if (cat.attachment === true) imageInput = true;
+    else if (catInput !== undefined) imageInput = catInput.includes('image');
+    else if (cat.attachment === false) imageInput = false;
+  }
+
+  const contextWindow = positiveNumber(reg?.contextWindow) ?? positiveNumber(cat?.limit?.context);
+  const maxOutputTokens = resolvedOutputCap(reg?.maxOutputTokens, cat);
+  const toolCall = reg?.toolCall ?? cat?.tool_call;
+  const structuredOutput = reg?.structuredOutput ?? cat?.structured_output;
+  const temperature = reg?.temperature ?? cat?.temperature;
+  const pricing = reg?.pricing ?? pricingFromCost(cat?.cost);
+
+  return {
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+    ...(imageInput !== undefined ? { imageInput } : {}),
+    ...(toolCall !== undefined ? { toolCall } : {}),
+    ...(structuredOutput !== undefined ? { structuredOutput } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(pricing ? { pricing } : {}),
+  };
+}
+
+/**
+ * models.dev-shaped block for a CONCRETE registration (and its optional
+ * catalog row): catalog fields are preserved, registration facts overlay
+ * them. The pure catalog-only projection stays `modelsDevBlock(cat)` so the
+ * catalog parity contract is untouched; variants call this with their base
+ * registration and then pin `reasoning: false` / their effort table.
+ */
+export function registrationModelsDevBlock(
+  reg: ModelRegistration,
+  cat: CatalogModel | undefined
+): Record<string, unknown> {
+  const block: Record<string, unknown> = cat ? modelsDevBlock(cat) : {};
+  const facts = resolveModelFacts(reg, cat);
+  const regInput = declaredModalities(reg.modalities?.input) as ModalityInput[] | undefined;
+  const regOutput = declaredModalities(reg.modalities?.output) as ModalityOutput[] | undefined;
+
+  // Limits: registration context/output win, positive finite only; preserve
+  // catalog `limit.input` and any other catalog limit keys.
+  const limit: Record<string, unknown> = cat?.limit ? { ...cat.limit } : {};
+  if (facts.contextWindow !== undefined) limit.context = facts.contextWindow;
+  else delete limit.context;
+  if (facts.maxOutputTokens !== undefined) limit.output = facts.maxOutputTokens;
+  else delete limit.output;
+  if (Object.keys(limit).length > 0) block.limit = limit;
+  else delete block.limit;
+
+  // Modalities: each axis resolves registration first with catalog fallback;
+  // the resolved facts also reconcile catalog `attachment:true` with a source
+  // modality list that omitted `image`. An explicit registration input array
+  // settles the `attachment` image flag.
+  {
+    const input = regInput ?? facts.inputModalities;
+    const output = regOutput ?? facts.outputModalities;
+    if (input || output) {
+      block.modalities = {
+        ...(input ? { input: [...input] } : {}),
+        ...(output ? { output: [...output] } : {}),
+      };
+    } else {
+      delete block.modalities;
+    }
+    if (regInput) block.attachment = regInput.includes('image');
+  }
+
+  if (facts.toolCall !== undefined) block.tool_call = facts.toolCall;
+  if (facts.temperature !== undefined) block.temperature = facts.temperature;
+  if (facts.structuredOutput !== undefined) block.structured_output = facts.structuredOutput;
+
+  // Registration price wins entirely (never leak a stale catalog cache rate);
+  // without one, the catalog cost block stays verbatim.
+  if (reg.pricing) {
+    block.cost = {
+      input: reg.pricing.input,
+      output: reg.pricing.output,
+      cache_read: reg.pricing.cacheRead,
+      ...(reg.pricing.cacheWrite !== undefined ? { cache_write: reg.pricing.cacheWrite } : {}),
+    };
+  }
+
+  const reasoning = resolveModelReasoning(reg, cat);
+  const supported = reasoning.supported;
+  const explicitEmptyRegLadder =
+    Array.isArray(reg.supportedReasoningEfforts) && reg.supportedReasoningEfforts.length === 0;
+  if (!cat) {
+    // No catalog row: registration facts are the whole declaration. Publish a
+    // real boolean (never the old array/undefined shape) and the resolved
+    // effort ladder as a models.dev option row.
+    block.reasoning = reasoning.thinking === true;
+    if (reasoning.picker && supported) {
+      block.reasoning_options = [{ type: 'effort', values: [...supported] }];
+    }
+  } else if (block.reasoning === false) {
+    // An explicit catalog `reasoning:false` is never overridden by registration
+    // effort facts — and a false declaration never carries a level table.
+    delete block.reasoning_options;
+  } else {
+    // Catalog left reasoning unstated or stated it reasons: fill a positive
+    // resolution, and let the resolved ladder replace a stale catalog table
+    // (including one that named a forbidden `none`).
+    if (block.reasoning === undefined && reasoning.thinking === true) {
+      block.reasoning = true;
+    }
+    if (reasoning.picker && supported) {
+      block.reasoning_options = [{ type: 'effort', values: [...supported] }];
+    } else if (reg.reasoningDisableable === false || reasoning.alwaysThinks) {
+      // Registration/catalog always-think fact: strip `none` and a toggle,
+      // keeping the remaining declared levels.
+      const rows = Array.isArray(block.reasoning_options)
+        ? (block.reasoning_options as Array<{ type?: string; values?: unknown[] }>)
+        : undefined;
+      if (rows) {
+        const filtered = rows
+          .filter((row) => row?.type !== 'toggle')
+          .map((row) =>
+            row?.type === 'effort' && Array.isArray(row.values)
+              ? { ...row, values: row.values.filter((value) => value !== 'none') }
+              : row
+          )
+          .filter((row) => !(row?.type === 'effort' && Array.isArray(row.values) && row.values.length === 0));
+        if (filtered.length > 0) block.reasoning_options = filtered;
+        else delete block.reasoning_options;
+      }
+    } else if (explicitEmptyRegLadder) {
+      // An explicit registration empty ladder is a declaration ("no levels"),
+      // not a missing fact to backfill from the catalog table.
+      delete block.reasoning_options;
+    }
+  }
+
+  return block;
+}
+
 /**
  * One member's effective output cap: the registration's declared cap wins,
  * falling back to the catalog `limit.output`. Positive finite values only —
@@ -205,55 +415,55 @@ export function resolvedOutputCap(
   registrationMaxOutputTokens: number | undefined,
   cat: CatalogModel | undefined
 ): number | undefined {
-  for (const value of [registrationMaxOutputTokens, cat?.limit?.output]) {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
-  }
-  return undefined;
+  return positiveNumber(registrationMaxOutputTokens) ?? positiveNumber(cat?.limit?.output);
 }
 
-/** Common math: safe-min limits, intersection image, leader pricing/name.
+/** Common math: safe-min limits, union media/tool flags, conservative
+ *  temperature intersection, leader pricing/name.
  *  `declaredContextWindow` overrides the safe-min context for refs whose
  *  window is a declaration (tier aliases / `auto`, ADR-0041). */
 const ALL_INPUT_MODALITIES: readonly ModalityInput[] = ['text', 'image', 'audio', 'video', 'pdf'];
 const ALL_OUTPUT_MODALITIES: readonly ModalityOutput[] = ['text', 'image', 'audio'];
 
 function envelopeOf(
-  memberCats: CatalogModel[],
-  outputCaps: number[],
-  leaderCat: CatalogModel | undefined,
-  leaderPricing: ModelRegistration['pricing'] | undefined,
+  memberFacts: ResolvedModelFacts[],
+  leaderFacts: ResolvedModelFacts | undefined,
+  leaderName: string | undefined,
   fallbackCount: number,
   declaredContextWindow?: number
 ): VirtualEnvelope {
-  const contexts = memberCats.map((c) => c.limit?.context).filter((n): n is number => typeof n === 'number' && n > 0);
-  const outputs = outputCaps.filter((n) => typeof n === 'number' && n > 0);
+  const contexts = memberFacts
+    .map((f) => f.contextWindow)
+    .filter((n): n is number => typeof n === 'number' && n > 0);
+  const outputs = memberFacts
+    .map((f) => f.maxOutputTokens)
+    .filter((n): n is number => typeof n === 'number' && n > 0);
   // Pre-pool capability routing (ADR-0064) ensures media/tool/structured-output
   // requests only route to capable members, so virtual rows advertise the UNION
   // of their accessible members' declared capabilities (never hiding vision
   // just because one text-only member shares the pool). `temperature` stays
   // conservative (intersection) because an unsupported param is stripped per model.
-  const inputModalities = memberCats.length > 0
+  const inputModalities = memberFacts.length > 0
     ? ALL_INPUT_MODALITIES.filter((mod) =>
         mod === 'text' ||
-        memberCats.some(
-          (c) =>
-            (mod === 'image' && c.attachment === true) ||
-            (Array.isArray(c.modalities?.input) && c.modalities!.input!.includes(mod)),
+        memberFacts.some(
+          (f) =>
+            (mod === 'image' && f.imageInput === true) ||
+            (f.inputModalities?.includes(mod) ?? false),
         ))
     : [];
-  const outputModalities = memberCats.length > 0
+  const outputModalities = memberFacts.length > 0
     ? ALL_OUTPUT_MODALITIES.filter((mod) =>
         mod === 'text' ||
-        memberCats.some((c) => Array.isArray(c.modalities?.output) && c.modalities!.output!.includes(mod)))
+        memberFacts.some((f) => f.outputModalities?.includes(mod) ?? false))
     : [];
   const anyImage = inputModalities.includes('image');
-  const some = (pick: (c: CatalogModel) => boolean | undefined) =>
-    memberCats.length > 0 && memberCats.some((c) => pick(c) === true);
-  const all = (pick: (c: CatalogModel) => boolean | undefined) =>
-    memberCats.length > 0 && memberCats.every((c) => pick(c) === true);
-  // Cost fallback and display name bind to the true chain-order LEADER (by
-  // identity), never to "the first member that happens to have a record".
-  const pricing = leaderPricing ?? pricingFromCost(leaderCat?.cost);
+  const some = (pick: (f: ResolvedModelFacts) => boolean | undefined) =>
+    memberFacts.length > 0 && memberFacts.some((f) => pick(f) === true);
+  // Every member must explicitly allow temperature — an unknown/missing fact
+  // is NOT consent to treat the parameter as accepted.
+  const allAllowTemperature = (f: ResolvedModelFacts) => f.temperature === true;
+  const pricing = leaderFacts?.pricing;
   return {
     memberCount: fallbackCount,
     ...(declaredContextWindow
@@ -265,11 +475,11 @@ function envelopeOf(
     ...(anyImage ? { imageInput: true } : {}),
     ...(inputModalities.length > 0 ? { inputModalities } : {}),
     ...(outputModalities.length > 0 ? { outputModalities } : {}),
-    ...(some((c) => c.tool_call) ? { toolCall: true } : {}),
-    ...(all((c) => c.temperature) ? { temperature: true } : {}),
-    ...(some((c) => c.structured_output) ? { structuredOutput: true } : {}),
+    ...(some((f) => f.toolCall) ? { toolCall: true } : {}),
+    ...(memberFacts.length > 0 && memberFacts.every(allAllowTemperature) ? { temperature: true } : {}),
+    ...(some((f) => f.structuredOutput) ? { structuredOutput: true } : {}),
     ...(pricing ? { pricing } : {}),
-    ...(leaderCat?.name ? { leaderName: leaderCat.name } : {}),
+    ...(leaderName ? { leaderName } : {}),
   };
 }
 
@@ -349,19 +559,19 @@ export async function tierAliasEnvelope(
         ? TIER_LADDER.filter((t) => t === 'plus' || effectiveAllowed.includes(t))
         : [...TIER_LADDER]
       : [alias as TierLevel];
-  let leaderPricing: ModelRegistration['pricing'] | undefined;
+  let leaderId: string | undefined;
   const memberIds: string[] = [];
-  const registrationCaps = new Map<string, number | undefined>();
+  const registrations = new Map<string, ModelRegistration>();
   for (const tier of tiers) {
     const rawPool = registry.getCandidateModelsForTier(tier, false);
     const pool = modelAccess
       ? rawPool.filter((m) => isModelAllowedInTiers(m.id, modelAccess, registry.tiersOf(m)))
       : rawPool;
     if (pool.length === 0) continue;
-    if (!leaderPricing) leaderPricing = pool[0].pricing;
+    if (!leaderId) leaderId = pool[0].id;
     for (const model of pool) {
       memberIds.push(model.id);
-      if (!registrationCaps.has(model.id)) registrationCaps.set(model.id, model.maxOutputTokens);
+      if (!registrations.has(model.id)) registrations.set(model.id, model);
     }
     if (alias !== 'auto') break;
   }
@@ -377,11 +587,19 @@ export async function tierAliasEnvelope(
   // A model may join several tiers (ADR-0003 §2) — dedupe so memberCount and
   // the catalog lookup see each member once.
   const uniqueMemberIds = [...new Set(memberIds)];
-  const { records, lookup } = await findMemberCatalogRecords(uniqueMemberIds, listCatalog);
-  const outputCaps = uniqueMemberIds
-    .map((id) => resolvedOutputCap(registrationCaps.get(id), lookup(id)))
-    .filter((n): n is number => n !== undefined);
-  return envelopeOf(records, outputCaps, lookup(uniqueMemberIds[0]), leaderPricing, uniqueMemberIds.length, declared);
+  const { byId, lookup } = await findMemberCatalogRecords(uniqueMemberIds, listCatalog);
+  const memberFacts = uniqueMemberIds.map((id) => resolveModelFacts(registrations.get(id), byId.get(id)));
+  const leader = leaderId ?? uniqueMemberIds[0];
+  const leaderFacts = leader
+    ? resolveModelFacts(registrations.get(leader), byId.get(leader))
+    : undefined;
+  return envelopeOf(
+    memberFacts,
+    leaderFacts,
+    leader ? lookup(leader)?.name : undefined,
+    uniqueMemberIds.length,
+    declared
+  );
 }
 
 /**
@@ -396,9 +614,14 @@ export async function comboEnvelope(
   combo: ComboConfig,
   modelAccess?: ModelAccessConfig,
 ): Promise<VirtualEnvelope> {
-  const rawMemberIds = combo.models
-    .map((raw) => (typeof raw === 'string' ? raw : raw?.id))
-    .filter((id): id is string => !!id);
+  // Live registries resolve the combo (dropping dead config ids and duplicates);
+  // test/registry stubs without resolveCombo keep reading the fixed config list.
+  const rawMemberIds =
+    typeof (registry as { resolveCombo?: (id: string) => ModelRegistration[] }).resolveCombo === 'function'
+      ? registry.resolveCombo(combo.id).map((m) => m.id)
+      : combo.models
+          .map((raw) => (typeof raw === 'string' ? raw : raw?.id))
+          .filter((id): id is string => !!id);
   const memberIds = modelAccess
     ? rawMemberIds.filter((id) => {
         const m = registry.getModel(id);
@@ -406,10 +629,14 @@ export async function comboEnvelope(
       })
     : rawMemberIds;
   if (memberIds.length === 0) return { memberCount: 0 };
-  const leaderReg = registry.getModel(memberIds[0]);
-  const { records, lookup } = await findMemberCatalogRecords(memberIds, listCatalog);
-  const outputCaps = memberIds
-    .map((id) => resolvedOutputCap(registry.getModel(id)?.maxOutputTokens, lookup(id)))
-    .filter((n): n is number => n !== undefined);
-  return envelopeOf(records, outputCaps, lookup(memberIds[0]), leaderReg?.pricing, memberIds.length);
+  const { byId, lookup } = await findMemberCatalogRecords(memberIds, listCatalog);
+  const memberFacts = memberIds.map((id) => resolveModelFacts(registry.getModel(id), byId.get(id)));
+  const leaderId = memberIds[0];
+  const leaderFacts = resolveModelFacts(registry.getModel(leaderId), byId.get(leaderId));
+  return envelopeOf(
+    memberFacts,
+    leaderFacts,
+    lookup(leaderId)?.name,
+    memberIds.length
+  );
 }

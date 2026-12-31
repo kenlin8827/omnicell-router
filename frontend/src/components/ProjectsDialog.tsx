@@ -131,7 +131,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
       closeLabel={t('combobox.close')}
       width={640}
       footerRight={
-        <button className="btn btn-sm" onClick={onClose}>
+        <button className="btn" onClick={onClose}>
           {t('combobox.close')}
         </button>
       }
@@ -144,7 +144,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
           </span>
           {!isAdding && (
             <button
-              className="btn btn-sm btn-primary"
+              className="btn btn-primary"
               onClick={() => {
                 setIsAdding(true);
                 setFormError(null);
@@ -230,7 +230,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => {
                   setIsAdding(false);
                   setFormError(null);
@@ -241,7 +241,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
               </button>
               <button
                 type="submit"
-                className="btn btn-sm btn-primary"
+                className="btn btn-primary"
                 disabled={formBusy || !name.trim() || !pathStr.trim()}
               >
                 {formBusy ? t('projects.validating') : t('projects.save')}

@@ -10,7 +10,7 @@ import {
   defaultGatewayPort,
 } from './base.js';
 import { ClientHookStatus, ClientModelSlot, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 
 /**
@@ -206,7 +206,7 @@ function toOmpModelEntry(id: string, m: ClientModelMeta | undefined, contextWind
   if (!m) return { id, ...(contextWindow ? { contextWindow } : {}) };
   return {
     id,
-    name: m.name ?? id,
+    name: hookDisplayName(id, m),
     ...(m.contextWindow ? { contextWindow: m.contextWindow } : contextWindow ? { contextWindow } : {}),
     ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
     ...(m.input ? { input: m.input } : {}),

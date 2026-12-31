@@ -2,6 +2,7 @@ import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.
 import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { canonicalToResponsesPayload, responsesResponseToIR, responsesUsageFromWire } from '../../ir/adapters/openai-responses.js';
+import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import { OpenAIResponsesStreamDecoder } from '../../ir/adapters/openai-responses-stream.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import {
@@ -72,7 +73,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
   ): Promise<CanonicalResponse> {
     const headers = this.headers(credential);
     const compat = model.compatibility ?? this.config.compatibility;
-    const encoded = canonicalToResponsesPayload(request, model, false, compat);
+    const payloadRequest = degradePortableChatRequest(request, 'openai-responses').request;
+    const encoded = canonicalToResponsesPayload(payloadRequest, model, false, compat);
     const compact = request.responsesCompact;
     const data = await postProviderJson({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses${compact ? '/compact' : ''}`,
@@ -122,10 +124,11 @@ export class OpenAIResponsesProvider implements LLMProvider {
   ): Promise<AsyncIterable<StreamEvent>> {
     const headers = this.headers(credential);
     const compat = model.compatibility ?? this.config.compatibility;
+    const payloadRequest = degradePortableChatRequest(request, 'openai-responses').request;
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/responses`,
       headers,
-      payload: canonicalToResponsesPayload(request, model, true, compat),
+      payload: canonicalToResponsesPayload(payloadRequest, model, true, compat),
       model,
       provider: this.name,
       label: 'responses',

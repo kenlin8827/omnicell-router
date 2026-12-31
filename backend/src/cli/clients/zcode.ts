@@ -13,6 +13,7 @@ import { runCommand } from '../../utils/run-command.js';
 import { compareVersions, parseVersion } from '../../utils/semver.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import { zcodeInstallRoots } from '../../runtime/metadata.js';
 
 /**
  * Hook target: ZCode (Z.ai desktop / CLI coding agent). Model providers live in
@@ -42,43 +43,6 @@ type JsonRecord = Record<string, unknown>;
 
 const asRecord = (value: unknown): JsonRecord | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : null;
-
-/** Install roots for the ZCode desktop app. `ZCODE_INSTALL_DIR` is the
- *  escape hatch for custom locations (and the test seam; it may point at an
- *  install root, a macOS `.app`, an `app.asar`, or an `.AppImage`).
- *  Windows NSIS installs can live on any drive, so the uninstall registry is
- *  consulted separately; Linux packages install to `/opt/ZCode`; macOS ships
- *  `ZCode.app` in `/Applications` or the user's `~/Applications`. */
-export function zcodeInstallRoots(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-  home: string = os.homedir()
-): string[] {
-  const override = env.ZCODE_INSTALL_DIR?.trim();
-  if (override) return [path.resolve(override)];
-  if (platform === 'win32') {
-    const p = path.win32;
-    const roots: string[] = [];
-    const local = env.LOCALAPPDATA?.trim() || p.join(home, 'AppData', 'Local');
-    roots.push(p.join(local, 'Programs', 'ZCode'));
-    for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432'] as const) {
-      const dir = env[key]?.trim();
-      if (dir) roots.push(p.join(dir, 'ZCode'));
-    }
-    return [...new Set(roots)];
-  }
-  const p = path.posix;
-  if (platform === 'darwin') {
-    return [p.join('/Applications', 'ZCode.app'), p.join(home, 'Applications', 'ZCode.app')];
-  }
-  return [
-    '/opt/ZCode',
-    '/opt/zcode',
-    '/usr/lib/zcode',
-    '/usr/share/zcode',
-    p.join(home, '.local', 'opt', 'ZCode'),
-  ];
-}
 
 function normalizeVersion(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;

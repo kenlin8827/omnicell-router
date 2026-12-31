@@ -301,6 +301,9 @@ export const responsesSurface: ChatSurface = {
   },
 
   afterResult(result: ExecutionResult, state: unknown): void {
+    // Never persist failed turns into RespStore — otherwise previous_response_id
+    // chains would inherit broken or incomplete output.
+    if (result.response?.status === 'failed') return;
     const s = state as ResponsesState;
     const node: RespNode = {
       v: 3,
@@ -360,7 +363,11 @@ export const responsesSurface: ChatSurface = {
     const s = state as ResponsesState;
     const response = stripForeignSignatureResponse(result.response!, 'openai-responses').response;
     const event: StreamEvent = response.status === 'failed'
-      ? { type: 'response.failed', reason: response.reason }
+      ? {
+          type: 'response.failed',
+          reason: response.reason,
+          ...(response.error ? { error: response.error } : {}),
+        }
       : response.status === 'incomplete'
         ? { type: 'response.incomplete', reason: response.reason }
         : { type: 'response.completed' };
@@ -398,15 +405,34 @@ export const responsesSurface: ChatSurface = {
   executionError(err: unknown): { status: number; body: unknown } {
     const e = err as { statusCode?: unknown; message?: string; name?: string; code?: string } | null | undefined;
     const statusCode = e?.statusCode;
-    if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
+    // Every integer status in the HTTP error range is the upstream's verdict and
+    // travels verbatim — the SAME window the chat, anthropic and gemini surfaces
+    // honour, because a client that receives 503 with `Retry-After` sleeps the
+    // stated wait and retries on its own (RFC 9110 §10.2.3/§15.6.4), while a
+    // synthesized 502 erases both the status and that wait. Only a status that is
+    // not an integer in 400–599 (a junk `statusCode`, a thrown plain Error) is
+    // replaced by the surface's own 502 upstream_error.
+    if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599) {
+      if (statusCode < 500) {
+        return {
+          status: statusCode,
+          body: {
+            error: {
+              message: e?.message || 'Bad request.',
+              type: 'invalid_request_error',
+              code: e?.code === 'context_length_exceeded' ? e.code
+                : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            },
+          },
+        };
+      }
       return {
         status: statusCode,
         body: {
           error: {
-            message: e?.message || 'Bad request.',
+            message: e?.message || 'Upstream execution failed.',
             type: 'invalid_request_error',
-            code: e?.code === 'context_length_exceeded' ? e.code
-              : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            code: 'upstream_error',
           },
         },
       };

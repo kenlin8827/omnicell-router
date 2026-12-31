@@ -11,6 +11,7 @@ import { applyRemove, planRemove } from '../../src/harness/host/maintenance.js';
 import { claimPath, readManifest } from '../../src/harness/host/manifest.js';
 import { scanInventory } from '../../src/harness/host/inventory.js';
 import { registerHarnessRoutes } from '../../src/routes/harness.js';
+import { CLIENT_RUNTIME_ORDER } from '../../src/runtime/metadata.js';
 // This suite writes the harness manifest (and through it `<OCR_HOME>/...`), so it is only safe
 // when the process is sandboxed. The isolated runner (`bun run test`) sets OCR_HOME per child;
 // a direct `bun test` run does not — without this guard the fixtures land in the operator's real
@@ -254,7 +255,17 @@ describe('hosts route (capability flags)', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json() as {
       status: string;
-      hosts: { id: string; hasSkills: boolean; hasMcp: boolean; hasExt: boolean }[];
+      hosts: {
+        id: string;
+        clientRuntime: boolean;
+        metadataOnly?: boolean;
+        hasSkills: boolean;
+        hasMcp: boolean;
+        hasExt: boolean;
+        kindScopes: Record<'skill' | 'mcp' | 'plugin', string[]>;
+        roots: { global: unknown[] };
+        owner: { global: string | null };
+      }[];
     };
     // Only a VERIFIED landing is wired: path, entry shape, secret syntax and inverse removal were
     // read from the runtime itself (ADR-0015 §D8) — opencode, pi, omp, kimi merge files; claude,
@@ -278,6 +289,39 @@ describe('hosts route (capability flags)', () => {
     expect(byId.get('grok')).toMatchObject({ hasSkills: true, hasMcp: true, hasExt: true });
     expect(byId.get('kimi')).toMatchObject({ hasSkills: true, hasMcp: true, hasExt: true });
     expect(byId.get('openclaw')).toMatchObject({ hasSkills: true, hasMcp: true, hasExt: true });
+  });
+
+  it('exposes every client runtime on the skills rail, including read-only metadata-only rows', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/admin/harness/hosts' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      hosts: {
+        id: string;
+        clientRuntime?: boolean;
+        metadataOnly?: boolean;
+        hasSkills: boolean;
+        hasMcp: boolean;
+        hasExt: boolean;
+        kindScopes: Record<'skill' | 'mcp' | 'plugin', string[]>;
+        roots: { global: unknown[] };
+        owner: { global: string | null };
+      }[];
+    };
+    const byId = new Map(body.hosts.map((host) => [host.id, host]));
+    for (const id of CLIENT_RUNTIME_ORDER) {
+      expect(byId.get(id)?.clientRuntime).toBe(true);
+    }
+    for (const id of ['kilo-code', 'zcode', 'goose', 'free-code', 'crush', 'roo-code', 'mimocode', 'qwen-code', 'minimax-code']) {
+      expect(byId.get(id)).toMatchObject({
+        metadataOnly: true,
+        hasSkills: false,
+        hasMcp: false,
+        hasExt: false,
+        kindScopes: { skill: [], mcp: [], plugin: [] },
+        roots: { global: [] },
+        owner: { global: null },
+      });
+    }
   });
 });
 

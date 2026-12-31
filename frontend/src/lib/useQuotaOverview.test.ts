@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
-const getQuotaOverview = vi.fn(async () => ({ enabled: true, pairs: [] }));
+const getQuotaOverview = vi.fn(async () => ({ enabled: true, credentials: [] }));
 
 vi.mock('./api', () => ({
   api: { getQuotaOverview: (...args: unknown[]) => getQuotaOverview(...(args as [])) },

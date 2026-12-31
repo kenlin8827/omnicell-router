@@ -24,6 +24,8 @@ export const TierMembershipDrawer: React.FC<{
   joiningId: string | null;
   catalogReady: boolean;
   logoMap: Record<string, string>;
+  /** See TierMembershipMatrix.modelNames — full id → catalog name. */
+  modelNames?: Record<string, string>;
   onJoin: (modelId: string, tier: BoardTier) => void;
 }> = ({ open, onClose, onClearFocus, ...matrix }) => {
   const { t } = useI18n();

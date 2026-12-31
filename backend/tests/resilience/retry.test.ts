@@ -6,10 +6,11 @@ import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
 import { getRouteEntryStore, promptHashOf } from '../../src/router/route-entries.js';
 import { createServer } from '../../src/server.js';
-import { ErrorClassifier, UpstreamError } from '../../src/resilience/index.js';
+import { DEFAULT_MAX_RATE_LIMIT_WAIT_MS, ErrorClassifier, UpstreamError } from '../../src/resilience/index.js';
 import { loadConfig } from '../../src/config/index.js';
-import { credentialSubject, getRateLimiter } from '../../src/ratelimit/rate-limiter.js';
-import { processIR } from '../helpers/ir.js';
+import { credentialModelSubject, credentialSubject, getRateLimiter, setRateLimiterForTests, RateLimiter } from '../../src/ratelimit/rate-limiter.js';
+import { processIR, responseIR } from '../helpers/ir.js';
+import { retryAfterHeaders } from '../../src/surfaces/retry-after-headers.js';
 
 /** Restores a monkey-patched rate-limiter singleton (see the 429 shaping test);
  *  a leaked spy would shape every later test in this process. */
@@ -56,7 +57,6 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       },
       failover: {
         enabled: true,
-        maxAttempts: 2,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -127,7 +127,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     // single 503 never reaches baseConfig's threshold) — the load-bearing
     // assertion is the LADDER: per logical-request accounting must have
     // recorded ZERO failures for a request that eventually succeeded.
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'CLOSED');
     assert.equal(breaker?.getSnapshot().consecutiveFailures, 0);
     assert.equal(breaker?.getSnapshot().totalFailures, 0);
@@ -188,7 +188,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     assert.equal(result.inplaceRetries, 0);
 
     // Primary breaker must be hard-tripped into OPEN
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'OPEN');
     assert.equal(breaker?.getSnapshot().category, 'QUOTA_EXHAUSTED');
   });
@@ -214,7 +214,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     });
 
     // Primary breaker must NOT be tripped on client input error
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'CLOSED');
   });
 
@@ -256,6 +256,186 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       assert.equal(result.failoverOccurred, true);
     });
   });
+
+  describe('in-place ladder: budget gate and exact retry count (ADR-0004 §2)', () => {
+    const withInplace = (inplace: Record<string, unknown>): RouterConfig => ({
+      ...baseConfig,
+      retry: {
+        ...baseConfig.retry,
+        inplace: { ...baseConfig.retry!.inplace, ...inplace },
+      },
+    });
+
+    it('a failure that already spent the in-place budget fails over instead of re-dialing', async () => {
+      // budgetMs: 0 = the candidate's first dial already exhausted the clock.
+      // A guess that expensive is not worth repeating while another model can answer.
+      const cfg = withInplace({ budgetMs: 0 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 1,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.failoverOccurred, true);
+      assert.equal(result.failoverAttempts, 2);
+      assert.equal(result.inplaceRetries, 0);
+    });
+
+    it('a cheap failure with an alternative behind it still spends exactly maxAttempts in place', async () => {
+      // Default budget, maxAttempts 1: two dials on primary-plus (0 + 1 retry),
+      // then the alternative — the configured count is the exact count whether
+      // or not another candidate is reachable.
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 2,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.failoverAttempts, 2);
+      assert.equal(result.inplaceRetries, 1);
+    });
+
+    it('a pinned model honours the exact configured retry count (no last-hope widening)', async () => {
+      // Nothing to fail over to: the ladder is the operator's configured count,
+      // not a widened last-hope floor. maxAttempts 3 survives three 503s.
+      const cfg = withInplace({ maxAttempts: 3, backoffMs: 1, jitterMs: 1 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'mock-lite-1',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'mock-lite-1',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 3,
+      } as any);
+
+      assert.equal(result.modelUsed, 'mock-lite-1');
+      assert.equal(result.failoverOccurred, false);
+      assert.equal(result.inplaceRetries, 3);
+    });
+
+    it('an operator who turned in-place retry OFF keeps a one-dial pin', async () => {
+      // `inplace.enabled: false` sets maxInplaceAttempts 0, so the pin stays a
+      // single dial. fail_times 2 is the discriminator: any ladder would answer
+      // on a later dial, the single-dial pin must refuse.
+      const cfg = withInplace({ enabled: false });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'mock-lite-1',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'mock-lite-1',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 2,
+          } as any),
+        /Explicit model 'mock-lite-1' did not serve the request/
+      );
+    });
+
+    it('the in-place ladder is still bounded by the budget', async () => {
+      // backoffMs 100 > budgetMs 60: even the first retry sleep overshoots,
+      // so the ladder refuses to start and the pin answers 503 immediately.
+      const cfg = withInplace({ budgetMs: 60, backoffMs: 100, jitterMs: 5 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'mock-lite-1',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'mock-lite-1',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 99,
+          } as any),
+        /Explicit model 'mock-lite-1' did not serve the request/
+      );
+    });
+
+    it('a chain that already spent the request budget stops instead of starting another candidate', async () => {
+      // totalBudgetMs 0 = the first dial spent the whole chain budget. Without a
+      // deadline each candidate keeps its own full provider timeout, so a chain
+      // of N models multiplied into an unbounded wait: primary-plus' 503 would
+      // be followed by a SECOND 30-minute attempt on secondary-plus. The 503 is
+      // the answer the client gets; the alternative is never dialed.
+      const cfg: RouterConfig = {
+        ...baseConfig,
+        retry: { ...baseConfig.retry, totalBudgetMs: 0 },
+      };
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'plus',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'primary-plus',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 99,
+          } as any),
+        (err: any) => {
+          assert.ok(err.message.includes('503'), `expected the 503 verdict, got: ${err.message}`);
+          return true;
+        }
+      );
+    });
+
+    it('a bare 429 (no stated wait) on a pinned model spends the configured ladder', async () => {
+      // With nothing to fail over to, a 429 carrying no Retry-After used to be
+      // thrown straight back — the client's own retry arrives a few ms later as
+      // a fresh request, which is a worse guess than ours. maxAttempts 2 is the
+      // exact count; fail_times 2 answers on the third dial.
+      const cfg = withInplace({ maxAttempts: 2 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'mock-lite-1',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'mock-lite-1',
+        __simulate_status__: 429,
+        __simulate_fail_times__: 2,
+      } as any);
+
+      assert.equal(result.modelUsed, 'mock-lite-1');
+      assert.equal(result.inplaceRetries, 2);
+    });
+
+    it('a bare 429 with an alternative behind it still fails over without guessing in place', async () => {
+      // The guess is a last-hope privilege only: when another model can answer,
+      // a throttle verdict is information, not jitter to hide.
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 429,
+        __simulate_fail_times__: 99,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.inplaceRetries, 0);
+    });
+  });
 });
 
 describe('Resilience: Hierarchical Failover & Tier Crossing Policies ', () => {
@@ -283,7 +463,6 @@ describe('Resilience: Hierarchical Failover & Tier Crossing Policies ', () => {
       },
       failover: {
         enabled: true,
-        maxAttempts: 3,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -388,7 +567,6 @@ describe('Resilience: Hierarchical Failover & Tier Crossing Policies ', () => {
         ...crossTierConfig.retry,
         failover: {
           enabled: true,
-          maxAttempts: 3,
           tierCrossPolicy: 'same_tier_only',
         },
       },
@@ -461,7 +639,6 @@ describe('Resilience: End-to-End HTTP Headers & Observability', () => {
       },
       failover: {
         enabled: true,
-        maxAttempts: 2,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -523,7 +700,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag502.networkCause, 'GATEWAY_ERROR');
     assert.equal(diag502.isInPlaceRetriable, true);
 
-    // 4. Rate limit short burst (<= 2s) -> In-place retriable!
+    // 4. Rate limit short burst (inside the in-place wait budget) -> In-place retriable!
     const err429Short = new UpstreamError({
       message: 'Rate limit exceeded',
       status: 429,
@@ -534,11 +711,25 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag429Short.networkCause, 'RATE_LIMIT_BURST');
     assert.equal(diag429Short.isInPlaceRetriable, true);
 
-    // 5. Rate limit long burst (> 2s) -> NOT in-place retriable (failover immediately)
+    // 4b. A vendor queue naming exactly the budget (a 30s admission wait) is still
+    //     slept out in place: the stated wait is cheaper than a cold prompt on
+    //     another account, which is the whole reason the budget exists.
+    const budgetSeconds = DEFAULT_MAX_RATE_LIMIT_WAIT_MS / 1000;
+    const err429AtBudget = new UpstreamError({
+      message: 'Rate limit exceeded',
+      status: 429,
+      retryAfterSeconds: budgetSeconds,
+      modelId: 'gpt-4o-mini',
+    });
+    const diag429AtBudget = ErrorClassifier.classify(err429AtBudget, 'gpt-4o-mini', 'openai');
+    assert.equal(diag429AtBudget.isInPlaceRetriable, true);
+
+    // 5. Rate limit beyond the budget -> NOT in-place retriable: fail over, or hand
+    //    the wait back to the client as Retry-After.
     const err429Long = new UpstreamError({
       message: 'Rate limit exceeded',
       status: 429,
-      retryAfterSeconds: 30,
+      retryAfterSeconds: budgetSeconds + 30,
       modelId: 'gpt-4o-mini',
     });
     const diag429Long = ErrorClassifier.classify(err429Long, 'gpt-4o-mini', 'openai');
@@ -550,11 +741,20 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag402.networkCause, 'HARD_FAILURE');
     assert.equal(diag402.isInPlaceRetriable, false);
 
-    // 7. Server internal error (500) -> NOT in-place retriable by default
+    // 7. Server internal error (500) -> in-place retriable by default (bounded by the budget)
     const err500 = new UpstreamError({ message: 'Internal Server Error', status: 500, modelId: 'gpt-4o' });
     const diag500 = ErrorClassifier.classify(err500, 'gpt-4o', 'openai');
     assert.equal(diag500.networkCause, 'SERVER_INTERNAL_ERROR');
-    assert.equal(diag500.isInPlaceRetriable, false);
+    assert.equal(diag500.isInPlaceRetriable, true);
+
+    // 8. Permanent 5xx -> failover only, never re-dial the same candidate
+    for (const status of [501, 505, 507]) {
+      const errPermanent = new UpstreamError({ message: `HTTP ${status}`, status, modelId: 'gpt-4o' });
+      const diagPermanent = ErrorClassifier.classify(errPermanent, 'gpt-4o', 'openai');
+      assert.equal(diagPermanent.category, 'SERVICE_UNAVAILABLE', `status ${status}`);
+      assert.equal(diagPermanent.isRetriable, true, `status ${status}: failover stays allowed`);
+      assert.equal(diagPermanent.isInPlaceRetriable, false, `status ${status}: no in-place retry`);
+    }
   });
 
   it('should respect custom retryOnCauses filter in configuration', async () => {
@@ -576,7 +776,6 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         },
         failover: {
           enabled: true,
-          maxAttempts: 2,
           tierCrossPolicy: 'same_tier_only',
         },
       },
@@ -650,7 +849,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'primary-plus', provider: 'mock', upstreamModel: 'primary-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -681,7 +880,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     // Before the accounting fix each of the 3 attempts recorded a rung:
     // consecutiveFailures 3 ≥ threshold 2 → the breaker OPENED on ONE bad
     // logical request. Now: one candidate visit = one failure record.
-    const snap = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '')!.getSnapshot();
+    const snap = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
     assert.equal(snap.consecutiveFailures, 1);
     assert.equal(snap.state, 'CLOSED');
   });
@@ -696,7 +895,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'primary-plus', provider: 'mock', upstreamModel: 'primary-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -745,23 +944,425 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(result.inplaceRetries, 1);
 
     // Contract 1 (breaker suppression): a retried-away attempt leaves NO
-    // ladder rung even though the diagnosis is counted — so thoroughly that
-    // no breaker tuple was ever materialized for the credential.
-    assert.equal(registry.getCircuitBreakerManager().getPairBreaker('primary-plus', 'aa11bb22'), undefined);
-    // The model-level gate materializes the sentinel tuple for its own
-    // bookkeeping — what matters is that its ladder stayed at zero.
-    const sentinel = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '')!.getSnapshot();
-    assert.equal(sentinel.consecutiveFailures, 0);
-    assert.equal(sentinel.totalFailures, 0);
+    // ladder rung even though the diagnosis is counted. The credential tuple
+    // exists after the eventual success, but its failure counters stay at zero.
+    const tuple = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22')!.getSnapshot();
+    assert.equal(tuple.state, 'CLOSED');
+    assert.equal(tuple.consecutiveFailures, 0);
+    assert.equal(tuple.totalFailures, 0);
 
     // Contract 2 (shaping fed): the provider-declared wait reached the local
-    // shaper for THIS credential — subject and duration pinned.
+    // shaper for THIS credential × model subject — subject and duration pinned. A
+    // plain 429 names one model's window (tripScope 'model_credential'), so the
+    // cooldown is filed on that subject and the credential's other models stay admissible.
     assert.ok(
       penalizeCalls.some(
-        (c) => c.subject === credentialSubject('mock', 'aa11bb22') && c.ms >= 1_000
+        (c) => c.subject === credentialModelSubject('mock', 'aa11bb22', 'primary-plus') && c.ms >= 1_000
       ),
-      `expected penalize on the credential subject, got ${JSON.stringify(penalizeCalls)}`
+      `expected penalize on the credential × model subject, got ${JSON.stringify(penalizeCalls)}`
     );
+  });
+
+  it('a vendor queue longer than the in-place budget is handed BACK as Retry-After when no other model is left', async () => {
+    // The single-model / single-credential case: there is nowhere to fail over
+    // to, and the stated wait (60s) is past the budget we are willing to hold a
+    // socket for. The gateway must not discard that number — an agent client
+    // that receives Retry-After sleeps exactly that long and retries, which is
+    // how the turn survives without the gateway pinning the connection.
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 2 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, true);
+    registry.refreshCredentialChain('mock', [
+      { keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' },
+    ]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    const req: any = {
+      model: 'plus',
+      messages: [{ role: 'user', content: 'ping' }],
+      __simulate_error_all__: true,
+      __simulate_status__: 429,
+      __simulate_retry_after__: 60,
+      __simulate_message__: 'queued for capacity',
+    };
+
+    await assert.rejects(
+      async () => { await processIR(orchestrator, req); },
+      (err: any) => {
+        assert.equal(err.statusCode, 429);
+        assert.equal(err.retryAfterSeconds, 60);
+        // The terminal renderer turns exactly this fact into the header.
+        assert.deepEqual(retryAfterHeaders(err, err.statusCode), { 'retry-after': '60' });
+        return true;
+      }
+    );
+  });
+
+  it('an unavailable endpoint (503) that states a wait past the budget hands the SAME Retry-After back', async () => {
+    // RFC 9110 §10.2.3 scopes `Retry-After` to 503 as well as 429. A 503 that
+    // names a wait longer than the in-place budget has the same problem as a
+    // long queue: the gateway cannot hold the socket, and the client needs the
+    // number to back off. `failureThreshold: 1` makes this single failure cool
+    // the only model, so the route is genuinely exhausted and the terminal
+    // shape is reached on the first verdict.
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 1 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, true);
+    registry.refreshCredentialChain('mock', [
+      { keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' },
+    ]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    const req: any = {
+      model: 'plus',
+      messages: [{ role: 'user', content: 'ping' }],
+      __simulate_error_all__: true,
+      __simulate_status__: 503,
+      __simulate_retry_after__: 60,
+      __simulate_message__: 'service temporarily unavailable',
+    };
+
+    await assert.rejects(
+      async () => { await processIR(orchestrator, req); },
+      (err: any) => {
+        assert.equal(err.statusCode, 503);
+        assert.equal(err.retryAfterSeconds, 60);
+        assert.deepEqual(retryAfterHeaders(err, err.statusCode), { 'retry-after': '60' });
+        return true;
+      }
+    );
+  });
+
+  it('stated Retry-After cannot sleep past poolDeadlineAt (retry.totalBudgetMs)', async () => {
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 120,
+        inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-ra', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    let calls = 0;
+    registry.registerProvider('p-ra', {
+      name: 'p-ra',
+      async createCompletion() {
+        calls++;
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 30, provider: 'p-ra', modelId: 'solo-plus' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const t0 = Date.now();
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => err?.statusCode === 429,
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(calls, 1, 'stated 30s wait must not start sleeping when totalBudgetMs is 120ms');
+    assert.ok(elapsed < 2000, `expected fast return under poolDeadlineAt, got ${elapsed}ms`);
+  });
+
+  it('last-hope bare 429 succeeding in place leaves NO 60s RateLimiter cooldown', async () => {
+    setRateLimiterForTests(new RateLimiter());
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 10, jitterMs: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-bare', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    let calls = 0;
+    registry.registerProvider('p-bare', {
+      name: 'p-bare',
+      async createCompletion() {
+        calls++;
+        if (calls === 1) {
+          throw new UpstreamError({ message: 'Too many requests', status: 429, provider: 'p-bare', modelId: 'solo-plus' });
+        }
+        return responseIR('recovered', { id: 'ok', model: 'solo', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const res = await processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] });
+    assert.equal(res.modelUsed, 'solo-plus');
+    assert.equal(res.inplaceRetries, 1);
+    const modelCredentialSubject = credentialModelSubject('p-bare', 'aa11bb22', 'solo-plus');
+    assert.equal(getRateLimiter().peek(modelCredentialSubject).allowed, true, 'bare last-hope 429 must not leave a 60s default cooldown');
+  });
+
+  it('aborting opts.signal interrupts an in-place sleep immediately', async () => {
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 10, jitterMs: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-abort', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    const ac = new AbortController();
+    let calls = 0;
+    registry.registerProvider('p-abort', {
+      name: 'p-abort',
+      async createCompletion() {
+        calls++;
+        setTimeout(() => ac.abort(), 30);
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 20, provider: 'p-abort', modelId: 'solo-plus' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const t0 = Date.now();
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] }, { signal: ac.signal }),
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(calls, 1);
+    assert.ok(elapsed < 2000, `expected abort to interrupt in-place sleep promptly, got ${elapsed}ms`);
+  });
+
+  it('multi-candidate exhaustion preserves minimum remaining 429/503 Retry-After across differing waits', async () => {
+    setRateLimiterForTests(new RateLimiter());
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'm-slow',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'm-slow', provider: 'p-slow', upstreamModel: 'slow', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'm-fast', provider: 'p-fast', upstreamModel: 'fast', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    registry.registerProvider('p-slow', {
+      name: 'p-slow',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'queued slow', status: 429, retryAfterSeconds: 90, provider: 'p-slow', modelId: 'm-slow' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    registry.registerProvider('p-fast', {
+      name: 'p-fast',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'busy fast', status: 503, retryAfterSeconds: 45, provider: 'p-fast', modelId: 'm-fast' });
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.ok(err.statusCode === 429 || err.statusCode === 503);
+        assert.ok(typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 40 && err.retryAfterSeconds <= 45, `expected ~45s min wait, got ${err.retryAfterSeconds}`);
+        return true;
+      },
+    );
+  });
+
+  it('poolDeadlineHit suppresses stale Retry-After and expired earliestWaitUntilMs never emits Retry-After: 1', async () => {
+    // Case 1: poolDeadlineAt cuts off the second candidate after the first returned RA: 60.
+    const deadlineCfg: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'd-1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 40,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'd-1', provider: 'p-d1', upstreamModel: 'd1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'd-2', provider: 'p-d2', upstreamModel: 'd2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const reg1 = new ProviderRegistry(deadlineCfg, false);
+    reg1.registerProvider('p-d1', {
+      name: 'p-d1',
+      async createCompletion() {
+        await new Promise((r) => setTimeout(r, 70));
+        throw new UpstreamError({ message: 'slow 429', status: 429, retryAfterSeconds: 60, provider: 'p-d1', modelId: 'd-1' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    reg1.registerProvider('p-d2', {
+      name: 'p-d2',
+      async createCompletion() {
+        throw new Error('d-2 must not be dialed after totalBudgetMs elapsed');
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orch1 = new PipelineOrchestrator(deadlineCfg, reg1, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orch1, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.equal(err.retryAfterSeconds, undefined, 'poolDeadlineHit must suppress stale Retry-After');
+        assert.equal(retryAfterHeaders(err, err.statusCode), undefined);
+        return true;
+      },
+    );
+
+    // Case 2: first candidate stated RA 0.05s, second candidate took 100ms — earliest wait already expired.
+    const expCfg: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'e-1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 5000,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'e-1', provider: 'p-e1', upstreamModel: 'e1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'e-2', provider: 'p-e2', upstreamModel: 'e2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const reg2 = new ProviderRegistry(expCfg, false);
+    reg2.registerProvider('p-e1', {
+      name: 'p-e1',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'short 429', status: 429, retryAfterSeconds: 0.05, provider: 'p-e1', modelId: 'e-1' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    reg2.registerProvider('p-e2', {
+      name: 'p-e2',
+      async createCompletion() {
+        await new Promise((r) => setTimeout(r, 120));
+        throw new UpstreamError({ message: 'late 503', status: 503, retryAfterSeconds: 60, provider: 'p-e2', modelId: 'e-2' });
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orch2 = new PipelineOrchestrator(expCfg, reg2, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orch2, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.equal(err.retryAfterSeconds, undefined, 'expired wait must not round up to Retry-After: 1');
+        assert.equal(retryAfterHeaders(err, err.statusCode), undefined);
+        return true;
+      },
+    );
+  });
+
+  it('penalizes credentialSubject when 429 escalates to credential scope, and credentialModelSubject for a single-model 429', async () => {
+    const rl = new RateLimiter();
+    setRateLimiterForTests(rl);
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'esc/m1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: {
+        enabled: true,
+        failureThreshold: 5,
+        rules: { trip: { rateLimit: { enabled: true, scope: 'auto', escalate: { enabled: true, distinctModels: 3, windowMs: 60_000, cooldownMs: 60_000 } } } },
+      },
+      retry: {
+        enabled: true,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'esc/m1', provider: 'p-esc', upstreamModel: 'm1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'esc/m2', provider: 'p-esc', upstreamModel: 'm2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'esc/m3', provider: 'p-esc', upstreamModel: 'm3', tier: 'plus', priority: 3, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    registry.registerProvider('p-esc', {
+      name: 'p-esc',
+      async createCompletion(_req: unknown, model: { id: string }) {
+        // Short Retry-After = counted plain 429 (a long wait is excluded from escalation evidence).
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 1, provider: 'p-esc', modelId: model.id });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orch = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    // Single model 429 -> credential × model subject only, credential subject stays open.
+    await assert.rejects(() => processIR(orch, { model: 'esc/m1', messages: [{ role: 'user', content: '1' }] }));
+    assert.equal(rl.peek(credentialModelSubject('p-esc', 'aa11bb22', 'esc/m1')).allowed, false);
+    assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, true);
+
+    // Second and third distinct models -> breaker escalates to credential scope, penalize mirrors credentialSubject.
+    await assert.rejects(() => processIR(orch, { model: 'esc/m2', messages: [{ role: 'user', content: '2' }] }));
+    await assert.rejects(() => processIR(orch, { model: 'esc/m3', messages: [{ role: 'user', content: '3' }] }));
+    assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, false);
+
+    // Explicit rule override scope: 'provider_credential' also penalizes credentialSubject on first 429.
+    const rl2 = new RateLimiter();
+    setRateLimiterForTests(rl2);
+    const ruleCfg: RouterConfig = {
+      ...config,
+      circuitBreaker: {
+        enabled: true,
+        failureThreshold: 5,
+        rules: { trip: { rateLimit: { enabled: true, scope: 'provider_credential' } } },
+      },
+    };
+    const regRule = new ProviderRegistry(ruleCfg, false);
+    regRule.registerProvider('p-esc', {
+      name: 'p-esc',
+      async createCompletion(_req: unknown, model: { id: string }) {
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 45, provider: 'p-esc', modelId: model.id });
+      },
+    } as never, [{ keyHashPrefix: 'bb22cc33', label: 'k2', key: 'sk-k2' }]);
+    const orchRule = new PipelineOrchestrator(ruleCfg, regRule, new FinOpsTracker());
+    await assert.rejects(() => processIR(orchRule, { model: 'esc/m1', messages: [{ role: 'user', content: '1' }] }));
+    assert.equal(rl2.peek(credentialSubject('p-esc', 'bb22cc33')).allowed, false);
   });
 });
 

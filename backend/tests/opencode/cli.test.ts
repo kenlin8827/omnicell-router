@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { KimiClientAdapter } from '../../src/cli/clients/kimi.js';
-import { getAllClientAdapters } from '../../src/cli/clients/index.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -28,6 +27,7 @@ import TOML from '@iarna/toml';
 import { GrokClientAdapter } from '../../src/cli/clients/grok.js';
 import { setGatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
+import { CLIENT_RUNTIME_ORDER, RUNTIME_METADATA, type RuntimeId } from '../../src/runtime/metadata.js';
 
 describe('CLI Client Setup & Teardown Adapters', () => {
   let tmpDir: string;
@@ -108,6 +108,8 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     await adapter.setup({ port: 4000, models: { main: 'auto' } });
     models = JSON.parse(fs.readFileSync(configPath, 'utf8')).providers['omnicell-router'].models;
     expect(Object.keys(models)).toEqual(['auto', 'lite', 'plus', 'pro', 'ultra']);
+    expect(models.auto.limit).toEqual({ context: 200000 });
+    expect(models.auto.reasoning).toBe(true);
   });
 
   it('OpenCode adapter must preserve JSONC comments on setup', async () => {
@@ -449,6 +451,43 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(restored.env.SOME_KEY).toBe('test');
   });
 
+  it('Claude adapter writes the declared auto window when an auto slot is configured', async () => {
+    const configPath = path.join(tmpDir, 'claude-auto-ctx.json');
+    fs.writeFileSync(configPath, JSON.stringify({ env: {} }, null, 2));
+    const adapter = new ClaudeClientAdapter();
+    adapter.getConfigPath = () => configPath;
+
+    const res = await adapter.setup({ port: 4000, models: { main: 'auto', sonnet: 'prov/big' } });
+    expect(res.success).toBe(true);
+    const env = JSON.parse(fs.readFileSync(configPath, 'utf8')).env;
+    // auto contributes its declared 200K; the unknown concrete pin contributes
+    // nothing, so the fleet minimum stays at 200K instead of drifting.
+    expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('200000');
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000');
+
+    // A legacy stored 256K override (or an explicit larger dial) must not
+    // overstate auto's declared 200K; a smaller explicit dial still wins.
+    const clamped = await adapter.setup({
+      port: 4000,
+      models: { main: 'auto' },
+      contextWindow: 262_144,
+    });
+    expect(clamped.success).toBe(true);
+    const clampedEnv = JSON.parse(fs.readFileSync(configPath, 'utf8')).env;
+    expect(clampedEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('200000');
+    expect(clampedEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000');
+
+    const lower = await adapter.setup({
+      port: 4000,
+      models: { main: 'auto' },
+      contextWindow: 128_000,
+    });
+    expect(lower.success).toBe(true);
+    const lowerEnv = JSON.parse(fs.readFileSync(configPath, 'utf8')).env;
+    expect(lowerEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('128000');
+    expect(lowerEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('128000');
+  });
+
   it('Codex adapter writes the native BYOK provider, leaves auth.json and sibling providers alone, and reverts', async () => {
     const configPath = path.join(tmpDir, 'config.toml');
     const authPath = path.join(tmpDir, 'auth.json');
@@ -657,9 +696,12 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(profiles).toEqual(['ocr-gpt-4o.config.toml', 'ocr-pro.config.toml']);
     const catalog = JSON.parse(
       fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8'),
-    ) as { models: Array<{ slug: string }> };
+    ) as { models: Array<{ slug: string; context_window?: number; max_context_window?: number }> };
     // Picker catalog includes main + admitted virtual + concrete extras.
     expect(catalog.models.map(m => m.slug)).toEqual(['auto', 'pro', 'gpt-4o']);
+    const autoRow = catalog.models.find((m) => m.slug === 'auto');
+    expect(autoRow?.context_window).toBe(200000);
+    expect(autoRow?.max_context_window).toBe(200000);
 
     const status = await adapter.getStatus();
     expect(status.extraModels).toEqual(['gpt-4o']);
@@ -851,6 +893,36 @@ describe('CLI Client Setup & Teardown Adapters', () => {
       expect(astra.context_window).toBe(999_000);
       expect(astra.supported_in_api).toBe(true);
       expect(catalog.models.map((m) => m.priority)).toEqual([0, 1, 2]);
+    });
+
+    it('reports routable stock slugs as extra metadata ids, excluding visible-hidden rows', async () => {
+      injectDeps({
+        'gpt-6-astra': 'codex-cli/gpt-6-astra',
+        'gpt-5.5': 'codex-cli/gpt-5.5',
+      });
+      const adapter = new CodexClientAdapter();
+      adapter.stockCatalogLoader = () => [stockAstra, stockSol, stockHidden, stock55];
+      expect(await adapter.modelMetadataIds()).toEqual(['gpt-6-astra', 'gpt-5.5']);
+    });
+
+    it('does not advertise image input for a text-only virtual alias under a live registry', async () => {
+      injectDeps({});
+      const configPath = path.join(tmpDir, 'codex-text-only-virtual.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      adapter.stockCatalogLoader = () => [];
+      const res = await adapter.setup({
+        port: 4000,
+        models: { main: 'pro' },
+        apiKey: 'sk-test',
+      });
+      expect(res.success).toBe(true);
+      const catalog = JSON.parse(fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8')) as {
+        models: Array<{ slug: string; input_modalities?: string[] }>;
+      };
+      const auto = catalog.models.find((m) => m.slug === 'auto');
+      expect(auto?.input_modalities).toEqual(['text']);
     });
 
     it('lists no official models when the gateway has none to route, and says how to add them', async () => {
@@ -1103,6 +1175,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     const models = updated.model as TOML.JsonMap;
     expect((models.ocr as TOML.JsonMap).model).toBe('pro');
     expect((models.ocr as TOML.JsonMap).api_key).toBe('sk-test');
+    expect((models.ocr as TOML.JsonMap).context_window).toBe(400000);
     // Dotted gateway ids must land as ONE quoted catalog key, not nested tables.
     expect(Object.keys(models)).toContain('ocr-grok-4.5');
     expect((updated.models as TOML.JsonMap).default).toBe('ocr');
@@ -1136,6 +1209,8 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     // Main covers 'auto'; the admitted tier lands as its own entry next to the extras.
     expect(Object.keys(models).sort()).toEqual(['ocr', 'ocr-gpt-4o', 'ocr-pro']);
     expect((models['ocr-pro'] as TOML.JsonMap).model).toBe('pro');
+    expect((models.ocr as TOML.JsonMap).context_window).toBe(200000);
+    expect((models['ocr-pro'] as TOML.JsonMap).context_window).toBe(400000);
 
     // The router-owned virtual entries never leak into the extras echo.
     const status = await adapter.getStatus();
@@ -1290,6 +1365,8 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     // Thinking toggle + effort ladder exposed for the client's /model picker.
     expect(main.capabilities).toEqual(['thinking']);
     expect(main.support_efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(main.max_context_size).toBe(400000);
+    expect((models['omnicell-router-auto'] as TOML.JsonMap).max_context_size).toBe(200000);
     expect(Object.keys(models)).toContain('omnicell-router-gpt-4o');
     expect(Object.keys(models)).toContain('omnicell-router-auto');
     // The user's own tables survive the round-trip.
@@ -1632,6 +1709,8 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(route.headers.Authorization).toBe('Bearer sk-test');
     // Fixed auto* alias block is injected after main (minus main itself), then the user's extras.
     expect(route.models.map((m: any) => m.id)).toEqual(['pro', 'auto', 'lite', 'plus', 'ultra', 'deepseek-v4-pro']);
+    expect(route.models.find((m: any) => m.id === 'pro')?.contextWindow).toBe(400000);
+    expect(route.models.find((m: any) => m.id === 'auto')?.contextWindow).toBe(200000);
 
     const teardownRes = await adapter.teardown();
     expect(teardownRes.success).toBe(true);
@@ -1816,11 +1895,30 @@ describe('Embedded UI & Management API Endpoints', () => {
     expect(res.statusCode).toBe(200);
     const json = JSON.parse(res.body);
     expect(json.status).toBe('ok');
-    // The roster is core hooks + installed package hooks (ADR-0027/0030), so a
-    // frozen count would re-break whenever a hook moves or a package loads:
-    // the endpoint's contract is "every registered adapter is reported".
-    expect(Array.isArray(json.clients)).toBe(true);
-    expect(json.clients.length).toBe(getAllClientAdapters().length);
+    // The roster is the 23-runtime client product list from the global metadata
+    // table: exact order, metadata labels, and metadata-only rows for runtimes
+    // without a registered hook adapter.
+    const clients = json.clients as Array<{ name: string; displayName: string; metadataOnly?: boolean }>;
+    expect(Array.isArray(clients)).toBe(true);
+    // The client product list leads the roster in order; every other registered hook adapter
+    // (extras such as VS Code/WorkBuddy/Hermes/BrowserKitten and package hooks) rides after it
+    // so an existing hook can never disappear from the Clients page.
+    expect(clients.slice(0, CLIENT_RUNTIME_ORDER.length).map((c) => c.name)).toEqual([...CLIENT_RUNTIME_ORDER]);
+    expect(clients.slice(0, CLIENT_RUNTIME_ORDER.length).map((c) => c.displayName)).toEqual(
+      CLIENT_RUNTIME_ORDER.map((id) => RUNTIME_METADATA[id].label)
+    );
+    const rosterNames = clients.map((c) => c.name);
+    for (const extra of ['vscode', 'workbuddy', 'hermes', 'browserkitten']) {
+      expect(rosterNames, extra).toContain(extra);
+      expect(rosterNames.indexOf(extra), extra).toBeGreaterThanOrEqual(CLIENT_RUNTIME_ORDER.length);
+    }
+    // Only runtimes without a hook adapter are read-only metadata rows.
+    expect(
+      clients
+        .filter((c) => c.metadataOnly)
+        .map((c) => c.name)
+        .sort()
+    ).toEqual(['cursor', 'roo-code']);
   });
 
   it('should support reading and validating raw YAML config on /api/admin/config/raw', async () => {

@@ -291,6 +291,187 @@ describe('TraceTracker SQLite persistence (write-through + boot replay)', () => 
       await cleanup(dir, opened);
     }
   });
+
+  it('size-budget sweep trims the oldest rows when the database exceeds maxTotalMB', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(100, { ...PERSIST, maxTotalMB: 1, dir });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      const ids: string[] = [];
+      const now = Date.now();
+      for (let i = 0; i < 4000; i++) {
+        const t = mkTrace({ sessionId: `budget-${i % 20}`, timestamp: now - (4000 - i) });
+        ids.push(t.requestId);
+        a.record(t);
+      }
+      assert.equal(a.getRecentTraces({ limit: 1 }).total, 4000);
+
+      // B boots over the same file: the init sweep trims oldest rows until the
+      // database's allocated bytes fit the 1 MB budget.
+      const b = new TraceTracker(100, { ...PERSIST, maxTotalMB: 1, dir });
+      opened.push(b);
+      await b.whenReady;
+      const remaining = b.getRecentTraces({ limit: 1 }).total;
+      assert.ok(remaining < 4000, 'over-budget rows must be trimmed');
+      assert.ok(remaining > 0, 'the newest rows survive the trim');
+      assert.equal(b.getTrace(ids[0]), undefined, 'oldest row is trimmed first');
+      assert.ok(b.getTrace(ids[ids.length - 1]), 'newest row survives');
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
+});
+
+describe('TraceTracker durable history beyond the ring replay window', () => {
+  const execWith = (modelUsed: string, credentialKeyHashPrefix?: string): ExecutionTrace['execution'] => ({
+    modelUsed,
+    provider: 'p-1',
+    tierUsed: 'lite',
+    latencyMs: 10,
+    fallbackOccurred: false,
+    ...(credentialKeyHashPrefix ? { credentialKeyHashPrefix } : {}),
+  });
+
+  it('serves cold sessions, aggregates and whole-history reads after a restart', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(3, { ...PERSIST, dir });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return; // runtime without bun:sqlite — nothing to assert
+
+      const now = Date.now();
+      const s1a = mkTrace({ sessionId: 's1', timestamp: now - 5000, execution: execWith('m-1', 'keyA') });
+      const s1b = mkTrace({ sessionId: 's1', timestamp: now - 4000, execution: execWith('m-2', 'keyA') });
+      const s2a = mkTrace({ sessionId: 's2', timestamp: now - 3000 });
+      const s2b = mkTrace({ sessionId: 's2', timestamp: now - 2000 });
+      const s3a = mkTrace({ sessionId: 's3', timestamp: now - 1000 });
+      for (const t of [s1a, s1b, s2a, s2b, s3a]) a.record(t);
+
+      // Capacity 3 replays only the newest three rows: s1 is a cold session
+      // whose history lives in the store alone.
+      const b = new TraceTracker(3, { ...PERSIST, dir });
+      opened.push(b);
+      await b.whenReady;
+
+      assert.deepEqual([...b.getSessionIds()].sort(), ['s1', 's2', 's3'], 'roster keeps sessions outside the ring window');
+      assert.equal(b.hasSession('s1'), true);
+      assert.deepEqual(
+        b.getTracesBySession('s1').map(t => t.requestId),
+        [s1a.requestId, s1b.requestId],
+        'cold session history is chronological'
+      );
+      assert.equal(b.getSessionAggregates('s1').traceCount, 2);
+      assert.equal(b.getSessionAggregates('s1').switchCount, 1);
+      assert.equal(b.getSessionAggregates('s1').inputTokens, 20);
+
+      const recent = b.getRecentTraces({ limit: 2 });
+      assert.equal(recent.total, 5, 'paged history counts rows evicted from the ring');
+      assert.deepEqual(recent.data.map(t => t.requestId), [s3a.requestId, s2b.requestId]);
+      const scoped = b.getRecentTraces({ sessionId: 's1' });
+      assert.equal(scoped.total, 2);
+      assert.deepEqual(scoped.data.map(t => t.requestId), [s1b.requestId, s1a.requestId]);
+      const byModel = b.getRecentTraces({ modelId: 'm-2' });
+      assert.equal(byModel.total, 1, 'model filter reads the durable history');
+      assert.equal(byModel.data[0].requestId, s1b.requestId);
+      assert.equal(b.getTrace(s1a.requestId)?.sessionId, 's1', 'single-trace lookup reaches the durable row');
+
+      // A session filter leaves the hourly rollup for the session's history.
+      const usage = b.getUsageStats({ filters: { session: 's1' } });
+      assert.equal(usage.totals.requests, 2);
+      assert.equal(usage.totals.inputTokens, 20);
+      // Unaligned window: whole-history scan instead of the hourly rollup.
+      const windowed = b.getUsageStats({ sinceTs: now - 4500, untilTs: now - 2500 });
+      assert.equal(windowed.totals.requests, 2, 's1b and s2a fall inside the window');
+      // Per-credential attribution spans the store, not the ring.
+      const creds = b.getProviderCredentialUsageStats();
+      assert.equal(creds.find(r => r.keyHashPrefix === 'keyA')?.requests, 2);
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
+
+  it('record, delete and clear invalidate the cached history and durable roster', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(1, { ...PERSIST, dir });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      const now = Date.now();
+      const s1a = mkTrace({ sessionId: 's1', timestamp: now - 3000 });
+      const s1b = mkTrace({ sessionId: 's1', timestamp: now - 2000 });
+      const s2a = mkTrace({ sessionId: 's2', timestamp: now - 1000 });
+      for (const t of [s1a, s1b, s2a]) a.record(t);
+
+      const b = new TraceTracker(1, { ...PERSIST, dir });
+      opened.push(b);
+      await b.whenReady;
+
+      // First read populates the cold-session cache; a later record must
+      // extend it rather than leave a stale snapshot behind.
+      assert.equal(b.getTracesBySession('s1').length, 2);
+      const added = mkTrace({ sessionId: 's1', timestamp: now + 1000 });
+      b.record(added);
+      assert.deepEqual(
+        b.getTracesBySession('s1').map(t => t.requestId),
+        [s1a.requestId, s1b.requestId, added.requestId]
+      );
+      assert.equal(b.getSessionAggregates('s1').traceCount, 3);
+
+      const s3 = mkTrace({ sessionId: 's3', timestamp: now + 2000 });
+      b.record(s3);
+      assert.ok(b.getSessionIds().includes('s3'), 'a session born after boot joins the roster');
+
+      b.deleteBySession('s1');
+      assert.equal(b.getTracesBySession('s1').length, 0);
+      assert.ok(!b.getSessionIds().includes('s1'), 'deleted session leaves the roster');
+      assert.equal(b.getRecentTraces({ sessionId: 's1' }).total, 0);
+
+      // The deletion reached the store, not only the cache.
+      const c = new TraceTracker(1, { ...PERSIST, dir });
+      opened.push(c);
+      await c.whenReady;
+      assert.ok(!c.getSessionIds().includes('s1'));
+      assert.equal(c.getTrace(s1a.requestId), undefined);
+
+      c.clearAll();
+      assert.deepEqual(c.getSessionIds(), [], 'clear all empties the roster');
+      assert.equal(c.getRecentTraces().total, 0, 'clear all empties the durable query source');
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
+
+  it('traces recorded while the store is still opening survive the boot flush', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(2, { ...PERSIST, dir });
+      opened.push(a);
+      const early = mkTrace({ sessionId: 'boot', timestamp: Date.now() });
+      a.record(early); // buffered while the store opens, also in the ring
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      assert.equal(a.getRecentTraces({ sessionId: 'boot' }).total, 1);
+      assert.equal(a.getTracesBySession('boot').length, 1);
+
+      const b = new TraceTracker(2, { ...PERSIST, dir });
+      opened.push(b);
+      await b.whenReady;
+      assert.equal(b.getTrace(early.requestId)?.requestId, early.requestId);
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
 });
 
 describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggregates', () => {

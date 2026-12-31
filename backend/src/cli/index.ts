@@ -68,6 +68,8 @@ function formatClientWarnings(
         return 'A JetBrains IDE was running during setup: the hook applies on its next start, and the IDE rewrites proxy.settings.xml from memory when it exits — re-run setup after quitting it.';
       case 'ide_truststore_readonly':
         return `The IDE install's own truststore is not writable, so the MITM CA went into ${w.params?.path ?? 'a copy'} and the IDE's vmoptions now point at it — restart the IDE for JBR to pick it up.`;
+      case 'exclusive_teardown':
+        return `The previous ${w.params?.client ?? 'exclusive'} hook was removed automatically — the two modes cannot stay enabled together.`;
       default:
         return pluginWarningText(pluginLabels, w.code, w.params) ?? `Advisory '${w.code}' — no text was declared for it.`;
     }
@@ -138,43 +140,48 @@ ${C.bold}SYSTEM COMMANDS:${C.reset}
   ocr --help, -h          Display this help manual
 `);
 }
-/** The id of the one hook that IS `target`, when the target was refused as a
- *  launch verb: the product hook (`antigravity`) comes before its CLI verb
- *  (`antigravity-cli`), whichever spelling produced the hit. */
+/** The id of the one hook that PUBLISHES `key` as a launch verb, when the
+ *  target was refused as a verb: a verb-only spelling (`<product>-cli`) names
+ *  the hook whose launcher it runs, whichever spelling produced the hit. */
 function hookIdForLaunchVerb(adapters: ClientAdapter[], key: string): string | undefined {
   const hooks = adapters.filter((a) => a.launchVerbs?.().some((v) => v.verb === key || (v.aliases ?? []).includes(key)));
   return hooks.find((a) => a.name === key)?.name ?? hooks[0]?.name;
 }
 
 /**
- * Bare launch verbs name the target tool, never a hook target: point the
+ * Bare launch verbs name a runnable launcher, never a hook target: point the
  * operator at the hook that PUBLISHES the verb (the registry knows which one)
  * instead of the generic unknown-client message. A retired verb spelling
  * (`ocr setup agy`) is answered the same way, with the current name.
+ * An exact registered hook id always wins over a launch verb of the same
+ * spelling: a config hook named after the product is addressable by that id.
  */
 function launchVerbHint(
   target: string,
   verb: 'setup' | 'teardown',
   adapters: ClientAdapter[]
 ): string | null {
+  const key = String(target ?? '').trim().toLowerCase();
+  if (!key) return null;
+  if (adapters.some((a) => a.name === key)) return null;
   const client = currentLaunchVerb(target);
   if (!client) return null;
-  if (client !== String(target).trim().toLowerCase()) return `'${target}' was renamed — run \`ocr ${client}\`.`;
+  if (client !== key) return `'${target}' was renamed — run \`ocr ${client}\`.`;
   const hook = hookIdForLaunchVerb(adapters, client);
   return `'${target}' is a launch verb, not a hook target.${hook ? ` Run \`ocr ${verb} ${hook}\`.` : ''}`;
 }
 
 /**
- * A target that names a PRODUCT the hooked surface is installed for
- * (`antigravity`) is not a hook id (`antigravity-proxy`): say which id to use
- * instead of the generic unknown-client list.
+ * A target that names a PRODUCT the hooked surface is installed for, while
+ * the hook id is mechanism-named (`<product>-proxy`), is not a hook target:
+ * say which id to use instead of the generic unknown-client list.
  */
 function retiredTargetHint(target: string, verb: 'setup' | 'teardown', adapters: ClientAdapter[]): string | null {
   const key = String(target ?? '').trim().toLowerCase();
   if (!key || isCoreClientId(key)) return null;
   // The branding key a MECHANISM-named hook declares for the product it drives
-  // (`antigravity-proxy` → `antigravity`). A hook whose id IS the product
-  // already resolves through the registry, so only the id differs here.
+  // (`<product>-proxy` → `<product>`). A hook whose id IS the product already
+  // resolves through the registry, so only the id differs here.
   const owners = adapters.filter((a) => a.icon === key && a.name !== key);
   if (owners.length !== 1) return null;
   return `'${target}' is a product, not a hook target. Run \`ocr ${verb} ${owners[0].name}\`.`;

@@ -9,18 +9,18 @@ import type { ConversationSession } from '../session/session-manager.js';
  *
  *   switching is FORCED FAILOVER, never balancing
  *
- * Pure over (session binding, pair breaker state, suspect flags): it decides which
+ * Pure over (session binding, model-credential breaker state, suspect flags): it decides which
  * credential of a provider chain should serve one (session x model) call and
  * which affinity mutation the caller must PERSIST after a success. Persistence
  * lives with the caller (the orchestrator) precisely so a speculative move is
  * never written when the chosen credential then fails.
  *
  *   bound present & healthy            -> keep   (no rebalance, ever)
- *   bound present & pair breaker OPEN/suspect  -> next healthy in chain order, FORCED rebind
+ *   bound present & breaker OPEN/suspect  -> next healthy in chain order, FORCED rebind
  *   bound absent/expired/stale         -> deterministic hash(sessionId) spread (new-session rule)
- *   chain length <= 1 / no chain       -> undefined = legacy no-prefix path (byte-identical)
- *   every prefix out                   -> undefined + 'all-unhealthy' (caller keeps the
- *                                        last-candidate force: today's gate semantics)
+ *   no chain (provider has no credentials) -> undefined + 'no-chain' (baked-key path)
+ *   every prefix out                   -> undefined + 'all-unhealthy' (caller applies the
+ *                                        structured last-resort policy on the real chain)
  *
  * No switch-back logic exists anywhere: a binding only moves while its breaker is
  * out, and the moved-to value then holds while it is healthy — recovery of the
@@ -34,14 +34,7 @@ export const DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS = 300_000;
 export type CredentialSelectionReason =
   /** Provider has no registered chain (config.yaml/mock boot shape) — baked key path. */
   | 'no-chain'
-  /**
-   * Single-credential chain — today's byte-identical no-prefix path. NOT returned
-   * when that one credential is operator-disabled: the no-prefix path would serve
-   * the boot-baked key and route traffic the operator took down, so the takedown
-   * outranks the degeneracy and 'all-disabled' is returned instead.
-   */
-  | 'single-credential'
-  /** Every prefix is pair-OPEN or credential-SUSPECT — caller forces without attribution. */
+  /** Every prefix is breaker-OPEN or credential-SUSPECT — caller applies the structured last-resort on a real chain credential. */
   | 'all-unhealthy'
   /**
    * Every credential of this chain is operator-DISABLED. Unlike 'all-unhealthy'
@@ -140,18 +133,14 @@ export function selectCredential(
   ctx: CredentialSelectionCtx
 ): CredentialSelection {
   if (!chain || chain.length === 0) return { forcedMove: false, reason: 'no-chain' };
-  // A takedown outranks every degeneracy: the no-prefix paths (single-credential,
-  // and 'all-unhealthy' below) fall back to the boot-baked head key, which would
-  // route through a credential the operator explicitly parked.
+  // A takedown outranks every degeneracy: even a one-credential chain must
+  // return 'all-disabled' rather than falling back to an unselected default.
+  // A single healthy credential now goes through the same real-prefix path as
+  // any other chain (one tuple keyed by its keyHashPrefix).
   const allDisabled = chain.every((c) => cb.isDisabled(model.id, c.keyHashPrefix));
   if (allDisabled) return { forcedMove: false, reason: 'all-disabled' };
-  if (chain.length === 1) {
-    // Single-credential degeneracy: no prefix is ever passed, so no pair breakers are
-    // created and every downstream path is exactly pre-P3 behavior.
-    return { forcedMove: false, reason: 'single-credential' };
-  }
 
-  const healthy = chain.filter((c) => !cb.isPairOut(model.id, c.keyHashPrefix));
+  const healthy = chain.filter((c) => !cb.isModelCredentialOut(model.id, c.keyHashPrefix));
 
   // Rate-limit shaping: when a predicate exists, NEW placements (spread and
   // the forced-failover landing) prefer credentials with window slack; a kept

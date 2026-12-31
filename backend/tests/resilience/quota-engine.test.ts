@@ -9,14 +9,18 @@ import {
   buildEffectivePlan,
   clampTtl,
   failureCause,
-  probePair,
+  probeCredential,
   runDslProbe,
   sanitizeProbePath,
 } from '../../src/quota/engine.js';
 import { MINIMAX_ADAPTER } from '../../src/quota/adapters/minimax.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from '../../src/quota/cli-login.js';
 import { MACHINE_LOGIN_VALUE } from '../../src/opencode/credentials/types.js';
-import { QuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import { QuotaProber, setQuotaProber, type QuotaRegistryView } from '../../src/quota/prober.js';
+import {
+  ProviderTakedownStore,
+  setProviderTakedownStoreForTests,
+} from '../../src/providers/provider-takedown.js';
 import { noteQuotaCoverageInputsChanged } from '../../src/quota/coverage-generation.js';
 import { QuotaSnapshotStore, setQuotaStoreForTests } from '../../src/quota/store.js';
 import { QuotaEventLog, setQuotaEventLogForTests } from '../../src/quota/events.js';
@@ -201,11 +205,11 @@ describe('quota effective plan', () => {
     assert.deepEqual(
       prober.planProbes(1000).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
       ['qoder-cn#KQ'],
-      'the scheduler probes the newly covered pair without a restart'
+      'the scheduler probes the newly covered credential without a restart'
     );
   });
 
-  it('probePair runs a plugin adapter unchanged (same adapter contract)', async () => {
+  it('probeCredential runs a plugin adapter unchanged (same adapter contract)', async () => {
     const tmp = sandboxPaths('quota-plugin-adapter');
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
     setQuotaStoreForTests(store);
@@ -219,7 +223,7 @@ describe('quota effective plan', () => {
           return { ok: true as const, windows: [{ name: 'Credits', used: 1, total: 10, remainingPct: 90 }] };
         },
       };
-      const res = await probePair({ kind: 'adapter', adapter }, {
+      const res = await probeCredential({ kind: 'adapter', adapter }, {
         providerId: 'qoder-cn',
         key: 'sk-test',
         prefix: 'KQ',
@@ -233,7 +237,7 @@ describe('quota effective plan', () => {
     }
   });
 
-  it('probePair reads a negative cap as no stated ceiling, never as a number', async () => {
+  it('probeCredential reads a negative cap as no stated ceiling, never as a number', async () => {
     // Vendor sentinel (`cap: -1`) passed straight through rendered as a
     // `0 / -1 · 0%` row — an empty pool the account does not have. The store
     // AND the returned outcome are one accounting plane, so both must say
@@ -250,7 +254,7 @@ describe('quota effective plan', () => {
           windows: [{ name: 'Org pool', nameCode: 'orgPool', used: 0, total: -1, remainingPct: 0, unlimited: false }],
         }),
       };
-      const res = await probePair({ kind: 'adapter', adapter }, { providerId: 'qoder-cn', key: 'dt-x', prefix: 'KN' });
+      const res = await probeCredential({ kind: 'adapter', adapter }, { providerId: 'qoder-cn', key: 'dt-x', prefix: 'KN' });
       assert.ok(res.outcome.ok);
       const stored = store.get('qoder-cn', 'KN')?.windows[0];
       const returned = res.outcome.ok ? res.outcome.windows[0] : undefined;
@@ -311,14 +315,14 @@ describe('quota probe execution', () => {
     assert.deepEqual(result.outcome.windows.map((w) => w.remainingPct), [70, 0, 50]);
   });
 
-  it('probePair lands a snapshot on success and marks staleness (keeps values) on failure', async () => {
+  it('probeCredential lands a snapshot on success and marks staleness (keeps values) on failure', async () => {
     const tmp = sandboxPaths('quota-engine');
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
     setQuotaStoreForTests(store);
     try {
       const plan = buildEffectivePlan(undefined, () => undefined);
       const target = plan.byProvider.get('deepseek')!;
-      const ok = await probePair(target, {
+      const ok = await probeCredential(target, {
         providerId: 'deepseek',
         key: 'sk-test',
         prefix: 'K1',
@@ -327,7 +331,7 @@ describe('quota probe execution', () => {
       assert.equal(ok.outcome.ok, true);
       assert.equal(store.get('deepseek', 'K1')?.windows[0].name, 'Balance (CNY)');
 
-      const bad = await probePair(target, {
+      const bad = await probeCredential(target, {
         providerId: 'deepseek',
         key: 'sk-test',
         prefix: 'K1',
@@ -343,7 +347,7 @@ describe('quota probe execution', () => {
     }
   });
 
-  it('probePair records the raw http exchange on success and on every failure class (memory-only)', async () => {
+  it('probeCredential records the raw http exchange on success and on every failure class (memory-only)', async () => {
     const tmp = sandboxPaths('quota-http');
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
     setQuotaStoreForTests(store);
@@ -351,7 +355,7 @@ describe('quota probe execution', () => {
       const target = buildEffectivePlan(undefined, () => undefined).byProvider.get('deepseek')!;
       const balanceBody = { balance_infos: [{ currency: 'CNY', total_balance: '5' }] };
 
-      const ok = await probePair(target, {
+      const ok = await probeCredential(target, {
         providerId: 'deepseek',
         key: 'sk-test',
         prefix: 'KH',
@@ -366,13 +370,13 @@ describe('quota probe execution', () => {
       assert.deepEqual(http.body, balanceBody);
       assert.ok(typeof http.durationMs === 'number' && http.durationMs >= 0, 'exchange carries a duration');
 
-      await probePair(target, { providerId: 'deepseek', key: 'sk-test', prefix: 'KH', fetchImpl: fetchStub(() => ({ status: 500 })) });
+      await probeCredential(target, { providerId: 'deepseek', key: 'sk-test', prefix: 'KH', fetchImpl: fetchStub(() => ({ status: 500 })) });
       const bad = store.getLastHttp('deepseek#KH')!;
       assert.equal(bad.ok, false, 'a failing attempt replaces the capture');
       assert.equal(bad.status, 500);
       assert.equal(bad.error, undefined, 'an HTTP 500 IS a response — not a transport failure');
 
-      await probePair(target, {
+      await probeCredential(target, {
         providerId: 'deepseek',
         key: 'sk-test',
         prefix: 'KH',
@@ -421,7 +425,7 @@ describe('quota probe execution', () => {
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
     setQuotaStoreForTests(store);
     try {
-      await probePair(target, { providerId: 'deepseek', key: 'sk-dead', prefix: 'KD', fetchImpl: fetchStub(() => ({ status: 401, body: rejection })) });
+      await probeCredential(target, { providerId: 'deepseek', key: 'sk-dead', prefix: 'KD', fetchImpl: fetchStub(() => ({ status: 401, body: rejection })) });
       const failure = store.getFailure('deepseek', 'KD');
       assert.ok(failure);
       assert.equal(failure!.reason, 'auth');
@@ -436,7 +440,7 @@ describe('quota probe execution', () => {
   it('an adapter that THROWS still lands a verdict and a capture', async () => {
     // An adapter is third-party code: it may reject instead of returning the
     // failure object its contract asks for. Letting that escape killed the
-    // whole pair — no failure, no capture, other pairs unprobed — which reads
+    // whole credential — no failure, no capture, other credentials unprobed — which reads
     // to the operator as a probe that never ran.
     const tmp = sandboxPaths('quota-adapter-throw');
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
@@ -449,7 +453,7 @@ describe('quota probe execution', () => {
           throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND openapi.qoder.com.cn'), { code: 'ENOTFOUND' }) });
         },
       };
-      const res = await probePair({ kind: 'adapter', adapter }, { providerId: 'qoder-cn', key: 'dt-x', prefix: 'KB' });
+      const res = await probeCredential({ kind: 'adapter', adapter }, { providerId: 'qoder-cn', key: 'dt-x', prefix: 'KB' });
       assert.equal(res.outcome.ok, false);
       assert.equal(res.outcome.ok ? '' : res.outcome.reason, 'network');
       const failure = store.getFailure('qoder-cn', 'KB');
@@ -627,7 +631,7 @@ describe('minimax quota adapter', () => {
     assert.equal(r.ok, false);
     // The refusal body rides the capture: an envelope verdict ("no active
     // token plan subscription") is the operator's only explanation for an
-    // empty pair, and the badge caption is built from it.
+    // empty credential, and the badge caption is built from it.
     const body = (r as any).http?.body as any;
     assert.equal(body?.base_resp?.status_msg, 'rate limited');
   });
@@ -635,7 +639,7 @@ describe('minimax quota adapter', () => {
   it('region follows the id REGION SEGMENT: minimax-cn-coding-plan probes the China hosts', async () => {
     // Regression: `endsWith('-cn')` missed this id and sent the China key to
     // the GLOBAL host, where it reads as `2049 invalid api key` (an auth
-    // verdict, so no fallback) — the pair then sat at `unverified` forever.
+    // verdict, so no fallback) — the credential then sat at `unverified` forever.
     const china: string[] = [];
     const cn = await MINIMAX_ADAPTER.probe({
       providerId: 'minimax-cn-coding-plan',
@@ -742,7 +746,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('a provider that owns its own login is one CLI-login pair once the operator claimed it', () => {
+  it('a provider that owns its own login is one CLI-login credential once the operator claimed it', () => {
     const prober = new QuotaProber({
       registry: {
         ...fakeRegistry({}, {
@@ -769,7 +773,7 @@ describe('quota prober scheduling', () => {
     assert.equal(due[0]?.key, '');
   });
 
-  it('an unclaimed machine login activates nothing: loaded plugin, no connect = no pair', () => {
+  it('an unclaimed machine login activates nothing: loaded plugin, no connect = no credential', () => {
     const prober = new QuotaProber({
       registry: {
         ...fakeRegistry({}),
@@ -787,7 +791,7 @@ describe('quota prober scheduling', () => {
     assert.deepEqual(prober.planProbes(1000), []);
   });
 
-  it('a 429 activates the ENGINE-LEVEL global backoff gate (not a per-entry field)', async () => {
+  it('a 429 activates the PER-PROVIDER backoff gate (not a per-entry field)', async () => {
     const tmp = sandboxPaths('quota-429');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -803,15 +807,15 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active');
-      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'provider gate active');
+      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses that provider');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });
 
-  it('a 429 on the ADAPTER path also activates the engine-level global gate', async () => {
+  it('a 429 on the ADAPTER path also activates the provider gate', async () => {
     const tmp = sandboxPaths('quota-429-adapter');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -827,8 +831,67 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active from adapter 429');
-      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'provider gate active from adapter 429');
+      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses that provider');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('a 429 backoff is PER PROVIDER: one provider\'s gate never pauses the others', async () => {
+    const tmp = sandboxPaths('quota-429-per-provider');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const hits: string[] = [];
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [
+          {
+            model_name: 'MiniMax-M2',
+            current_interval_total_count: 100,
+            current_interval_usage_count: 30,
+            remains_time: 60_000,
+          },
+        ],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response('', { status: 429 })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      // Both providers are due in the same tick: deepseek answers 429, minimax succeeds.
+      await prober.tick(10_000);
+      assert.deepEqual(
+        [...hits].sort(),
+        ['deepseek', 'minimax'],
+        'one provider\'s 429 did not stop the other in the same tick'
+      );
+      assert.ok(prober.getRateLimitedUntil('deepseek') > 10_000, 'deepseek gate active');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 0, 'minimax has no gate');
+      // While deepseek sits out its window, minimax is still schedulable.
+      prober.invalidateCredential('minimax', 'K1');
+      assert.deepEqual(
+        prober.planProbes(20_000).map((p) => p.providerId),
+        ['minimax'],
+        'the unaffected provider keeps probing on its own cadence'
+      );
+      // A scoped refresh of the gated provider is refused; the other provider still refreshes.
+      const gated = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.deepEqual(gated, { probed: 0, pending: 0, rateLimited: true, disabled: false, busy: false });
+      const other = await prober.refreshNow({ providerId: 'minimax', keyHashPrefix: 'K1' });
+      assert.deepEqual(other, { probed: 1, pending: 0, rateLimited: false, disabled: false, busy: false });
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
@@ -863,8 +926,8 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('a never-succeeded pair keeps its failure verdict (and a success retires it)', async () => {
-    // The complaint this fixes: a covered pair with a rejected credential read
+  it('a never-succeeded credential keeps its failure verdict (and a success retires it)', async () => {
+    // The complaint this fixes: a covered credential with a rejected credential read
     // as `unverified` ("not synced yet") forever — no snapshot meant the
     // failure was dropped. The verdict must survive without a snapshot.
     const tmp = sandboxPaths('quota-failure-verdict');
@@ -1008,7 +1071,7 @@ describe('quota prober scheduling', () => {
       });
       assert.equal((await prober.tick(10_000)).probed, 6, 'tick honors MAX_PER_TICK');
       const report = await prober.refreshNow();
-      assert.equal(report.probed, 7, 'manual refresh probes every covered pair');
+      assert.equal(report.probed, 7, 'manual refresh probes every covered credential');
       assert.equal(calls, 13);
     } finally {
       setQuotaStoreForTests(undefined);
@@ -1016,8 +1079,8 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('refreshNow narrows to ONE pair when an identity is given', async () => {
-    const tmp = sandboxPaths('quota-refresh-pair');
+  it('refreshNow narrows to ONE credential when an identity is given', async () => {
+    const tmp = sandboxPaths('quota-refresh-credential');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
       let calls = 0;
@@ -1035,14 +1098,14 @@ describe('quota prober scheduling', () => {
       const report = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K2' });
       assert.equal(report.probed, 1);
       assert.equal(calls, 1);
-      assert.equal(prober.planProbes(10_100).length, 1, 'the untouched pair stays due');
+      assert.equal(prober.planProbes(10_100).length, 1, 'the untouched credential stays due');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });
 
-  it('refreshNow refuses when the engine-level 429 gate is active', async () => {
+  it('refreshNow refuses when the provider-level 429 gate is active', async () => {
     const tmp = sandboxPaths('quota-refresh-gate');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -1065,7 +1128,7 @@ describe('quota prober scheduling', () => {
         'the active gate refuses the manual cycle without clearing it'
       );
       assert.equal(calls, 1, 'no outbound call while gated');
-      assert.equal(prober.planProbes(10_100).length, 0, 'the gate still pauses scheduling');
+      assert.equal(prober.planProbes(10_100).length, 0, 'the gate still pauses scheduling for that provider');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
@@ -1086,7 +1149,7 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      // The pair now carries a due date. Turning the prober off and pressing
+      // The credential now carries a due date. Turning the prober off and pressing
       // refresh must answer `disabled` WITHOUT clearing it — otherwise the
       // whole plan would fall due at once when the switch comes back on.
       enabled = false;
@@ -1130,7 +1193,7 @@ describe('quota prober scheduling', () => {
       });
       const report = await prober.refreshNow();
       assert.deepEqual(report, { probed: 2, pending: 1, rateLimited: true, disabled: false, busy: false });
-      assert.equal(calls, 2, 'stopped at the 429 — the third pair was never attempted');
+      assert.equal(calls, 2, 'stopped at the 429 — the third credential was never attempted');
       assert.ok(prober.getRateLimitedUntil() > 10_000);
     } finally {
       setQuotaStoreForTests(undefined);
@@ -1198,7 +1261,7 @@ describe('quota prober scheduling', () => {
       const report = await prober.refreshNow({ budgetMs: 0 });
       assert.deepEqual(report, { probed: 0, pending: 1, rateLimited: false, disabled: false, busy: false });
       assert.equal(calls, 0);
-      assert.equal(prober.planProbes(10_100).length, 1, 'the pair is still due → the tick picks it up');
+      assert.equal(prober.planProbes(10_100).length, 1, 'the credential is still due → the tick picks it up');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
@@ -1238,7 +1301,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('the cooldown is scoped: a pair refresh does not block the whole-schedule one', async () => {
+  it('the cooldown is scoped: a credential refresh does not block the whole-schedule one', async () => {
     const tmp = sandboxPaths('quota-refresh-cooldown-scope');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -1273,6 +1336,249 @@ describe('quota prober scheduling', () => {
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });
+
+  it('multi-key same-provider 429 stops remaining keys in the same tick and honors Retry-After', async () => {
+    const tmp = sandboxPaths('quota-tick-429-ra');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [
+            { keyHashPrefix: 'K1', key: 'sk-1' },
+            { keyHashPrefix: 'K2', key: 'sk-2' },
+            { keyHashPrefix: 'K3', key: 'sk-3' },
+          ],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async () => {
+          calls++;
+          return new Response('', { status: 429, headers: { 'Retry-After': '120' } });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(calls, 1, 'remaining keys for the same provider must be skipped inside the same tick');
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 10_000 + 120_000, 'Retry-After header honored as backoff floor');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('provider-only refreshNow({ providerId }) leaves other providers schedule untouched', async () => {
+    const tmp = sandboxPaths('quota-refresh-provider-only');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const hits: string[] = [];
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response(JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: '1' }] }), { status: 200 })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(prober.planProbes(10_100).length, 0);
+      hits.length = 0;
+
+      const report = await prober.refreshNow({ providerId: 'deepseek' });
+      assert.equal(report.probed, 1);
+      assert.deepEqual(hits, ['deepseek']);
+      // minimax schedule was untouched, so nothing is unexpectedly due right after.
+      assert.equal(prober.planProbes(10_100).length, 0);
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('whole-schedule refreshNow({}) keeps gated provider state and reports rateLimited: true', async () => {
+    const tmp = sandboxPaths('quota-refresh-partial-gate');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          return url.includes('deepseek')
+            ? new Response('', { status: 429, headers: { 'Retry-After': '120' } })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 130_000);
+
+      const report = await prober.refreshNow({});
+      assert.equal(report.probed, 1, 'ungated minimax was refreshed');
+      assert.equal(report.rateLimited, true, 'skipped gated deepseek marks report rateLimited');
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 130_000, 'deepseek gate preserved');
+      assert.deepEqual(prober.planProbes(10_100), [], 'deepseek remains paused rather than cleared to due');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('propagates Retry-After > 5m base backoff through probeCredential on BOTH DSL and adapter paths, clamped at 3h', async () => {
+    const tmp = sandboxPaths('quota-ra-both-paths');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const headersByProvider: Record<string, string> = { deepseek: '600', minimax: '600' };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          return new Response('', { status: 429, headers: { 'Retry-After': headersByProvider[provider] } });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(prober.getRateLimitedUntil('deepseek'), 10_000 + 600_000, 'DSL path honors Retry-After: 600');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 10_000 + 600_000, 'adapter path honors Retry-After: 600');
+
+      // Ceiling clamp check (3 h = 10_800_000 ms).
+      prober.resetScheduling();
+      headersByProvider.deepseek = '99999';
+      headersByProvider.minimax = '99999';
+      await prober.tick(10_000);
+      assert.equal(prober.getRateLimitedUntil('deepseek'), 10_000 + 3 * 3_600_000, 'DSL Retry-After clamped to 3h');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 10_000 + 3 * 3_600_000, 'adapter Retry-After clamped to 3h');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── Operator-disabled providers are outside quota tracking ────────────────
+
+describe('quota tracking excludes operator-disabled providers', () => {
+  it('a disabled provider is not planned, probed, or refreshed; re-enabling restores it', async () => {
+    const tmp = sandboxPaths('quota-disabled-provider');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp, now: () => 10_000 }));
+    const takedowns = new ProviderTakedownStore({ paths: tmp, now: () => 10_000 });
+    setProviderTakedownStoreForTests(takedowns);
+    try {
+      const hits: string[] = [];
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response(JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: '1' }] }), { status: 200 })
+            : new Response(JSON.stringify({
+              base_resp: { status_code: 0 },
+              model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+            }), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      takedowns.disable('deepseek', 'maintenance');
+
+      assert.deepEqual(
+        prober.planProbes(10_000).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+        ['minimax#K1'],
+        'a disabled provider is not scheduled while other covered providers keep probing'
+      );
+      await prober.tick(10_000);
+      assert.deepEqual(hits, ['minimax'], 'no upstream quota request for the disabled provider');
+      hits.length = 0;
+
+      const scoped = await prober.refreshNow({ providerId: 'deepseek' });
+      assert.equal(scoped.probed, 0, 'scoped refresh of a disabled provider probes nothing');
+      assert.deepEqual(hits, [], 'no upstream request on scoped refresh');
+      const whole = await prober.refreshNow({});
+      assert.equal(whole.probed, 1, 'whole-schedule refresh skips the disabled provider');
+      assert.deepEqual(hits, ['minimax']);
+      hits.length = 0;
+
+      takedowns.enable('deepseek');
+      assert.deepEqual(
+        prober.planProbes(10_100).map((p) => `${p.providerId}#${p.keyHashPrefix}`),
+        ['deepseek#K1'],
+        're-enabling restores tracking'
+      );
+    } finally {
+      setQuotaStoreForTests(undefined);
+      setProviderTakedownStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/admin/quota omits credentials and coverage of a disabled provider', async () => {
+    const tmp = sandboxPaths('quota-console-disabled');
+    const takedowns = new ProviderTakedownStore({ paths: tmp, now: () => 10_000 });
+    setProviderTakedownStoreForTests(takedowns);
+    setQuotaProber(new QuotaProber({
+      registry: fakeRegistry({ deepseek: [{ keyHashPrefix: 'DISABLEDPFX', key: 'sk-x' }] }),
+      config: () => baseCfg(),
+    }));
+    const { createServer } = await import('../../src/server.js');
+    const { loadConfig } = await import('../../src/config/index.js');
+    const { app, registry } = createServer(loadConfig(), true);
+    try {
+      const model = registry.getAllModels()[0];
+      assert.ok(model);
+      registry.registerModel({ ...model, id: 'deepseek/quota-disabled', provider: 'deepseek' }, false);
+      registry.refreshCredentialChain('deepseek', [{ key: 'sk-disabled-provider-key', keyHashPrefix: 'DISABLEDPFX' }]);
+
+      const before = (await app.inject({ method: 'GET', url: '/api/admin/quota' })).json();
+      assert.ok(before.credentials.some((p: any) => p.providerId === 'deepseek' && p.keyHashPrefix === 'DISABLEDPFX'));
+      assert.ok(before.coverage.some((c: any) => c.providerId === 'deepseek'));
+
+      takedowns.disable('deepseek', 'maintenance');
+      const after = (await app.inject({ method: 'GET', url: '/api/admin/quota' })).json();
+      assert.equal(
+        after.credentials.some((p: any) => p.providerId === 'deepseek'),
+        false,
+        'the quota directory excludes a disabled provider credential'
+      );
+      assert.equal(
+        after.coverage.some((c: any) => c.providerId === 'deepseek'),
+        false,
+        'the coverage diagnostics exclude a disabled provider'
+      );
+    } finally {
+      await app.close();
+      setQuotaProber(undefined);
+      setProviderTakedownStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── Linkage: QUOTA diagnosis -> quota_events (manager join point) ─────────
@@ -1304,7 +1610,7 @@ describe('quota events linkage', () => {
       // Rule OFF: tripping stops, the LEDGER KEEPS EMITTING (event plane !=
       // policy plane).
       const mgrOff = new CircuitBreakerManager(
-        { enabled: true, failureThreshold: 3, slidingWindowSize: 20, failureRateThreshold: 0.5, initialCooldownMs: 1000, maxCooldownMs: 50_000, cooldownMultiplier: 2, quotaCooldownMs: 60_000, halfOpenMaxProbes: 1, rules: { trip: { quota: { enabled: false, cooldownMs: 60_000, scope: 'credential' } } } as any },
+        { enabled: true, failureThreshold: 3, slidingWindowSize: 20, failureRateThreshold: 0.5, initialCooldownMs: 1000, maxCooldownMs: 50_000, cooldownMultiplier: 2, quotaCooldownMs: 60_000, halfOpenMaxProbes: 1, rules: { trip: { quota: { enabled: false, cooldownMs: 60_000, scope: 'provider_credential' } } } as any },
         () => 1_000_000,
         new CredentialStateStore({ paths: tmp })
       );
@@ -1317,9 +1623,9 @@ describe('quota events linkage', () => {
   });
 });
 
-// ─── Trace attribution (step 1): per-pair aggregation ──────────────────────
+// ─── Trace attribution (step 1): per-credential aggregation ──────────────────────
 
-describe('trace per-pair aggregation', () => {
+describe('trace per-credential aggregation', () => {
   it('GROUP BY (provider, prefix) skips unattributed turns', () => {
     const t = new TraceTracker(100, undefined);
     const mk = (provider: string, prefix: string | undefined, cost: number) => ({
@@ -1337,8 +1643,8 @@ describe('trace per-pair aggregation', () => {
     t.record(mk('p1', 'BBB', 0.3));
     t.record(mk('p2', 'AAA', 0.4));
     t.record(mk('p3', undefined, 0.5));
-    const rows = t.getCredentialPairUsageStats();
-    assert.equal(rows.length, 3, 'only attributed pairs');
+    const rows = t.getProviderCredentialUsageStats();
+    assert.equal(rows.length, 3, 'only attributed credentials');
     const a = rows.find((r) => r.provider === 'p1' && r.keyHashPrefix === 'AAA')!;
     assert.equal(a.requests, 2);
     assert.equal(a.costUsd, 0.3);
@@ -1358,7 +1664,7 @@ describe('trace per-pair aggregation', () => {
     } as any);
     t.record(mk('AAA', 0.1));
     t.record(mk('AAA', undefined));
-    const rows = t.getCredentialPairUsageStats();
+    const rows = t.getProviderCredentialUsageStats();
     const a = rows.find((r) => r.provider === 'p1' && r.keyHashPrefix === 'AAA')!;
     assert.equal(a.requests, 2);
     assert.equal(a.costUsd, 0.1, 'unpriced turn excluded from the sum');
@@ -1369,7 +1675,7 @@ describe('trace per-pair aggregation', () => {
 // ─── Console surface (GET /api/admin/quota) — wire-shape smoke ─────────────
 
 describe('quota console surface', () => {
-  it('GET /api/admin/quota answers the pairs contract even with no prober', async () => {
+  it('GET /api/admin/quota answers the credentials contract even with no prober', async () => {
     const { createServer } = await import('../../src/server.js');
     const { loadConfig } = await import('../../src/config/index.js');
     const { app } = createServer(loadConfig(), true);
@@ -1379,11 +1685,11 @@ describe('quota console surface', () => {
       const body = res.json();
       assert.equal(body.status, 'ok');
       assert.equal(body.enabled, false, 'prober is a boot (index.ts) singleton — absent here');
-      for (const key of ['coverage', 'rejected', 'pairs', 'events']) {
+      for (const key of ['coverage', 'rejected', 'credentials', 'events']) {
         assert.ok(Array.isArray(body[key]), `${key} must be an array`);
       }
-      // Mock-mode registry pairs must be shape-valid rows.
-      for (const p of body.pairs) {
+      // Mock-mode registry credentials must be shape-valid rows.
+      for (const p of body.credentials) {
         assert.equal(typeof p.providerId, 'string');
         assert.equal(typeof p.keyHashPrefix, 'string');
         assert.equal(typeof p.covered, 'boolean');
@@ -1428,9 +1734,9 @@ describe('quota console surface', () => {
       log.record({ providerId: 'opencode', keyHashPrefix: 'fixture-prefix', statusCode: 429, reason: 'rate limited' }, 3000);
       const res = await app.inject({ method: 'GET', url: '/api/admin/quota' });
       assert.equal(res.statusCode, 200);
-      const pairs = res.json().pairs.filter((p: { keyHashPrefix: string }) => p.keyHashPrefix === 'fixture-prefix');
-      assert.equal(pairs.length, 2);
-      const [zen, go] = pairs;
+      const credentials = res.json().credentials.filter((p: { keyHashPrefix: string }) => p.keyHashPrefix === 'fixture-prefix');
+      assert.equal(credentials.length, 2);
+      const [zen, go] = credentials;
       assert.equal(zen.covered, false);
       assert.deepEqual(zen.openCodeBilling, { observedCostUsd: 0.005, lastPaymentFailureAt: 1000 });
       assert.deepEqual(go.openCodeBilling, { observedCostUsd: 0.005 });

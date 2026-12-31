@@ -953,7 +953,7 @@ export const ApiKeysPage: React.FC = () => {
                                 color: 'var(--accent)',
                                 border: '1px solid var(--card-border)',
                               }}
-                              title={(item.limits ?? []).map(ruleLabel).join('\n')}
+                              title={(item.limits ?? []).map((r) => ruleLabel(r, t)).join('\n')}
                             >
                               {t('apiKeys.limitsBadge', { n: (item.limits ?? []).length })}
                             </span>
@@ -1276,12 +1276,12 @@ curl ${gwBaseV1}/systemone \\
           width={520}
           footerRight={
             <>
-              <button type="button" className="btn btn-sm" onClick={() => setShowPicker(false)}>
+              <button type="button" className="btn" onClick={() => setShowPicker(false)}>
                 {t('apiKeys.quickConnectPickerCancel')}
               </button>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary"
                 disabled={!pickerPreview}
                 onClick={() => {
                   if (!pickerPreview) return;
@@ -1453,7 +1453,7 @@ curl ${gwBaseV1}/systemone \\
             <>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 disabled={viewRaw.loading}
                 onClick={() => {
                   const next = viewMode === 'list' ? 'json' : 'list';
@@ -1468,7 +1468,7 @@ curl ${gwBaseV1}/systemone \\
               {viewMode === 'json' && (
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() => setRawFormatted((v) => !v)}
                 >
                   {rawFormatted ? t('apiKeys.viewFlatBtn') : t('apiKeys.viewFormatBtn')}
@@ -1476,7 +1476,7 @@ curl ${gwBaseV1}/systemone \\
               )}
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 title={viewExpanded ? t('apiKeys.viewCollapseTitle') : t('apiKeys.viewExpandTitle')}
                 onClick={() => setViewExpanded((v) => !v)}
               >
@@ -1779,7 +1779,7 @@ curl ${gwBaseV1}/systemone \\
                     setTimeout(() => setNewKeyCopied(false), 2000);
                   });
                 }}
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 title={t('apiKeys.copyKeyTooltip')}
               >
                 {newKeyCopied ? <Check size={ICON_SIZE['sm']} color="var(--accent-emerald)" /> : <Copy size={ICON_SIZE['sm']} />}
