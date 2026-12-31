@@ -422,7 +422,7 @@ export interface TranslationDict {
     auto: string;
     combos: string;
     proxy: string;
-    /** Nav label: the Upstream group's model egress rules page. */
+    /** Nav label: the Proxy Management group's model egress rules page. */
     modelEgressRules: string;
     /** Nav label: the built-in proxy core panel under Proxy Management. */
     /** Nav label: the machine-wide Global Proxy page (one slot; the target is
@@ -3669,9 +3669,9 @@ export interface TranslationDict {
     /** Shown when the gate re-appears because a live session died (401). */
     expired: string;
   };
-  /** Model egress rules (Upstream group): the proxy.includes /
-   *  proxy.excludes / proxy.routes editor. The endpoint itself is
-   *  capability config on the Outbound Proxy page (Proxy Management group). */
+  /** Model egress rules (Proxy Management group): the proxy.modelRules
+   *  editor (model glob → direct/proxy plus an optional endpoint/group target).
+   *  The endpoint itself is capability config on the Outbound Proxy page. */
   modelEgressRules: {
     duplicateRule: string;
     proxyTitle: string;
@@ -3682,9 +3682,12 @@ export interface TranslationDict {
     addProxy: string;
     directProvider: string;
     proxyProvider: string;
-    modeDefault: string;
     patternColumn: string;
     targetColumn: string;
+    actionsColumn: string;
+    targetHintMihomo: string;
+    targetHintUrl: string;
+    openProxyGroups: string;
     tablePriority: string;
     moveUp: string;
     moveDown: string;

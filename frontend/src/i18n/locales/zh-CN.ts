@@ -3147,8 +3147,8 @@ export const zhCN: TranslationDict = {
     locked: '失败次数过多，已临时锁定，请 {n} 秒后重试',
     expired: '控制台会话已失效（登录超时，或网关重启后重新签发会话）。请重新登录，登录后会回到本页。',
   },
-  /** 模型分流（上游组）：proxy.includes / proxy.excludes / proxy.routes 的编辑页。
-   *  端点与模式属于代理能力本体，在「代理管理 · 出站代理」页维护。 */
+  /** 模型分流（代理管理组）：proxy.modelRules 的编辑页（模型 glob → 直连/走代理，
+   *  可选目标端点/分组）。端点与模式属于代理能力本体，在「代理管理 · 出站代理」页维护。 */
   modelEgressRules: {
     duplicateRule: '此分组中已有相同规则。',
     proxyTitle: '走代理',
@@ -3159,9 +3159,12 @@ export const zhCN: TranslationDict = {
     addProxy: '添加代理规则',
     directProvider: '添加供应商到直连规则',
     proxyProvider: '添加供应商到代理规则',
-    modeDefault: '模式默认（URL 主代理 / 核心规则）',
     patternColumn: '模型匹配',
     targetColumn: '出口',
+    actionsColumn: '操作',
+    targetHintMihomo: '「出口」只能选代理分组：主代理或代理核心的自定义分组。要让某个模型走指定节点，请先在代理核心的「分组」里创建包含该节点的自定义分组，再回到这里选择该分组。',
+    targetHintUrl: '「出口」只能选主代理或已保存的命名端点；命名端点在「管理出站代理」里配置。',
+    openProxyGroups: '打开代理分组',
     tablePriority: '直连规则优先；代理规则按顺序匹配，首条命中生效。',
     moveUp: '上移',
     moveDown: '下移',

@@ -484,7 +484,7 @@ export const enUS: TranslationDict = {
     auto: 'Auto Routing',
     combos: 'Model Combos',
     proxy: 'Outbound Proxy',
-    /** Nav label: the Upstream group's model egress rules page. */
+    /** Nav label: the Proxy Management group's model egress rules page. */
     modelEgressRules: 'Model Egress Rules',
     /** Nav label: the built-in proxy core panel under Proxy Management. */
 /** Nav label: the machine-wide Global Proxy page (one slot; the target is
@@ -3772,9 +3772,9 @@ export const enUS: TranslationDict = {
     /** Shown when the gate re-appears because a live session died (401). */
     expired: 'Your console session expired (the login timed out, or the gateway re-issued its secret on restart). Sign in again — you will land back on this page.',
   },
-  /** Model egress rules (Upstream group): the proxy.includes /
-   *  proxy.excludes / proxy.routes editor. The endpoint itself is
-   *  capability config on the Outbound Proxy page (Proxy Management group). */
+  /** Model egress rules (Proxy Management group): the proxy.modelRules
+   *  editor (model glob → direct/proxy plus an optional endpoint/group target).
+   *  The endpoint itself is capability config on the Outbound Proxy page. */
   modelEgressRules: {
     duplicateRule: 'That pattern already exists in this section.',
     proxyTitle: 'Use proxy',
@@ -3785,9 +3785,12 @@ export const enUS: TranslationDict = {
     addProxy: 'Add a proxy rule',
     directProvider: 'Add provider to direct rules',
     proxyProvider: 'Add provider to proxy rules',
-    modeDefault: 'Mode default (URL primary / core rules)',
     patternColumn: 'Model pattern',
     targetColumn: 'Destination',
+    actionsColumn: 'Actions',
+    targetHintMihomo: 'A destination is a proxy group: Main proxy or a custom group from the proxy core. To route a model through a specific node, first create a custom group with that node in the Groups panel of the proxy core, then select the group here.',
+    targetHintUrl: 'A destination is Main proxy or a saved named endpoint. Named endpoints are configured under Manage Outbound Proxy.',
+    openProxyGroups: 'Open proxy groups',
     tablePriority: 'Direct rules take priority. Among proxy rules, the first match wins.',
     moveUp: 'Move up',
     moveDown: 'Move down',

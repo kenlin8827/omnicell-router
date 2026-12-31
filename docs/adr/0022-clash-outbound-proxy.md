@@ -1870,7 +1870,10 @@ duplicated); on read the two slices merge into one table, a `routes` entry
 naming the target of a duplicate pattern. Each page
 patches only the slice it owns (`{ proxy: { endpoints } }` vs
 `{ proxy: { excludes, includes, routes } }`); the server-side merge leaves the
-other slice, the URL, the switch and the mihomo block untouched.
+other slice, the URL, the switch and the mihomo block untouched. The page's navigation entry lives in the
+Proxy Management group, directly after Outbound Proxy: the table edits
+`proxy.modelRules` and the `proxy.enabled`/endpoint status it reports is that
+page's, so the entry sits beside the control it depends on.
 
 **One namespace for endpoint names and group names.** A route target names an
 endpoint in URL mode or a group in mihomo mode. New names on both sides allow
@@ -1916,3 +1919,18 @@ proxy rows from `routes` in their original order, followed by default proxy
 rows from `includes`. This preserves overlapping matches and Mihomo's default
 rule-chain behavior across mode switches. The old arrays are removed from the
 current disk shape. Host-based ingress rules remain separate.
+
+**Amendment (2026-12-31) — a Mihomo destination is a proxy group, never a node.**
+Every proxy rule names a destination explicitly: `@ocr,primary` (the main group,
+shown as Main proxy) or a configured target — a custom group
+(`proxy.mihomo.groups`) in mihomo mode, a named endpoint in URL mode. There is
+no mode-default row: a stored row without an endpoint (the v27 `includes`
+migration) or naming the main group (`PROXY` or the selected main group's own
+name) displays and saves as `@ocr,primary`. In mihomo mode that makes such a row
+an explicit main-group target (`IN-USER` rule) instead of letting the core's
+own rules decide. A subscription node is not selectable: mihomo parses rules
+against the proxies known at load time and rejects a rule that names a provider
+node (`proxy [name] not found`), so per-node routing is expressed as a custom
+group that selects the node. The Model Egress Rules page states this scope in
+an InfoTip on the Destination column header and links to the proxy core's
+Groups section (`/proxy/egress/mihomo/groups`), where that group is created.
