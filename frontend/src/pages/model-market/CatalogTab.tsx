@@ -537,7 +537,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             footerLeft={(
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => setPicker((current) => current == null ? current : { ...current, pending: [] })}
                 disabled={picker.pending.length === 0}
               >

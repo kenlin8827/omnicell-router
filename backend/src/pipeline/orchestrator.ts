@@ -5,7 +5,7 @@ import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression, compressionTraceOf, type CompressionTrace } from '../compression/index.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, estimateInputTokens, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
@@ -31,6 +31,12 @@ import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDi
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
 import {
+  DEFAULT_FAILOVER_WINDOW_MS,
+  DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+  DEFAULT_INPLACE_RETRY_BUDGET_MS,
+  DEFAULT_INPLACE_RETRY_JITTER_MS,
+  DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+  DEFAULT_RETRY_TOTAL_BUDGET_MS,
   DEFAULT_JUDGE_EFFORT_FLOOR,
   DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
   DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
@@ -48,6 +54,7 @@ import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
+import { canonicalProtocol } from '../providers/protocol.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { clampMaxOutputTokens, fitAnthropicMaxTokens } from '../ir/generation-limit.js';
@@ -55,6 +62,7 @@ import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
 import { stripSignedResponseForChat, droppedPortableChatTools, foldedReasoningSummaries } from '../ir/portable-chat-compat.js';
+import { streamErrorHttpStatus } from '../ir/stream-error-classification.js';
 import { stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { stripResponsesControlsForNonResponses } from '../ir/responses-controls.js';
 import { stripForeignOpaqueState } from '../ir/opaque-state.js';
@@ -74,8 +82,10 @@ import { computeRequestCost } from '../metrics/request-cost.js';
 import {
   getRateLimiter,
   credentialSubject,
+  credentialModelSubject,
   apiKeySubject,
-  UPSTREAM_429_DEFAULT_COOLDOWN_MS,
+  UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS,
+  formatLimitState,
   type Countable,
 } from '../ratelimit/rate-limiter.js';
 
@@ -87,6 +97,8 @@ interface ForcedPassRecord {
   subject: string;
   rule: string;
   limitedBy: Countable;
+  limit: number;
+  used: number;
   retryAfterMs: number;
   /** Always present at construction (limitSubject existing implies limitPrefix) —
    *  optional only because TS cannot see that derivation link. */
@@ -97,7 +109,13 @@ interface ForcedPassRecord {
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
 import { NO_TURN, turnFamilyOf, hasUserPromptWithoutTrailingToolResult, type TurnIdentity } from '../capture/turn-boundary.js';
 import { isCompactionHandover } from '../capture/compaction-handover.js';
-import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
+import {
+  CLIENT_HINT_HEADER,
+  CLIENT_IDENTITY_HEADERS,
+  clientFamiliesOf,
+  clientFamilyOf,
+  UNKNOWN_CLIENT_FAMILY_ID,
+} from '../utils/client-families.js';
 import { resolveCriteriaProfile } from '../router/work-profile.js';
 
 /**
@@ -131,9 +149,13 @@ import {
   ActiveHealthProber,
   CircuitBreakerManager,
   ClientAbortedError,
+  DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
   ErrorClassifier,
   UpstreamError,
+  isContextLengthExceededError,
 } from '../resilience/index.js';
+import type { FailureAttribution } from '../resilience/index.js';
+import { retryAfterFromError } from '../utils/retry-after.js';
 import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import {
   DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS,
@@ -285,6 +307,11 @@ function statusCodeOf(err: unknown): number | undefined {
   return undefined;
 }
 
+/** The wait the upstream STATED on the failing call, if it named one. */
+function retryAfterSecondsOf(err: unknown): number | undefined {
+  return retryAfterFromError(err);
+}
+
 /**
  * Gateway-authored error for an exhausted candidate pool. The upstream
  * verdict (402/401/429/5xx) is the GATEWAY's routing state, never the
@@ -304,7 +331,9 @@ function routeExhaustedError(
   routeLabel: string,
   failoverPath: string[],
   lastErr: unknown,
-  remaining: ModelRegistration[]
+  remaining: ModelRegistration[],
+  earliestWaitSeconds?: number,
+  suppressRetryAfter = false
 ): Error {
   const attemptedPath = failoverPath.join(' → ') || 'none attempted';
   const lastMsg = lastErr instanceof Error ? lastErr.message : 'unknown';
@@ -318,11 +347,25 @@ function routeExhaustedError(
       { statusCode: routingFixable ? 429 : (statusCodeOf(lastErr) ?? 502) }
     );
   }
+  const status = statusCodeOf(lastErr) ?? 502;
+  const statedWait = suppressRetryAfter ? undefined : (earliestWaitSeconds ?? retryAfterSecondsOf(lastErr));
   return Object.assign(
     new Error(
       `No model on ${routeLabel} could serve this request (tried: ${attemptedPath}) — last upstream error: ${lastMsg}. If models are cooling down, clear the cooldowns in the console breaker panel or add credentials; otherwise check the upstream error above.`
     ),
-    { statusCode: statusCodeOf(lastErr) ?? 502 }
+    {
+      statusCode: status,
+      // Hand the upstream's own wait to the client instead of discarding it: an
+      // agent loop that receives `Retry-After` sleeps exactly that long and
+      // retries, which is how a request survives a queue longer than our
+      // in-place budget WITHOUT the gateway pinning a socket for it. Only when
+      // nothing else is left (`remaining` empty) — with a healthy alternative
+      // the retry should go NOW, and a 30 s header would delay a call that
+      // could already succeed. RFC 9110 §10.2.3 scopes the field to 503/429.
+      ...(statedWait !== undefined && (status === 429 || status === 503)
+        ? { retryAfterSeconds: statedWait }
+        : {}),
+    }
   );
 }
 
@@ -466,6 +509,30 @@ function pickHeaderValue(
 }
 
 /**
+ * Self-declared client identity for family classification: `x-ocr-client`
+ * wins; otherwise the vendor IDE identity header (`CLIENT_IDENTITY_HEADERS`)
+ * whose value the family table recognizes — WorkBuddy's agent CLI strips the
+ * User-Agent from its model fetch but sends `X-IDE-Type` / `X-IDE-Name` on
+ * every call. A value the table does not recognize is kept as the last resort
+ * (the fingerprint layer then falls back to the User-Agent). Display-only,
+ * never an identity (ADR-0002).
+ */
+function clientHintOf(
+  headers: Record<string, string | string[] | undefined> | undefined
+): string | undefined {
+  const declared = pickHeaderValue(headers, CLIENT_HINT_HEADER);
+  if (declared) return declared;
+  let fallback: string | undefined;
+  for (const name of CLIENT_IDENTITY_HEADERS) {
+    const value = pickHeaderValue(headers, name);
+    if (!value) continue;
+    if (clientFamilyOf(value).id !== UNKNOWN_CLIENT_FAMILY_ID) return value;
+    fallback ??= value;
+  }
+  return fallback;
+}
+
+/**
  * Self-declared human prompt (envelope layer 0): a client that KNOWS which
  * bytes are the human turn states them here instead of asking the gateway to
  * infer it from markup. Adopted verbatim, so a harness whose envelope shape
@@ -510,10 +577,12 @@ function envelopeHintsOf(
 
 /**
  * Non-sensitive client-identification subset of the inbound headers. The
- * self-declared `x-ocr-client` hint is read because a browser webview strips
- * a script-set `User-Agent` on `fetch` — the hint is what identifies the
- * console playground (see `utils/client-families.ts`). Display-only: the
- * family it produces is never an identity or routing input (ADR-0002).
+ * self-declared hint is read because a browser webview strips a script-set
+ * `User-Agent` on `fetch` (the hint identifies the console playground), and
+ * WorkBuddy's agent CLI strips the UA from its model fetch (the hint is its
+ * `X-IDE-Type` / `X-IDE-Name` identity) — see `utils/client-families.ts`.
+ * Display-only: the family it produces is never an identity or routing input
+ * (ADR-0002).
  */
 function extractClientHeaders(
   headers?: Record<string, string | string[] | undefined>
@@ -528,7 +597,7 @@ function extractClientHeaders(
   const ua = pick('user-agent');
   const al = pick('accept-language');
   const rid = resolveClientRequestId({ headers }).clientRequestId;
-  const hint = pick(CLIENT_HINT_HEADER);
+  const hint = clientHintOf(headers);
   if (ua === undefined && al === undefined && rid === undefined && hint === undefined) return undefined;
   return {
     ...(ua !== undefined ? { userAgent: ua } : {}),
@@ -595,7 +664,23 @@ export class PipelineOrchestrator {
     if (config.circuitBreaker?.activeProbing?.enabled) {
       this.healthProber = new ActiveHealthProber(
         this.registry.getCircuitBreakerManager(),
-        this.registry,
+        {
+          getModel: (modelId) => this.registry.getModel(modelId),
+          getCredentialChain: (name) => this.registry.getCredentialChain(name),
+          // Registry.execute's 5th positional argument is `relay`; the prober
+          // contract's 5th is the probe AbortSignal. Forward explicitly.
+          execute: (request, model, upstreamEventContext, credentialKeyHashPrefix, signal) =>
+            this.registry.execute(
+              request,
+              model,
+              upstreamEventContext as UpstreamEventContext | undefined,
+              credentialKeyHashPrefix,
+              undefined,
+              undefined,
+              undefined,
+              signal
+            ),
+        },
         config.circuitBreaker.activeProbing.intervalMs
       );
     }
@@ -854,7 +939,7 @@ export class PipelineOrchestrator {
     // templates and the routing judge's criteria variant (ADR-0001 §4a) — two
     // readings of one fingerprint must never disagree.
     const clientFamily = clientFamiliesOf([{
-      hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
+      hint: clientHintOf(admissionHeaders),
       userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
     }])[0]?.id;
     const purpose = classifyRequestPurpose(
@@ -1201,7 +1286,9 @@ export class PipelineOrchestrator {
         ? this.sessionManager.getSession(sessionId, sessionKeyId)?.requiredCapabilities
         : undefined;
     const effectiveCaps = mergeCapabilities(turnCaps, priorEpochCaps);
-    const capabilityEscalationAllowed =
+    // Cleared for a turn whose tier directive applied (below): ADR-0011 §5
+    // precedence puts a manual tier choice above automatic cross-tier walks.
+    let capabilityEscalationAllowed =
       !explicitModel &&
       !comboId &&
       !normalizedRequest.routerOptions?.forceTier &&
@@ -1667,6 +1754,7 @@ export class PipelineOrchestrator {
       });
     }
     let tierDirectiveChanged = false;
+    let tierDirectiveManual = false;
     let effortDirectiveChanged = false;
     if (directivesApplicable) {
       const tierDirective = applyTierDirectives(directiveActions, decision.targetTier);
@@ -1676,6 +1764,7 @@ export class PipelineOrchestrator {
         const token = `${directivePrefix}${suffix}`;
         decision.targetTier = tierDirective.tier;
         tierDirectiveChanged = tierDirective.changed;
+        tierDirectiveManual = tierDirective.pinned || tierDirective.changed;
         if (tierDirective.changed) {
           decision.reasonCode = tierDirective.pinned
             ? 'directive.tier_set'
@@ -1714,6 +1803,12 @@ export class PipelineOrchestrator {
         });
       }
     }
+
+    // ADR-0011 §5 precedence: an applied tier directive (a pin, or a step that
+    // moved the tier) outranks automatic routing machinery for this turn —
+    // context-overflow escalation, the schema cascade and cross-tier
+    // capability walks all stay off below.
+    if (tierDirectiveManual) capabilityEscalationAllowed = false;
 
     let actualTier = decision.targetTier;
 
@@ -2020,6 +2115,9 @@ export class PipelineOrchestrator {
       !explicitModel &&
       !comboId &&
       !normalizedRequest.routerOptions?.forceTier &&
+      // A tier directive is the user's tier choice for this turn: neither the
+      // 5A lite probe nor the 5B escalation may override it (ADR-0011 §5).
+      !tierDirectiveManual &&
       // A mode pin may gain the structured-output floor only from the lite
       // lead: quality mode is pinned to pro, and a lite-first cascade would
       // downgrade it. Smart (no modeTier) keeps the original behaviour. A
@@ -2339,8 +2437,25 @@ export class PipelineOrchestrator {
     // probe is a cost decision and each route it serves draws its own leader.
     // ADR-0014.)
     const retryConfig = this.config.retry;
+    const requestDeadlineAt =
+      Date.now() + (retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS);
     const failoverEnabled = retryConfig?.enabled !== false && retryConfig?.failover?.enabled !== false;
-    const maxFailoverCandidates = failoverEnabled ? (retryConfig?.failover?.maxAttempts ?? 2) : 1;
+    // Failover walks the healthy candidate chain within a time window instead
+    // of stopping at an attempt count: POSITIVE_INFINITY means "no attempt cap
+    // — the pool deadline is the bound". When failover is off the cap stays 1
+    // (head only); an explicit named model keeps its own one-model chain below.
+    const failoverAttemptCap = failoverEnabled ? Number.POSITIVE_INFINITY : 1;
+    const failoverWindowMs =
+      typeof retryConfig?.failover?.windowMs === 'number' &&
+      Number.isFinite(retryConfig.failover.windowMs) &&
+      retryConfig.failover.windowMs > 0
+        ? retryConfig.failover.windowMs
+        : DEFAULT_FAILOVER_WINDOW_MS;
+    // Shared failover window for this request: ONE deadline for the cascade's
+    // lite-lead probe pool (5A), its escalation pool (5B) and the direct pool,
+    // clamped by the outer `retry.totalBudgetMs` ceiling. Like the budget, the
+    // window only refuses to START another candidate.
+    const failoverDeadlineAt = Math.min(requestDeadlineAt, Date.now() + failoverWindowMs);
     // `tierCrossPolicy` was resolved above (the effort pick needs it).
     // Where a failing LITE lead escalates to: the operator's configured target
     // in smart/quality, clamped to the shared ceiling in cost mode. ONE value
@@ -2377,7 +2492,7 @@ export class PipelineOrchestrator {
           tier: 'lite',
           allowEscalate: tierCrossPolicy === 'allow_escalate',
           escalateTier,
-          attemptCap: maxFailoverCandidates,
+          attemptCap: failoverAttemptCap,
           modelAccess: context?.modelAccess,
           capabilities: turnCaps,
           capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
@@ -2390,6 +2505,7 @@ export class PipelineOrchestrator {
           requestedEffort,
           sessionId,
           sessionKeyId,
+          requestId,
           bindAffinity: sessionMode !== 'stateless',
           nativeChain: {
             clientInput: nativeClientInput,
@@ -2400,6 +2516,7 @@ export class PipelineOrchestrator {
           compressionEpoch: compressionEpoch ?? undefined,
           inboundWire: context?.wire,
           signal: context?.signal,
+          poolDeadlineAt: failoverDeadlineAt,
         },
         upstreamEventContext
       );
@@ -2455,6 +2572,25 @@ export class PipelineOrchestrator {
       if (!assertionPassed) {
         fallbackOccurred = true;
         fallbackReason = assertionError;
+        // The shared request window already spent by the lite lead must not
+        // grant the escalation pool a fresh exempt first dial: a pool's first
+        // candidate skips the deadline so a request always gets one attempt,
+        // but this request's first dial already ran in 5A. Only a lite failure
+        // with NO response is gated — a fast schema-assertion failure still
+        // escalates as designed (the window bounds failover, not the cascade's
+        // schema second stage).
+        if (liteRes === null && (liteResult.poolDeadlineHit === true || Date.now() >= failoverDeadlineAt)) {
+          const liteErr = liteResult.lastError;
+          if (liteErr instanceof IrUnsupportedError) throw liteErr;
+          throw routeExhaustedError(
+            `tier 'lite'`,
+            liteResult.failoverPath,
+            liteErr,
+            [],
+            liteResult.earliestRetryAfterSeconds,
+            true
+          );
+        }
         // Cost mode never spends above its ceiling; other modes honor the
         // operator's configured target unchanged. `escalateTier` was resolved
         // above from `fallback.escalateTier` (ceiling-clamped in cost mode).
@@ -2466,7 +2602,15 @@ export class PipelineOrchestrator {
           escalateTier
         );
 
-        const plusRaw = this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder });
+        const plusHealthy = this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder });
+        // Health fallback parity with 5A and the direct pool: when every
+        // escalation-tier candidate is breaker-open the full pool enters the
+        // chain so executeCandidatePool force-tries its last candidate instead
+        // of declaring the cascade exhausted with an empty chain.
+        const plusRaw =
+          plusHealthy.length > 0
+            ? plusHealthy
+            : this.registry.getCandidateModelsForTier(escalateTier, false, { costOrder });
         const plusFiltered = filterCapableModels(plusRaw, effectiveCaps);
         const plusPreSkips: StructuralSkip[] = plusFiltered.skipped.map(({ model: m, missing }) => ({
           model: m.id,
@@ -2487,7 +2631,7 @@ export class PipelineOrchestrator {
             ),
             tier: escalateTier,
             allowEscalate: false,
-            attemptCap: maxFailoverCandidates,
+            attemptCap: failoverAttemptCap,
             modelAccess: context?.modelAccess,
             capabilities: turnCaps,
             capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
@@ -2497,6 +2641,7 @@ export class PipelineOrchestrator {
             requestedEffort,
             sessionId,
             sessionKeyId,
+            requestId,
             bindAffinity: sessionMode !== 'stateless',
             nativeChain: {
               clientInput: nativeClientInput,
@@ -2519,6 +2664,7 @@ export class PipelineOrchestrator {
             },
             inboundWire: context?.wire,
             signal: context?.signal,
+            poolDeadlineAt: failoverDeadlineAt,
           },
           upstreamEventContext
         );
@@ -2547,7 +2693,14 @@ export class PipelineOrchestrator {
                 !plusResult.structuralSkips?.some((skip) => skip.model === m.id) &&
                 (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
             );
-          throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining);
+          throw routeExhaustedError(
+            `escalation tier '${escalateTier}'`,
+            plusResult.failoverPath,
+            escErr,
+            escRemaining,
+            plusResult.earliestRetryAfterSeconds,
+            plusResult.poolDeadlineHit === true || plusResult.earliestWaitExpired === true
+          );
         }
 
         finalResponse = plusResult.response;
@@ -2589,8 +2742,8 @@ export class PipelineOrchestrator {
         // Combo: the configured member list IS the chain — leader chosen by
         // the combo's selection strategy (registry.pickComboLeader, breaker-
         // aware), the rest follow config order. No cross-tier escalation: the
-        // user's composition is authoritative. Cap = full chain length so
-        // long combos are never truncated by retry.failover.maxAttempts.
+        // user's composition is authoritative. Cap = full chain length (the
+        // full chain is walked; the pool window bounds the walk).
         const members = this.registry.resolveCombo(comboId);
         const comboFiltered = filterCapableModels(members, effectiveCaps);
         prePoolSkips = comboFiltered.skipped.map(({ model: m, missing }) => ({
@@ -2722,17 +2875,19 @@ export class PipelineOrchestrator {
                 : this.registry.pickLeader(actualTier, leaderSlice, costOrder, effectiveCaps.fingerprint || undefined));
             chain = [leader, ...pool.filter(m => m.id !== leader.id)];
           }
-          // Auto keeps the configured failover budget; an explicit opt-in is
-          // bounded by its own chain length (failover.maxAttempts governs
-          // auto routing only). Cross-tier escalation is an AUTO-routing
-          // policy — forced tiers never escape their tier.
-          attemptCap = explicitModel ? Math.max(1, chain.length) : maxFailoverCandidates;
+          // Auto walks within the failover window (no attempt cap); an
+          // explicit opt-in is bounded by its own chain length. Cross-tier
+          // escalation is an AUTO-routing policy — forced tiers never escape
+          // their tier.
+          attemptCap = explicitModel ? Math.max(1, chain.length) : failoverAttemptCap;
         }
         allowEscalate =
           !explicitModel &&
           !normalizedRequest.routerOptions?.forceTier &&
           (modeTier === undefined || (modeTier === 'lite' && costEscalation !== 'never')) &&
           tierCrossPolicy === 'allow_escalate' &&
+          // A tier directive's manual choice never escalates (ADR-0011 §5).
+          !tierDirectiveManual &&
           actualTier === 'lite';
       }
 
@@ -2758,6 +2913,7 @@ export class PipelineOrchestrator {
           requestedEffort,
           sessionId,
           sessionKeyId,
+          requestId,
           bindAffinity: sessionMode !== 'stateless',
           nativeChain: {
             clientInput: nativeClientInput,
@@ -2783,6 +2939,7 @@ export class PipelineOrchestrator {
           },
           inboundWire: context?.wire,
           signal: context?.signal,
+          poolDeadlineAt: failoverDeadlineAt,
         },
         upstreamEventContext
       );
@@ -2822,8 +2979,21 @@ export class PipelineOrchestrator {
             }
             throw wrapped;
           }
+          // The stated wait survives the synthesized error too: RFC 9110
+          // §10.2.3 names 503 and 429 as Retry-After carriers, and the client
+          // sleeping the upstream's own number is how a long queue is survived
+          // without the gateway pinning a socket (same rule as the exhausted
+          // pool message below).
+          const namedStatus = statusCodeOf(lastErr) ?? 502;
+          const namedWait =
+            execResult.poolDeadlineHit === true || execResult.earliestWaitExpired === true
+              ? undefined
+              : (execResult.earliestRetryAfterSeconds ?? retryAfterSecondsOf(lastErr));
           throw Object.assign(new Error(message), {
-            statusCode: statusCodeOf(lastErr) ?? 502,
+            statusCode: namedStatus,
+            ...(namedWait !== undefined && (namedStatus === 429 || namedStatus === 503)
+              ? { retryAfterSeconds: namedWait }
+              : {}),
           });
         }
         // Pool exhausted with a non-policy failure. The upstream verdict is
@@ -2854,7 +3024,14 @@ export class PipelineOrchestrator {
             this.getCircuitBreakerManager().isAvailable(m.id) &&
             (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
         );
-        throw routeExhaustedError(comboId ? `combo '${comboId}'` : `tier '${actualTier}'`, execResult.failoverPath, lastErr, remaining);
+        throw routeExhaustedError(
+          comboId ? `combo '${comboId}'` : `tier '${actualTier}'`,
+          execResult.failoverPath,
+          lastErr,
+          remaining,
+          execResult.earliestRetryAfterSeconds,
+          execResult.poolDeadlineHit === true || execResult.earliestWaitExpired === true
+        );
       }
 
       finalResponse = execResult.response;
@@ -3431,9 +3608,9 @@ export class PipelineOrchestrator {
 
     const breakerState = cbManager.getSnapshot(actualModel.id)?.state ?? 'CLOSED';
     // additive keys only — older readers keep reading
-    // breakerState alone: when the turn ran in pair mode, expose the serving
-    // credential's pair snapshot and the model's availability aggregate.
-    const scopedBreakerSnap = servedCredentialPrefix ? cbManager.getPairBreaker(actualModel.id, servedCredentialPrefix)?.getSnapshot() : undefined;
+    // breakerState alone: when the turn ran in model-credential mode, expose the serving
+    // credential's breaker snapshot and the model's availability aggregate.
+    const scopedBreakerSnap = servedCredentialPrefix ? cbManager.getModelCredentialBreaker(actualModel.id, servedCredentialPrefix)?.getSnapshot() : undefined;
     const modelAvailability = servedCredentialPrefix ? this.registry.modelAvailable(actualModel) : undefined;
 
     return {
@@ -3579,10 +3756,11 @@ export class PipelineOrchestrator {
    * 2. Hierarchical Failover: proceed across the chain while an untried
    *    candidate remains; the LAST candidate is always force-tried (a breaker
    *    rejection costs nothing upstream — when the whole chain is down this is
-   *    the last-resort attempt). `attemptCap` bounds real attempts: the
-   *    configured retry.failover.maxAttempts for auto routing, the full chain
-   *    length for opt-in/combo chains (an explicit model's chain is ONE — it
-   *    is never substituted).
+   *    the last-resort attempt). `attemptCap` is finite only where a cap is
+   *    policy: 1 when failover is disabled, the full chain length for
+   *    combo/opt-in chains. Auto routing passes POSITIVE_INFINITY — the shared
+   *    failover window (`retry.failover.windowMs`, default 180 s) bounds the
+   *    walk, skipping unavailable (breaker-open) candidates.
    *
    * Breaker gate: canExecuteScoped() here is the ONLY probe-consuming check in
    * the request path — every selection/filtering site uses the non-consuming
@@ -3592,8 +3770,9 @@ export class PipelineOrchestrator {
    * each candidate is served through
    * the session's bound credential (keep while healthy), a FORCED failover
    * move (rebind persisted only after the new credential serves), or the
-   * deterministic new-session spread. Chain-less / single-credential
-   * providers run the exact pre-P3 no-prefix path.
+   * deterministic new-session spread. Only chain-less providers (no credential
+   * chain registered) keep the baked-key no-prefix path; a single-credential
+   * chain selects its real credential/prefix like any other chain.
    */
   private async executeCandidatePool(
     request: CanonicalRequest,
@@ -3655,12 +3834,17 @@ export class PipelineOrchestrator {
       requestedEffort?: ReasoningEffort;
       /**
        * Conversation session for credential affinity. Every
-       * orchestrator request path passes it; absent = no selection at all (the
-       * pre-P3 execution path, kept for non-conversational callers).
+       * orchestrator request path passes it; absent or `bindAffinity: false`
+       * still selects deterministically from the real credential chain.
        */
       sessionId?: string;
       /** API-key scope of `sessionId`; absent for gateway-minted global ids. */
       sessionKeyId?: string;
+      /**
+       * Gateway request id — deterministic seed for stateless/no-bind
+       * credential selection (never persisted to session affinity).
+       */
+      requestId?: string;
       /** False for helper calls: trace under the session, bind nothing. */
       bindAffinity?: boolean;
       /**
@@ -3692,6 +3876,13 @@ export class PipelineOrchestrator {
        * dead client's turn — the cost reason the upstream is cancelled at all).
        */
       signal?: AbortSignal;
+      /**
+       * Request-level chain deadline (epoch ms). Passed by `process()` so a
+       * lite → plus cascade shares ONE deadline instead of resetting the
+       * failover window / `retry.totalBudgetMs` ceiling per pool: the earlier of
+       * `now + totalBudgetMs` and `now + retry.failover.windowMs`.
+       */
+      poolDeadlineAt?: number;
     },
     upstreamEventContext?: UpstreamEventContext
   ): Promise<{
@@ -3704,6 +3895,12 @@ export class PipelineOrchestrator {
     failoverPath: string[];
     inplaceRetries: number;
     lastError?: any;
+    /** Minimum remaining wait (seconds) across exhausted 429/503 candidates that stated Retry-After. */
+    earliestRetryAfterSeconds?: number;
+    /** True when the candidate loop stopped because `poolDeadlineAt` elapsed. */
+    poolDeadlineHit?: boolean;
+    /** True when the earliest tracked 429/503 wait already expired before exhaustion. */
+    earliestWaitExpired?: boolean;
     /** True when the key's model policy left zero admissible candidates. */
     policyDenied?: boolean;
     /**
@@ -3771,9 +3968,29 @@ export class PipelineOrchestrator {
     const inplaceConfig = retryConfig?.inplace;
 
     const inplaceEnabled = retryConfig?.enabled !== false && inplaceConfig?.enabled !== false;
-    const maxInplaceAttempts = inplaceEnabled ? (inplaceConfig?.maxAttempts ?? 1) : 0;
-    const backoffMs = inplaceConfig?.backoffMs ?? 200;
-    const jitterMs = inplaceConfig?.jitterMs ?? 100;
+    const maxInplaceAttempts = inplaceEnabled
+      ? (inplaceConfig?.maxAttempts ?? DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS)
+      : 0;
+    const backoffMs = inplaceConfig?.backoffMs ?? DEFAULT_INPLACE_RETRY_BACKOFF_MS;
+    const jitterMs = inplaceConfig?.jitterMs ?? DEFAULT_INPLACE_RETRY_JITTER_MS;
+
+    // CHAIN DEADLINE (`retry.totalBudgetMs` clamped by `retry.failover.windowMs`):
+    // a ceiling on the whole chain of candidates this pool may dial, measured
+    // from its first dial. A provider timeout bounds ONE attempt, and walking
+    // the healthy candidate chain multiplied it into an unbounded client wait.
+    // The first dial is never gated — a budget below one attempt would refuse
+    // every request — so the deadline only refuses to START another candidate,
+    // and it clamps what is left of each candidate's in-place ladder (see
+    // `inplaceRetryBudgetMs`).
+    const failoverWindowMs =
+      typeof retryConfig?.failover?.windowMs === 'number' &&
+      Number.isFinite(retryConfig.failover.windowMs) &&
+      retryConfig.failover.windowMs > 0
+        ? retryConfig.failover.windowMs
+        : DEFAULT_FAILOVER_WINDOW_MS;
+    const poolDeadlineAt =
+      opts.poolDeadlineAt ??
+      (Date.now() + Math.min(retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS, failoverWindowMs));
 
     // 1. Candidate list = resolved chain (+ cross-tier escalation tail when allowed),
     //    filtered through the key's model-access policy. This is the enforcement
@@ -3805,7 +4022,14 @@ export class PipelineOrchestrator {
       // ceiling is only the default. `accessTier` and the effort translation
       // follow the tier the model is actually being tried from.
       const tailTier = opts.escalateTier ?? COST_MODE_TIER_CEILING;
-      for (const m of this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true })) {
+      // Health fallback parity with the tier pools above: an all-tripped
+      // escalation tier still enters the chain so the loop's last-candidate
+      // force-try rule applies instead of silently dropping escalation.
+      const tailHealthy = this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true });
+      const tailPool = tailHealthy.length > 0
+        ? tailHealthy
+        : this.registry.getCandidateModelsForTier(tailTier, false, { costOrder: opts.costOrder === true });
+      for (const m of tailPool) {
         if (!candidateList.some(c => c.model.id === m.id))
           candidateList.push({ model: m, accessTier: tailTier, effortMap: this.registry.effortMapFor(m, tailTier) });
       }
@@ -3843,6 +4067,34 @@ export class PipelineOrchestrator {
     }
 
     let lastError: any = null;
+    // Preserve the most recent real upstream failure separately from local
+    // synthetic skip errors (all-disabled / local rate-limiter skip), and
+    // track the earliest recovery deadline across waitable 429/503 failures.
+    let lastUpstreamError: any = null;
+    let earliestWaitUntilMs: number | undefined;
+    let poolDeadlineHit = false;
+    const recordPoolWait = (err: unknown, status: number | undefined, statedSeconds: number | undefined): void => {
+      if (err) lastUpstreamError = err;
+      if (statedSeconds !== undefined && (status === 429 || status === 503)) {
+        const until = Date.now() + statedSeconds * 1000;
+        if (earliestWaitUntilMs === undefined || until < earliestWaitUntilMs) {
+          earliestWaitUntilMs = until;
+        }
+      }
+    };
+    const earliestWaitSeconds = (): { seconds: number | undefined; expired: boolean } => {
+      if (poolDeadlineHit || earliestWaitUntilMs === undefined) {
+        return { seconds: undefined, expired: false };
+      }
+      const remainingMs = earliestWaitUntilMs - Date.now();
+      if (remainingMs <= 0) return { seconds: undefined, expired: true };
+      // Whole seconds rounded UP: the deadline was recorded at an earlier
+      // millisecond than this read, so exact remaining time on a stated 60 s
+      // wait is 59.999 — handing that back would break the contract that the
+      // client sees the upstream's own whole number ("hands the SAME
+      // Retry-After back") and the header renderer already ceils.
+      return { seconds: Math.ceil(remainingMs / 1000), expired: false };
+    };
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
@@ -3927,8 +4179,27 @@ export class PipelineOrchestrator {
       if (!allowMediaDegrade && capabilitySearchIds.has(candidate.id) && failoverAttempts > 0) continue;
       degradedMediaParts = 0;
       degradedMediaKinds = [];
+      // A lite candidate may hand an over-window request to the escalation
+      // tail (plus under the cost ceiling). Only auto/cost lite-lead chains
+      // set allowEscalate; explicit models, forceTier, costEscalation:'never'
+      // and a tier directive (pin or moved step) stay pinned and never enter
+      // this path.
+      const contextEscalationAllowed =
+        opts.allowEscalate &&
+        opts.tier === 'lite' &&
+        candidateAccessTier === 'lite' &&
+        TIER_RANK[opts.escalateTier ?? COST_MODE_TIER_CEILING] > TIER_RANK.lite;
 
       if (failoverAttempts >= attemptCap) {
+        break;
+      }
+
+      // CHAIN DEADLINE: the previous candidates already spent the request's
+      // retry budget, so another candidate is no longer worth starting — its
+      // dial would land past the ceiling the operator set. `failoverAttempts
+      // === 0` is the one attempt that never needs permission.
+      if (failoverAttempts > 0 && Date.now() >= poolDeadlineAt) {
+        poolDeadlineHit = true;
         break;
       }
 
@@ -4036,25 +4307,39 @@ export class PipelineOrchestrator {
       const pinnedPrefix = compactionOrigin?.credentialPrefix;
       const credentialChain = this.registry.getCredentialChain(candidate.provider);
       const pinnedCredential = pinnedPrefix ? credentialChain?.find(key => key.keyHashPrefix === pinnedPrefix) : undefined;
-      if (pinnedPrefix && (!pinnedCredential || cbManager.isDisabled(candidate.id, pinnedPrefix))) {
+      if (pinnedPrefix && (
+        !pinnedCredential ||
+        cbManager.isDisabled(candidate.id, pinnedPrefix) ||
+        cbManager.isSuspect(candidate.id, pinnedPrefix)
+      )) {
         lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialWire);
         continue;
       }
       const selection: CredentialSelection = pinnedCredential
         ? { credential: pinnedCredential, forcedMove: false }
-        : opts.sessionId && opts.bindAffinity !== false
-        ? selectCredential(
+        : selectCredential(
           affinitySession,
           candidate,
-          this.registry.getCredentialChain(candidate.provider),
+          credentialChain,
           cbManager,
           {
-            sessionId: opts.sessionId,
+            // Stateless / no-bind requests still select through the real chain
+            // (never the baked-key sentinel); the request id seeds the spread.
+            sessionId: opts.sessionId && opts.bindAffinity !== false
+              ? opts.sessionId
+              : (opts.requestId ?? 'stateless'),
             affinityWindowMs,
             spreadCapped: (prefix) =>
-              !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed,
+              !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed ||
+              !getRateLimiter().peek(credentialModelSubject(candidate.provider, prefix, candidate.id)).allowed,
             onSpreadCapped: (prefix) => {
-              const subject = credentialSubject(candidate.provider, prefix);
+              // Both the credential subject (operator window rules + a
+              // provider-credential-wide 429) and the credential × model subject (a
+              // model-scoped 429) shape the spread; the denying one is what the
+              // event names.
+              const credential = credentialSubject(candidate.provider, prefix);
+              const modelCredential = credentialModelSubject(candidate.provider, prefix, candidate.id);
+              const subject = !getRateLimiter().peek(credential).allowed ? credential : modelCredential;
               const verdict = getRateLimiter().peek(subject);
               if (verdict.allowed) return;
               recordRateLimitEvent({
@@ -4063,6 +4348,8 @@ export class PipelineOrchestrator {
                 subject,
                 rule: verdict.rule,
                 limitedBy: verdict.limitedBy,
+                limit: verdict.limit,
+                used: verdict.used,
                 retryAfterMs: verdict.retryAfterMs,
                 provider: candidate.provider,
                 keyHashPrefix: prefix,
@@ -4071,15 +4358,32 @@ export class PipelineOrchestrator {
               });
             },
           }
-        )
-        : { forcedMove: false, reason: 'no-chain' };
-      const credentialPrefix = selection.credential?.keyHashPrefix;
+        );
+      let credentialPrefix = selection.credential?.keyHashPrefix;
 
       if (selection.reason === 'all-disabled') {
         lastError = new Error(
           `Every credential of provider '${candidate.provider}' is disabled — taking one down requires re-enabling it in the console`
         );
         continue;
+      }
+      if (selection.reason === 'all-unhealthy') {
+        // Every credential is breaker-out / SUSPECT. Stay on a REAL prefix so
+        // attribution and the gate stay honest; the gate below decides whether
+        // the last-resort OPEN bypass applies (never for disabled/SUSPECT or
+        // exhausted half-open quota).
+        const fallback = credentialChain?.find(
+          (c) =>
+            !cbManager.isDisabled(candidate.id, c.keyHashPrefix) &&
+            !cbManager.isSuspect(candidate.id, c.keyHashPrefix)
+        );
+        if (!fallback) {
+          lastError = new Error(
+            `Every credential of provider '${candidate.provider}' is disabled or suspect — no last-resort credential is available`
+          );
+          continue;
+        }
+        credentialPrefix = fallback.keyHashPrefix;
       }
 
       const limitPrefix =
@@ -4093,6 +4397,12 @@ export class PipelineOrchestrator {
 
       const targetProtocol = protocolForWire(dialWire);
       const crossProtocol = Boolean(opts.inboundWire && nativeChainEnabled(opts.inboundWire, targetProtocol));
+      // A wire change strips opaque state even when the target cannot snapshot
+      // natively (plugin wires never do): its Chat contract still gates signed
+      // state a foreign carrier minted (e.g. Gemini thoughtSignature).
+      const wireChanged = Boolean(
+        opts.inboundWire && canonicalProtocol(opts.inboundWire) !== canonicalProtocol(targetProtocol),
+      );
       const nativeScope = nativeChainScopeOf({
         protocol: targetProtocol,
         model: candidate.id,
@@ -4151,10 +4461,44 @@ export class PipelineOrchestrator {
         }
       }
 
+      // Wires outside the gateway context-budget pass (plugin wires, native
+      // Responses context management) still have a hard model window. When a
+      // lite candidate is known to be too small for the request, skip it
+      // without dialing so the escalation tail can serve it. Wires inside the
+      // pass already compacted or structurally skipped above; compression is
+      // attempted first so a fitting lite candidate stays cheap.
+      if (
+        contextEscalationAllowed &&
+        !this.registry.isMockMode &&
+        !usesGatewayContextBudget(candidateReq, dialWire) &&
+        typeof candidate.contextWindow === 'number' &&
+        candidate.contextWindow > 0
+      ) {
+        // Ignore the client's compaction threshold here: this check is the
+        // model's real window, not the client's preferred compaction point.
+        const budgetRequest = candidateReq.contextManagement
+          ? { ...candidateReq, contextManagement: undefined }
+          : candidateReq;
+        const contextBudget = crossProtocolContextBudget(budgetRequest, candidate);
+        if (estimateInputTokens(candidateReq) > contextBudget) {
+          const refusal = withDialContext(
+            new IrUnsupportedError(
+              'context_length_exceeded',
+              `The request exceeds the estimated ${contextBudget}-token input budget of model '${candidate.id}' (${candidate.contextWindow} context window).`,
+              dialWire,
+            ),
+            { modelId: candidate.id, dialWire, protocols },
+          );
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
       // Cross-protocol / failover boundary: strip opaque fields the target
       // wire cannot verify. Target-native opaque state is restored from the
       // native snapshot after the structural check below.
-      if (crossProtocol || failoverAttempts > 0 || structuralSkips.length > 0 || deploymentChanged) {
+      if (wireChanged || failoverAttempts > 0 || structuralSkips.length > 0 || deploymentChanged) {
         const strippedInput = stripForeignOpaqueState(candidateReq.input, targetProtocol, { deploymentChanged });
         if (strippedInput !== candidateReq.input) {
           candidateReq = { ...candidateReq, input: strippedInput };
@@ -4258,17 +4602,28 @@ export class PipelineOrchestrator {
       // half-open canary. NON-CONSUMING peek: the slot is taken only after
       // every gate above has admitted the call.
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
+      // A plain 429 names one model's window, so its shaping cooldown lives on
+      // the model-credential subject (`credential:<provider>:<prefix>#<model>`) and the same
+      // credential's other models stay admissible. Both subjects are peeked
+      // here; whichever denies is the one an event names.
+      const modelCredentialLimitSubject = limitPrefix
+        ? credentialModelSubject(candidate.provider, limitPrefix, candidate.id)
+        : undefined;
       let forcedPass: ForcedPassRecord | undefined;
-      if (limitSubject) {
-        const cap = getRateLimiter().peek(limitSubject);
+      if (limitSubject && modelCredentialLimitSubject) {
+        const credentialCap = getRateLimiter().peek(limitSubject);
+        const cap = credentialCap.allowed ? getRateLimiter().peek(modelCredentialLimitSubject) : credentialCap;
+        const cappedSubject = credentialCap.allowed ? modelCredentialLimitSubject : limitSubject;
         const keepBound = selection.credential !== undefined && selection.bind === undefined;
         if (!cap.allowed && !keepBound && ci < passList.length - 1) {
           recordRateLimitEvent({
             direction: 'outbound',
             kind: 'skipped',
-            subject: limitSubject,
+            subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
+            limit: cap.limit,
+            used: cap.used,
             retryAfterMs: cap.retryAfterMs,
             provider: candidate.provider,
             keyHashPrefix: limitPrefix,
@@ -4277,15 +4632,17 @@ export class PipelineOrchestrator {
             noteCode: 'failover',
           });
           lastError = new Error(
-            `Credential '${limitPrefix}' rate-limited (${cap.rule}, retry in ${Math.ceil(cap.retryAfterMs / 1000)}s)`
+            `Credential '${limitPrefix}' rate-limited (${cap.rule}, ${formatLimitState(cap)}, retry in ${Math.ceil(cap.retryAfterMs / 1000)}s)`
           );
           continue;
         }
         if (!cap.allowed) {
           forcedPass = {
-            subject: limitSubject,
+            subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
+            limit: cap.limit,
+            used: cap.used,
             retryAfterMs: cap.retryAfterMs,
             keyHashPrefix: limitPrefix,
             note: keepBound ? 'keep-bound session' : 'last candidate',
@@ -4295,10 +4652,16 @@ export class PipelineOrchestrator {
       }
 
       // Execution gate — drop an unavailable candidate while an untried one
-      // remains after it; the last candidate is always attempted.
+      // remains after it. Last-resort bypass is structured: only a breaker
+      // deniedBy 'open' may be forced on the last candidate; operator
+      // disabled / automatic suspect / exhausted half-open quota never run.
       const check = cbManager.canExecuteScoped(candidate.id, credentialPrefix);
-      if (!check.allowed && ci < passList.length - 1) {
-        continue;
+      if (!check.allowed) {
+        lastError ??= new Error(
+          `Model '${candidate.id}' is unavailable (${check.deniedBy ?? 'breaker'}${check.reasonCode ? `: ${check.reasonCode}` : ''})`
+        );
+        const isLastCandidate = ci >= passList.length - 1;
+        if (!isLastCandidate || check.deniedBy !== 'open') continue;
       }
 
       failoverAttempts++;
@@ -4312,6 +4675,8 @@ export class PipelineOrchestrator {
           subject: forcedPass.subject,
           rule: forcedPass.rule,
           limitedBy: forcedPass.limitedBy,
+          limit: forcedPass.limit,
+          used: forcedPass.used,
           retryAfterMs: forcedPass.retryAfterMs,
           provider: candidate.provider,
           keyHashPrefix: forcedPass.keyHashPrefix,
@@ -4437,7 +4802,39 @@ export class PipelineOrchestrator {
         }
         : undefined;
 
-      for (let attempt = 0; attempt <= maxInplaceAttempts; attempt++) {
+      // Is there anything left to fail over TO? Exclude trailing entries that
+      // will be skipped because `failoverAttempts` is already > 0 (capability
+      // search entries), and check the failover cap and chain deadline.
+      let hasLaterReachable = false;
+      if (failoverAttempts < attemptCap && Date.now() < poolDeadlineAt) {
+        for (let ni = ci + 1; ni < passList.length; ni++) {
+          const later = passList[ni].model;
+          if (!allowMediaDegrade && capabilitySearchIds.has(later.id)) continue;
+          hasLaterReachable = true;
+          break;
+        }
+      }
+      const hasAlternativeCandidate = hasLaterReachable;
+      // In-place retry count is EXACT for every candidate (no last-hope
+      // widening): `maxInplaceAttempts === 0` means off, otherwise the
+      // operator's configured count (default 2). The pool deadline still
+      // clamps each attempt in the ladder below.
+      const inplaceAttemptLimit = maxInplaceAttempts;
+      // Wall-clock budget for the ladder on THIS candidate, from its first
+      // dial. An attempt count alone says nothing about how long the FAILED
+      // dial took: `network_timeout` is in-place retriable and the provider cap
+      // is half an hour, so an attempt-count-only rule re-pays that half hour
+      // before a cheaper candidate is ever tried. A guess is cheap only while
+      // the attempt was cheap.
+      const inplaceStartedAt = Date.now();
+      const inplaceRetryBudgetMs = Math.min(
+        this.config.retry?.inplace?.budgetMs ?? DEFAULT_INPLACE_RETRY_BUDGET_MS,
+        // Never outlive the chain deadline: a late candidate cannot retry in
+        // place past the ceiling the request as a whole may not cross.
+        Math.max(0, poolDeadlineAt - Date.now())
+      );
+
+      for (let attempt = 0; attempt <= inplaceAttemptLimit; attempt++) {
         try {
           // Resolve egress at the dial: the proxy config hot-applies, so a
           // read at trace time could describe a different dial than this one.
@@ -4453,9 +4850,55 @@ export class PipelineOrchestrator {
             opts.signal,
           );
           if (firstChunkAt !== undefined) streamEndAt = Date.now();
-          // Scope-aware success: undefined prefix degenerates to the exact
-          // model recordSuccess of the pre-P3 path.
-          cbManager.recordSuccessScoped(candidate.id, credentialPrefix, candidate.provider);
+          if (candidateResponse.status === 'failed') {
+            // In-band stream failure (HTTP 200 SSE carrying error/response.failed):
+            // never record breaker success or bind session affinity for a failed turn.
+            const streamErr = new UpstreamError({
+              message: candidateResponse.error?.message || candidateResponse.reason || 'Upstream stream failed.',
+              status: streamErrorHttpStatus(candidateResponse.error?.code),
+              provider: candidate.provider,
+              modelId: candidate.id,
+            });
+            if (credentialPrefix) {
+              (streamErr as { usedCredentialKeyHashPrefix?: string }).usedCredentialKeyHashPrefix = credentialPrefix;
+            }
+            const diagnosis = ErrorClassifier.classify(
+              streamErr,
+              candidate.id,
+              candidate.provider,
+              this.config.circuitBreaker,
+              this.config.retry
+            );
+            const attribution = cbManager.recordFailureScoped(
+              candidate.id,
+              diagnosis,
+              candidate.provider,
+              credentialPrefix,
+              this.registry.getCredentialChain(candidate.provider)?.map((c) => c.keyHashPrefix)
+            );
+            if (diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
+              const target = attribution?.scope === 'provider_credential' ? limitSubject : modelCredentialLimitSubject;
+              getRateLimiter().penalize(target, UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS);
+            }
+            recordFailureEvent({
+              model: candidate.id,
+              provider: candidate.provider,
+              keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
+              errorClass: diagnosis.category,
+              status: diagnosis.statusCode,
+              message: redactUpstreamBody(streamErr.message, {
+                maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS,
+              }),
+              role: 'serving',
+              sessionId: opts.sessionId,
+              tripScope: attribution?.scope,
+              tripBasis: attribution?.basis,
+            });
+          } else {
+            // Scope-aware success: undefined prefix degenerates to the exact
+            // model recordSuccess of the pre-P3 path.
+            cbManager.recordSuccessScoped(candidate.id, credentialPrefix, candidate.provider);
+          }
           candidateSucceeded = true;
           break; // successfully executed on this candidate!
         } catch (err: any) {
@@ -4499,8 +4942,68 @@ export class PipelineOrchestrator {
           // Single source for BOTH the recording decision above and the step-2
           // retry decision below — the committed check at the commit point
           // returns first, so the two can never disagree.
+          //
+          // A wait the provider STATED is honored only while it fits the
+          // in-place budget — the same boundary the classifier applies to a 429
+          // (`retry.inplace.maxRateLimitWaitMs`). An endpoint asking for longer
+          // than we would ever hold a client request for must not be slept out
+          // here: that failure is recorded like a long 429 and fails over.
+          // Folding it into THIS condition (not a `break` inside step 2) keeps
+          // it on the recording path — a bare break would drop breaker evidence.
+          const hasStatedWait = diagnosis.retryAfterSeconds !== undefined;
+          const statedWaitMs = hasStatedWait ? diagnosis.retryAfterSeconds! * 1000 : 0;
+          const inplaceWaitBudgetMs =
+            this.config.retry?.inplace?.maxRateLimitWaitMs ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS;
+          // Exponential backoff ladder off `backoffMs` + jitter: attempt 0
+          // sleeps the base, each further retry doubles it (the default count
+          // of 2 reaches the second rung). Hammering a dying endpoint on a
+          // fixed cadence buys nothing.
+          const guessedSleepMs = backoffMs * 2 ** attempt + Math.random() * jitterMs;
+          const sleepMs = Math.max(guessedSleepMs, statedWaitMs);
+          // Budget gate. A wait the provider STATED is bounded by both
+          // `inplaceWaitBudgetMs` and the overall chain deadline `poolDeadlineAt`
+          // so a late 429 `Retry-After: 30` cannot blow past `retry.totalBudgetMs`.
+          const nowMs = Date.now();
+          const spentMs = nowMs - inplaceStartedAt;
+          const fitsChainDeadline = nowMs + sleepMs <= poolDeadlineAt;
+          const withinBudget =
+            fitsChainDeadline &&
+            (hasStatedWait
+              ? spentMs < inplaceRetryBudgetMs
+              : spentMs + guessedSleepMs <= inplaceRetryBudgetMs);
+          // BARE 429 ON THE LAST HOPE. The classifier keeps
+          // `isInPlaceRetriable` false for a throttle verdict with no stated
+          // wait (`isShortBurst` requires one): a candidate that HAS an
+          // alternative should switch models whether or not the provider named
+          // a wait. When this candidate is the whole chain — a pinned model, or
+          // the tail after the failover budget was spent — there is nothing to
+          // switch TO, and handing 429 back means the client re-sends the same
+          // prompt a few ms later as a fresh request (another throttle hit).
+          // So the last hope may spend one bounded guess instead, on the
+          // operator's `rate_limit_burst` allowlist and the same budget gate.
+          const bareRateLimitLastHope =
+            !hasAlternativeCandidate &&
+            !diagnosis.isInPlaceRetriable &&
+            diagnosis.category === 'RATE_LIMITED' &&
+            !hasStatedWait &&
+            ErrorClassifier.isCauseRetriableInPlace('rate_limit_burst', this.config.retry);
           const willRetryInPlace =
-            diagnosis.isInPlaceRetriable && attempt < maxInplaceAttempts && !opts.relay?.committed;
+            (diagnosis.isInPlaceRetriable || bareRateLimitLastHope) &&
+            attempt < inplaceAttemptLimit &&
+            !opts.relay?.committed &&
+            statedWaitMs <= inplaceWaitBudgetMs &&
+            withinBudget;
+          // An upstream context-window refusal on a lite-lead attempt is a
+          // routing fact (this request does not fit this tier), not upstream
+          // health evidence: hand it to the escalation tail like a gateway-side
+          // context skip. Never after the relay committed (no second copy) and
+          // never on an explicit/forced/costEscalation:'never'/tier-directive
+          // pin (their allowEscalate is false).
+          const contextOverflowEscalation =
+            contextEscalationAllowed &&
+            !clientAborted &&
+            !opts.relay?.committed &&
+            isContextLengthExceededError(err);
           // Operator-state errors are not upstream evidence (ADR-0038 §3): a
           // local run that is stopped on purpose answers `local_run_inactive`,
           // and recording it would turn a deliberate action into a breaker
@@ -4509,9 +5012,16 @@ export class PipelineOrchestrator {
           // breakerExempt flag — the `clientAborted` disjunct covers the case
           // where the signal aborted but the thrown error is not the typed one).
           const breakerExempt =
-            (err as { breakerExempt?: unknown })?.breakerExempt === true || clientAborted;
+            (err as { breakerExempt?: unknown })?.breakerExempt === true ||
+            clientAborted ||
+            contextOverflowEscalation;
+          // Blast radius the breaker applied (ADR-0004) — carried into the failure
+          // ledger so the console can say WHY a model or credential was cooled
+          // rather than only showing the error class. Absent when the attempt
+          // never reached the breaker (retried in place / exempt).
+          let attribution: FailureAttribution | undefined;
           if (!willRetryInPlace && !breakerExempt) {
-            cbManager.recordFailureScoped(
+            attribution = cbManager.recordFailureScoped(
               candidate.id,
               diagnosis,
               candidate.provider,
@@ -4523,11 +5033,31 @@ export class PipelineOrchestrator {
           // Rate-limit penalize stays upstream-evidence-only (a client abort is
           // not a credential fault). Failure-ledger emission is skipped for the
           // same reason: the attempt is a client fact, not a serving failure.
-          if (!clientAborted) {
-            if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
+          // Only the quota class (429) reaches here — a 5xx that states a wait is
+          // an outage and cools the model, not the credential that dialed it.
+          if (!clientAborted && !contextOverflowEscalation) {
+            // Only record the upstream failure / earliest wait when we are not
+            // about to absorb it with an in-place retry (and always on commit).
+            if (!willRetryInPlace) {
+              recordPoolWait(err, diagnosis.statusCode, diagnosis.retryAfterSeconds);
+            }
+            // Do not penalize a bare (no-Retry-After) last-hope 429 that is
+            // retrying in place — a 200ms success must not leave a 60s default
+            // shaping cooldown on the model-credential subject. A stated-RA 429 retried in place
+            // still feeds shaping with the provider's own wait.
+            if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
+              // Plain model_credential 429s cool only the model-credential subject; when breaker
+              // escalation or a rule override widens the trip to `provider_credential`,
+              // mirror that blast radius on the credential shaping subject.
+              const target = attribution?.scope === 'provider_credential' ? limitSubject : modelCredentialLimitSubject;
               getRateLimiter().penalize(
-                limitSubject,
-                diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
+                target,
+                // `!== undefined`: a stated `0` is "retry now", not "no wait
+                // stated" — it must not select the long default cooldown.
+                // RateLimiter.penalize applies its own UPSTREAM_THROTTLE_MIN_COOLDOWN_MS floor.
+                diagnosis.retryAfterSeconds !== undefined
+                  ? diagnosis.retryAfterSeconds * 1000
+                  : UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS
               );
             }
 
@@ -4539,7 +5069,7 @@ export class PipelineOrchestrator {
             recordFailureEvent({
               model: candidate.id,
               provider: candidate.provider,
-              // Pair attribution: the credential this call actually ran on — the
+              // Model-credential attribution: the credential this call actually ran on — the
               // selector's prefix, else the registry stamp on the error (a
               // selection that degenerated to the default credential still attributes).
               keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
@@ -4554,6 +5084,8 @@ export class PipelineOrchestrator {
               }),
               role: 'serving',
               sessionId: opts.sessionId,
+              tripScope: attribution?.scope,
+              tripBasis: attribution?.basis,
             });
           }
 
@@ -4590,6 +5122,26 @@ export class PipelineOrchestrator {
             };
           }
 
+          // Context-window overflow on a lite-lead attempt: treat it as a
+          // structural skip, not a failed dial, so the escalation tail is
+          // reachable even with fallback disabled and a plus success is not
+          // reported as failover noise. The skip stays in structuralSkips.
+          if (contextOverflowEscalation) {
+            const refusal = withDialContext(
+              new IrUnsupportedError(
+                'context_length_exceeded',
+                err?.message ? String(err.message) : 'The request exceeds the model context window.',
+                dialWire,
+              ),
+              { modelId: candidate.id, dialWire, protocols },
+            );
+            pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+            lastError = refusal;
+            failoverAttempts = Math.max(0, failoverAttempts - 1);
+            if (failoverPath[failoverPath.length - 1] === candidate.id) failoverPath.pop();
+            break;
+          }
+
           // 1. Client error (400 Bad Request, context length exceeded) -> NEVER retriable, fail immediately
           if (!diagnosis.isRetriable) {
             return {
@@ -4605,13 +5157,25 @@ export class PipelineOrchestrator {
 
           // 2. Can we in-place retry on the SAME candidate model to preserve KV Cache?
           if (willRetryInPlace) {
-            let sleepMs = backoffMs + Math.random() * jitterMs;
-            if (diagnosis.networkCause === 'RATE_LIMIT_BURST' && diagnosis.retryAfterSeconds) {
-              sleepMs = Math.max(sleepMs, diagnosis.retryAfterSeconds * 1000);
-            }
-            await new Promise(resolve => setTimeout(resolve, sleepMs));
-            // The backoff can run seconds (an upstream Retry-After): aborting
-            // inside the sleep must not sleep its way into a re-dial.
+            // `sleepMs` was already computed above as max(guessedSleepMs, statedWaitMs)
+            // and bounded by both `inplaceWaitBudgetMs` and `poolDeadlineAt`.
+            // The backoff can run for seconds, so a client abort must interrupt
+            // the sleep ITSELF — checking only afterwards would sleep its way
+            // into a re-dial on a dead client's turn.
+            await new Promise<void>(resolve => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const finish = () => {
+                if (timer !== undefined) clearTimeout(timer);
+                opts.signal?.removeEventListener('abort', finish);
+                resolve();
+              };
+              if (opts.signal?.aborted) {
+                finish();
+                return;
+              }
+              timer = setTimeout(finish, sleepMs);
+              opts.signal?.addEventListener('abort', finish, { once: true });
+            });
             if (clientSignalAborted()) {
               return {
                 success: false,
@@ -4635,29 +5199,31 @@ export class PipelineOrchestrator {
       }
 
       if (candidateSucceeded && candidateResponse) {
-        if (opts.sessionId) {
-          const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
-          if (sess) sess.lastServedDeployment = nativeScope.scopeId;
-        }
-        // Decision 7 persistence point — the affinity mutation is written ONLY
-        // after the chosen credential actually served (a speculative bind/rebind
-        // would strand the session on an credential that never answered):
-        //   forced=false -> first-write-wins bind of a fresh session
-        //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
-        //                   OPEN/SUSPECT, expired window, or stale prefix).
-        if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
-          if (selection.bind.forced) {
-            this.sessionManager.rebindCredential(
-              opts.sessionId,
-              selection.bind.keyHashPrefix,
-              opts.sessionKeyId
-            );
-          } else {
-            this.sessionManager.bindCredential(
-              opts.sessionId,
-              selection.bind.keyHashPrefix,
-              opts.sessionKeyId
-            );
+        if (candidateResponse.status !== 'failed') {
+          if (opts.sessionId) {
+            const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
+            if (sess) sess.lastServedDeployment = nativeScope.scopeId;
+          }
+          // Decision 7 persistence point — the affinity mutation is written ONLY
+          // after the chosen credential actually served (a speculative bind/rebind
+          // would strand the session on an credential that never answered):
+          //   forced=false -> first-write-wins bind of a fresh session
+          //   forced=true  -> rebind after a FORCED failover move (bound model-credential breaker
+          //                   OPEN/SUSPECT, expired window, or stale prefix).
+          if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
+            if (selection.bind.forced) {
+              this.sessionManager.rebindCredential(
+                opts.sessionId,
+                selection.bind.keyHashPrefix,
+                opts.sessionKeyId
+              );
+            } else {
+              this.sessionManager.bindCredential(
+                opts.sessionId,
+                selection.bind.keyHashPrefix,
+                opts.sessionKeyId
+              );
+            }
           }
         }
         // The provider published its real wire body through the capture sink
@@ -4701,6 +5267,8 @@ export class PipelineOrchestrator {
     // turns still carry the outbound view for debugging. Zero-attempt failures
     // (empty pool / every candidate skipped by breaker) never wrote anything
     // upstream, so no snapshot is recorded for them.
+    const finalError = lastUpstreamError || lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`);
+    const earliestWait = earliestWaitSeconds();
     return {
       success: false,
       failoverOccurred: failoverAttempts > 1,
@@ -4708,7 +5276,10 @@ export class PipelineOrchestrator {
       failoverPath,
       inplaceRetries: totalInplaceRetries,
       structuralSkips,
-      lastError: lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`),
+      lastError: finalError,
+      ...(earliestWait.seconds !== undefined ? { earliestRetryAfterSeconds: earliestWait.seconds } : {}),
+      ...(poolDeadlineHit ? { poolDeadlineHit: true } : {}),
+      ...(earliestWait.expired ? { earliestWaitExpired: true } : {}),
     };
   }
 }

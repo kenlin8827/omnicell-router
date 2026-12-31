@@ -9,8 +9,8 @@ import {
   parseAppImageFilenameVersion,
   parseZCodeRegistryEntry,
   readAsarPackageVersion,
-  zcodeInstallRoots,
 } from '../../src/cli/clients/zcode.js';
+import { zcodeInstallRoots } from '../../src/runtime/metadata.js';
 import { defaultGatewayPort } from '../../src/cli/clients/base.js';
 import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
@@ -141,12 +141,18 @@ describe('ZCode client adapter — config hook', () => {
 
     const modelRules = cfg.config.modelConfigRules.providerModelRules as ModelRule[];
     expect(modelRules.map(r => r.modelId)).toEqual(['auto', 'lite', 'plus', 'prov/thinker']);
+    const expectedContexts: Record<string, number> = {
+      auto: 200000,
+      lite: 128000,
+      plus: 200000,
+      'prov/thinker': 262144,
+    };
     for (const rule of modelRules) {
       expect(rule.providerId).toBe('omnicell-router');
       expect(rule.config.enabled).toBe(true);
-      // Unknown metadata still gets the caller's context override and a
-      // permissive effort ladder mapped to the gateway's reasoning_effort.
-      expect(rule.config.properties.contextWindow).toBe(262144);
+      // Declared virtual windows beat the caller override; only an unknown
+      // concrete id falls back to the caller's context override.
+      expect(rule.config.properties.contextWindow).toBe(expectedContexts[rule.modelId]);
       expect(rule.config.optionSpecs.reasoningLevel).toEqual({
         values: ['low', 'medium', 'high', 'xhigh', 'max'],
         map: '{"reasoning_effort": reasoningLevel}',

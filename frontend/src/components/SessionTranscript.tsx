@@ -246,8 +246,8 @@ const ExpandMenu: React.FC<{
   };
   return (
     <div ref={ref} style={{ position: 'relative', marginLeft: 'auto', flexShrink: 0 }}>
-      <button className="btn btn-sm" onClick={() => setShow(s => !s)} title={t('captures.expandSectionsHint')}>
-        <ChevronsUpDown size={ICON_SIZE['xs']} />
+      <button className="btn" onClick={() => setShow(s => !s)} title={t('captures.expandSectionsHint')}>
+        <ChevronsUpDown size={ICON_SIZE['sm']} />
         <span>{t('captures.expandSectionsBtn')}</span>
       </button>
       {show && (
@@ -1185,12 +1185,12 @@ export const SessionTranscript: React.FC<{
               </span>
               <ExpandMenu open={secOpen} onToggle={toggleSec} onAll={allSec} />
               <button
-                className="btn btn-sm"
+                className="btn"
                 style={{ flexShrink: 0 }}
                 onClick={() => setFocusIdx(null)}
                 title={t('captures.chatExitFullscreen')}
               >
-                <Minimize2 size={ICON_SIZE['xs']} />
+                <Minimize2 size={ICON_SIZE['sm']} />
                 <span>{t('captures.chatExitFullscreen')}</span>
               </button>
             </div>

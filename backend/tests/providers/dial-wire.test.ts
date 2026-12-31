@@ -186,6 +186,18 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.refusal).toBeUndefined();
   });
 
+  it('admits Gemini includeThoughts on foreign wires through the portable projection', () => {
+    const geminiThoughts: CanonicalRequest = req([userText], {
+      vendor: { 'google-gemini': { includeThoughts: true } },
+    });
+    for (const wire of ['openai-chat', 'anthropic-messages', 'openai-responses']) {
+      const decision = pickDialWireDecision([wire], 'google-gemini', geminiThoughts);
+      expect(decision.wire).toBe(wire);
+      expect(decision.admitted).toBe(true);
+      expect(decision.refusal).toBeUndefined();
+    }
+  });
+
   it('keeps declaration order when the first wire drops what the later one places', () => {
     // ADR-0053 conformance with the ADR-0033 rule above it: a DROPPED marker is an
     // ADMISSION, so it must not be traded for a wire that places it natively — swapping

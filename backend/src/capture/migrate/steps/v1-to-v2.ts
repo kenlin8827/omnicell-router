@@ -34,10 +34,10 @@ interface DraftRequest {
   attemptsByDirection: Map<string, Map<string, number>>;
   /** The inbound chat body, when the archive still carries it. */
   body?: readonly ChatMessage[];
-  /** Parsed inbound JSON body for non-Chat surfaces (Responses / Anthropic) when no recorded pair exists. */
+  /** Parsed inbound JSON body for non-Chat surfaces (Responses / Anthropic) when no recorded prompt cursor exists. */
   rawBody?: Record<string, unknown>;
-  /** The structural prompt pair the schema-1 writer recorded. */
-  pair?: RecordedPair;
+  /** The structural prompt cursor the schema-1 writer recorded. */
+  promptCursor?: RecordedPromptCursor;
   /** True once a client REQUEST line for this id was seen. */
   hasPrompt: boolean;
 }
@@ -92,7 +92,7 @@ interface DraftRequest {
  * replayed over the inbound body the archive recorded, in file order, with
  * the previous request's message count threaded per session. When the body
  * is no longer readable (truncated at `maxBodyBytes`, or not a chat body),
- * the structural pair the old writer recorded (`promptMessageCount` /
+ * the structural prompt cursor the old writer recorded (`promptMessageCount` /
  * `promptLastUserIdx`) drives the same rule minus the two content checks
  * that need message parts.
  *
@@ -198,8 +198,8 @@ export class V1ToV2Migrate extends CaptureArchiveMigrator {
         if (body) req.body = body;
         const rawBody = parseJsonObject(line);
         if (rawBody) req.rawBody = rawBody;
-        const pair = readRecordedPair(line);
-        if (pair) req.pair = pair;
+        const promptCursor = readRecordedPromptCursor(line);
+        if (promptCursor) req.promptCursor = promptCursor;
         clientSpanOwner.set(span, requestId);
         openId = requestId;
       } else if (direction === 'client' && phase === 'response') {
@@ -260,18 +260,18 @@ export class V1ToV2Migrate extends CaptureArchiveMigrator {
           );
         } catch {
           // Non-Chat v1 payloads (e.g. Anthropic tool_result blocks) cannot be
-          // projected through chatRequestToIR; fall back to the recorded pair
-          // when present, or parse via the Anthropic adapter when no pair exists.
-          const fallbackInput = !req.pair ? parseFallbackCanonicalInput(req.rawBody) : undefined;
+          // projected through chatRequestToIR; fall back to the recorded prompt cursor
+          // when present, or parse via the Anthropic adapter when absent.
+          const fallbackInput = !req.promptCursor ? parseFallbackCanonicalInput(req.rawBody) : undefined;
           decision = fallbackInput
             ? classifyTurnBoundary(fallbackInput, prevMessageCount.get(sessionId))
-            : classifyRecordedPair(req.pair, prevMessageCount.get(sessionId));
+            : classifyRecordedPromptCursor(req.promptCursor, prevMessageCount.get(sessionId));
         }
       } else {
-        const fallbackInput = !req.pair ? parseFallbackCanonicalInput(req.rawBody) : undefined;
+        const fallbackInput = !req.promptCursor ? parseFallbackCanonicalInput(req.rawBody) : undefined;
         decision = fallbackInput
           ? classifyTurnBoundary(fallbackInput, prevMessageCount.get(sessionId))
-          : classifyRecordedPair(req.pair, prevMessageCount.get(sessionId));
+          : classifyRecordedPromptCursor(req.promptCursor, prevMessageCount.get(sessionId));
       }
       if (decision.messageCount !== undefined) {
         prevMessageCount.set(sessionId, decision.messageCount);
@@ -386,7 +386,7 @@ function parseJsonObject(line: Record<string, unknown>): Record<string, unknown>
       ? (parsed as Record<string, unknown>)
       : undefined;
   } catch {
-    // Truncated or media-scrubbed body — the recorded pair takes over.
+    // Truncated or media-scrubbed body — the recorded prompt cursor takes over.
     return undefined;
   }
 }
@@ -410,13 +410,13 @@ function parseFallbackCanonicalInput(rawBody: Record<string, unknown> | undefine
   return undefined;
 }
 
-interface RecordedPair {
+interface RecordedPromptCursor {
   messageCount: number;
   lastUserIdx: number;
 }
 
-/** The structural prompt pair the schema-1 writer recorded on client requests. */
-function readRecordedPair(line: Record<string, unknown>): RecordedPair | undefined {
+/** The structural prompt cursor the schema-1 writer recorded on client requests. */
+function readRecordedPromptCursor(line: Record<string, unknown>): RecordedPromptCursor | undefined {
   const messageCount = line.promptMessageCount;
   const lastUserIdx = line.promptLastUserIdx;
   if (typeof messageCount !== 'number' || typeof lastUserIdx !== 'number') return undefined;
@@ -424,20 +424,20 @@ function readRecordedPair(line: Record<string, unknown>): RecordedPair | undefin
 }
 
 /**
- * `classifyTurnBoundary` over the recorded pair instead of the body. It is
+ * `classifyTurnBoundary` over the recorded prompt cursor instead of the body. It is
  * the same rule minus the two content checks that need the message parts
  * (tool-result-only user message, trailing `role: 'tool'`): those bodies are
- * no longer readable, and the recorded pair still proves where the last user
+ * no longer readable, and the recorded prompt cursor still proves where the last user
  * message sat relative to the previous request's history.
  */
-function classifyRecordedPair(
-  pair: RecordedPair | undefined,
+function classifyRecordedPromptCursor(
+  promptCursor: RecordedPromptCursor | undefined,
   prevMessageCount: number | undefined,
 ): { isPromptStart: boolean; turnDecision: TurnDecision; messageCount?: number } {
-  // No body and no recorded pair: the archive holds no prompt evidence at
+  // No body and no recorded prompt cursor: the archive holds no prompt evidence at
   // all, so the request belongs to no turn.
-  if (!pair) return { isPromptStart: NO_TURN.isPromptStart, turnDecision: NO_TURN.turnDecision };
-  const { messageCount, lastUserIdx } = pair;
+  if (!promptCursor) return { isPromptStart: NO_TURN.isPromptStart, turnDecision: NO_TURN.turnDecision };
+  const { messageCount, lastUserIdx } = promptCursor;
   if (lastUserIdx < 0) return { isPromptStart: false, turnDecision: 'no_prompt', messageCount };
   if (prevMessageCount !== undefined) {
     if (messageCount < prevMessageCount) {

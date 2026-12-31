@@ -4,15 +4,15 @@ import { Wallet, RefreshCw, Search, FileJson, Copy, ArrowUpRight, TriangleAlert 
 import {
   api,
   opencodeApi,
-  type QuotaPairRow,
+  type ProviderCredentialQuotaRow,
   type CredentialQuotaView,
   type QuotaWindow,
   type LastProbeCapture,
 } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur, fmtLatency } from '../lib/format';
-import { CLI_LOGIN_PAIR_PREFIX } from '../lib/defaults';
-import { credentialDisplayName } from '../lib/credential-name';
+import { CLI_LOGIN_QUOTA_PREFIX } from '../lib/defaults';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Dialog } from '../components/Dialog';
 import { SegGroup } from '../components/SegGroup';
@@ -29,9 +29,9 @@ import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { ICON_SIZE } from '../lib/icon-size';
 /**
- * Quota tracking overview — every CONNECTED (provider × credential) pair of a
+ * Quota tracking overview — every CONNECTED provider credential of a
  * covered provider with its tracked allowance. Coverage ships with the release,
- * activation follows credentials: a pair row appears the moment its provider is
+ * activation follows credentials: a credential row appears the moment its provider is
  * covered and its credential exists; the badge starts `unverified` and lands on
  * real numbers after the first probe. This page is display-only by contract —
  * nothing here gates routing.
@@ -42,14 +42,14 @@ import { ICON_SIZE } from '../lib/icon-size';
  * inside the request, so pressing it really does show fresh numbers) over a
  * snapshot the shared 60 s poller keeps revalidating while its toggle is on, a
  * filter toolbar (status segment + search) with the aggregate readout (covered
- * pairs / low-quota windows / next reset) and then a responsive card
- * grid — one usage-meter card per covered pair, the standard quota-widget
+ * credentials / low-quota windows / next reset) and then a responsive card
+ * grid — one usage-meter card per covered credential, the standard quota-widget
  * pattern: identity + provenance badge in the header, one full-width bar per
  * window (caption line above the bar: window label + reset countdown on
  * the left, the value on the right), plan/entry and the last-probe raw-body
  * button in the footer. Full-width bars keep every meter on the same track no
  * matter how long the labels are — the old table squeezed bars into a column
- * beside variable-width text. Uncovered pairs are never rendered (no coverage
+ * beside variable-width text. Uncovered credentials are never rendered (no coverage
  * ⇒ no quota to show). Synced rows lead, unread ones sink. The release
  * coverage plan, the rejected quotaProbes entries and the burn-event ledger
  * stay on the `GET /api/admin/quota` diagnostics contract — they are not
@@ -133,7 +133,7 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
     valueColor = 'var(--text-dim)';
   } else if (pct !== null) {
     // Both planes on one line, each LABELED: "used 1 / 100 · 99% left" — an
-    // unlabeled pair collides two mental models (used/total then remaining %)
+    // unlabeled value collides two mental models (used/total then remaining %)
     // and reads as a contradiction.
     value =
       w.total !== null
@@ -145,7 +145,7 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
         : t('quotaPage.windowPctLeft', { pct: Math.round(pct) });
     valueColor = pctColor(pct);
   } else {
-    // No percentage (a total-only or zero-total window): the pair is still the
+    // No percentage (a total-only or zero-total window): the value is still the
     // REMAINING / total counts, so it carries the remaining label — a bare
     // "91 / 100" next to other meters reads as used/total.
     value = t('op.quotaLeftAbs', {
@@ -194,7 +194,7 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
  * a quota window.
  */
 const OpenCodeBillingPanel: React.FC<{
-  billing: NonNullable<QuotaPairRow['openCodeBilling']>;
+  billing: NonNullable<ProviderCredentialQuotaRow['openCodeBilling']>;
   usd: Intl.NumberFormat;
   lang: string;
   t: TFn;
@@ -304,8 +304,8 @@ export const QuotaPage: React.FC = () => {
   const [q, setQ] = useState('');
   const [logoMap, setLogoMap] = useState<Record<string, string>>({});
   const [lastProbe, setLastProbe] = useState<{ title: string; http: LastProbeCapture | null } | null>(null);
-  // Status segmented control: the default view hides sync-failed pairs (a
-  // stale snapshot or a covered pair whose last probe has a recorded verdict)
+  // Status segmented control: the default view hides sync-failed credentials (a
+  // stale snapshot or a covered credential whose last probe has a recorded verdict)
   // so the healthy directory stays scannable; the failure slice and the full
   // directory are one click away.
   const [statusFilter, setStatusFilter] = useState<'ok' | 'failed' | 'all'>('ok');
@@ -331,28 +331,28 @@ export const QuotaPage: React.FC = () => {
   // own identity: one upstream request instead of the whole directory.
   const { refresh, isRefreshing, busy } = useQuotaRefresh(overview.refresh);
 
-  // Human name for a pair: the operator's credential label, else the MASKED
+  // Human name for a credential row: the operator's credential label, else the MASKED
   // key — the exact string the credentials list shows, so "which key is this"
   // is answered by what the user actually pasted. The store's machine id is
   // never rendered (it used to leak here as an unreadable UUID); the
   // display-safe key hash stays in the tooltip and the search.
-  const pairName = useCallback(
-    (row: QuotaPairRow): string => {
-      // The machine login's pair names itself: the backend flags it (`machineLogin`)
+  const credentialName = useCallback(
+    (row: ProviderCredentialQuotaRow): string => {
+      // The machine login's row names itself: the backend flags it (`machineLogin`)
       // because it has no stored row and no label. Everything else goes through the
-      // ONE resolver, with the masked key as this surface's fallback (it has a key
-      // column, not an "unnamed" placeholder).
-      if (row.keyHashPrefix === CLI_LOGIN_PAIR_PREFIX) return t('quotaPage.cliLogin');
+      // ONE resolver, falling back to the masked key then `#prefix` (then the
+      // localized placeholder), never a bare "unnamed" wall.
+      if (row.keyHashPrefix === CLI_LOGIN_QUOTA_PREFIX) return t('quotaPage.cliLogin');
       return credentialDisplayName(row, {
-        unnamed: row.maskedKey || `#${row.keyHashPrefix.slice(0, 6)}`,
+        unnamed: credentialFallbackName(row, t('op.credentialUnnamed')),
         machineLogin: t('op.credentialMachineLogin'),
       });
     },
     [t]
   );
 
-  const filteredPairs = useMemo(() => {
-    let rows = (data?.pairs ?? []).filter((r) => r.covered || r.openCodeBilling);
+  const filteredCredentials = useMemo(() => {
+    let rows = (data?.credentials ?? []).filter((r) => r.covered || r.openCodeBilling);
     if (statusFilter !== 'all') {
       rows = rows.filter((r) => (statusFilter === 'failed') === quotaSyncFailed(r.quota));
     }
@@ -363,28 +363,28 @@ export const QuotaPage: React.FC = () => {
       rows = rows.filter((r) =>
         // The visible name participates too, or a row whose name is generated (the
         // machine login) could never be found by what the operator reads.
-        `${r.providerId} ${r.keyHashPrefix} ${r.label ?? ''} ${pairName(r)}`.toLowerCase().includes(needle)
+        `${r.providerId} ${r.keyHashPrefix} ${r.maskedKey ?? ''} ${r.label ?? ''} ${credentialName(r)}`.toLowerCase().includes(needle)
       );
     }
     // Urgency-first ordering (shared with the sidebar peek): the scarcest
     // window leads, drained balances next, sync failures and never-read
-    // pairs sink to the bottom. See lib/quotaRank.ts.
+    // credentials sink to the bottom. See lib/quotaRank.ts.
     rows = [...rows].sort(byQuotaUrgency);
     return rows;
-  }, [data, q, statusFilter, pairName]);
+  }, [data, q, statusFilter, credentialName]);
 
-  // Compact summary strip — aggregate signals over probe-covered pairs only,
+  // Compact summary strip — aggregate signals over probe-covered credentials only,
   // not billing-only rows (the search box does not affect it): how many
   // windows are nearly drained, and when the earliest live window resets.
   // Display-only, like everything on this page.
   const summary = useMemo(() => {
-    const rows = (data?.pairs ?? []).filter((r) => r.covered);
+    const rows = (data?.credentials ?? []).filter((r) => r.covered);
     if (rows.length === 0) return null;
     const now = Date.now();
-    // "Low" counts PAIRS whose headline window is under 10%, not raw meters: a
-    // pair whose base/bonus pools are used up (0%) while a reward pool still
+    // "Low" counts CREDENTIALS whose headline window is under 10%, not raw meters: a
+    // credential whose base/bonus pools are used up (0%) while a reward pool still
     // holds 8% reads as 8% on the chip, the peek row and the badge, so it must
-    // not inflate this count with two 0% meters. A pair with no percentage
+    // not inflate this count with two 0% meters. A credential with no percentage
     // headline is not judged here (the chip falls back to its cash balance).
     let lowWindows = 0;
     let nextReset: number | null = null;
@@ -396,16 +396,16 @@ export const QuotaPage: React.FC = () => {
         if (w.resetAt !== null && w.resetAt > now && (nextReset === null || w.resetAt < nextReset)) nextReset = w.resetAt;
       }
     }
-    // Failed-sync pairs are NOT counted here: the status segment below carries
+    // Failed-sync credentials are NOT counted here: the status segment below carries
     // that number (quotaPage.filterFailed) — a second chip would read as drift.
-    return { pairs: rows.length, lowWindows, nextReset };
+    return { credentials: rows.length, lowWindows, nextReset };
   }, [data]);
 
-  // Per-segment counts over all visible pairs (search-independent): the bare
+  // Per-segment counts over all visible credentials (search-independent): the bare
   // state words are short (2 CJK chars), so each segment carries its count —
   // that is also what makes the healthy tab's hidden rows discoverable.
   const statusCounts = useMemo(() => {
-    const rows = (data?.pairs ?? []).filter((r) => r.covered || r.openCodeBilling);
+    const rows = (data?.credentials ?? []).filter((r) => r.covered || r.openCodeBilling);
     const failed = rows.filter((r) => quotaSyncFailed(r.quota)).length;
     return { ok: rows.length - failed, failed, all: rows.length };
   }, [data]);
@@ -484,8 +484,8 @@ export const QuotaPage: React.FC = () => {
               color: 'var(--text-dim)',
             }}
           >
-            <span title={t('quotaPage.sumPairs', { n: summary.pairs })}>
-              {t('quotaPage.sumPairs', { n: summary.pairs })}
+            <span title={t('quotaPage.sumCredentials', { n: summary.credentials })}>
+              {t('quotaPage.sumCredentials', { n: summary.credentials })}
             </span>
             <span style={{ color: summary.lowWindows > 0 ? 'var(--accent-rose)' : undefined }}>
               {t('quotaPage.sumLow', { n: summary.lowWindows })}
@@ -499,18 +499,18 @@ export const QuotaPage: React.FC = () => {
         )}
       </div>
 
-      {/* ── Connected pairs directory — the single surface ────────────────── */}
+      {/* ── Connected credentials directory — the single surface ──────────── */}
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {error && (
           <div style={{ padding: '10px 14px', fontSize: 'var(--text-sm)', color: 'var(--accent-rose)' }}>{error}</div>
         )}
-        {filteredPairs.length === 0 ? (
+        {filteredCredentials.length === 0 ? (
           <div style={{ padding: '24px 14px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-md)' }}>
-            {t('quotaPage.pairsEmpty')}
+            {t('quotaPage.credentialsEmpty')}
           </div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: '12px', alignContent: 'start', paddingRight: '2px' }}>
-            {filteredPairs.map((row: QuotaPairRow) => {
+            {filteredCredentials.map((row: ProviderCredentialQuotaRow) => {
               // Visible line: the upstream plan name only (product data, never
               // translated — like "GLM lite"). The entry id is machine
               // provenance: it stays available in the tooltip, not inline.
@@ -525,8 +525,8 @@ export const QuotaPage: React.FC = () => {
                       <div style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.providerId}>
                         {row.providerId}
                       </div>
-                      <div style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${pairName(row)} · #${row.keyHashPrefix}`}>
-                        {pairName(row)}
+                      <div style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={[credentialName(row), row.maskedKey && row.maskedKey !== credentialName(row) ? row.maskedKey : null, `#${row.keyHashPrefix}`].filter(Boolean).join(' · ')}>
+                        {credentialName(row)}
                       </div>
                     </div>
                     <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px', flexShrink: 0 }}>
@@ -544,9 +544,9 @@ export const QuotaPage: React.FC = () => {
                   </div>
                   {/* One usage meter per tracked window — session-class
                       (short-period) caps lead, credit pools sink; class ties
-                      keep declaration order (byWindowClass). A pair with no
-                      numbers shows the recorded verdict (why it is empty)
-                      instead of a mute dash. A pair that HAS numbers but is
+                      keep declaration order (byWindowClass). A credential with
+                      no numbers shows the recorded verdict (why it is empty)
+                      instead of a mute dash. A credential that HAS numbers but is
                       stale shows the verdict UNDER them: the meters are the
                       last good read, the line is why they stopped moving. */}
                   {(row.covered || row.quota) && (row.quota && row.quota.windows.length > 0 ? (
@@ -610,13 +610,13 @@ export const QuotaPage: React.FC = () => {
                       {meta}
                     </span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                      {/* Per-pair refresh: ONE upstream request instead of the
-                          whole directory — quota is per (provider × credential),
+                      {/* Per-credential refresh: ONE upstream request instead of
+                          the whole directory — quota is per (provider × credential),
                           so this is the precise, cheap path. */}
                       <button
                         className="btn btn-xs btn-icon"
                         disabled={isRefreshing({ providerId: row.providerId, keyHashPrefix: row.keyHashPrefix })}
-                        title={t('quotaPage.refreshPair')}
+                        title={t('quotaPage.refreshCredential')}
                         onClick={() => void refresh({ providerId: row.providerId, keyHashPrefix: row.keyHashPrefix })}
                       >
                         <RefreshCw
@@ -632,7 +632,7 @@ export const QuotaPage: React.FC = () => {
                         className="btn btn-xs btn-icon"
                         title={t('quotaPage.lastProbeBtn')}
                         onClick={async () => {
-                          const title = `${row.providerId} · ${pairName(row)}`;
+                          const title = `${row.providerId} · ${credentialName(row)}`;
                           try {
                             const res = await api.getLastProbe(row.providerId, row.keyHashPrefix);
                             setLastProbe({ title, http: res.http });
@@ -663,7 +663,7 @@ export const QuotaPage: React.FC = () => {
           headerActions={
             lastProbe.http ? (
               <button
-                className="btn btn-xs"
+                className="btn"
                 title={t('quotaPage.lastProbeCopy')}
                 onClick={async () => {
                   const ok = await copyToClipboard(prettyBody(lastProbe.http!.body));
@@ -671,7 +671,7 @@ export const QuotaPage: React.FC = () => {
                   else toast.error(t('quotaPage.lastProbeCopyFailed'));
                 }}
               >
-                <Copy size={ICON_SIZE['xs']} />
+                <Copy size={ICON_SIZE['sm']} />
                 {t('quotaPage.lastProbeCopy')}
               </button>
             ) : undefined

@@ -151,7 +151,7 @@ export function disabledProvidersFile(paths: CredentialPaths = resolveDefaultPat
 
 /**
  * Breaker memory: the full state machine of
- * every model and pair breaker, so cooldowns and manual trips survive a
+ * every model-credential breaker, so cooldowns and manual trips survive a
  * gateway restart. Display-safe metadata only (model ids, provider, keyHash
  * prefixes, classifier reasons — never key material). PER-ENV by filename:
  * records are pruned against the ACTIVE env's model set, so one shared file

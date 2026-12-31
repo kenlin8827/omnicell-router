@@ -1,13 +1,16 @@
 # ADR-0023：限流等待与可重入准入回路
 
-日期：2026-11-14
+日期：2026-11-14（2026-12-29 修订）
 状态：**拟议中**（决策先于实现敲定，见「状态说明」）
 约束范围：`backend/src/server.ts`（入站鉴权门与宽限等待）、
 `backend/src/ratelimit/rate-limiter.ts`（`peek` / `evaluate` / `penalize`）、
 `backend/src/pipeline/orchestrator.ts`（`executeCandidatePool`、出站 cap 门、
 KEEP-BOUND、上游 429 反馈）、`backend/src/resilience/error-classifier.ts`
-（429 分类与 `Retry-After` 解析）、`backend/src/surfaces/chat-pipeline.ts`
-（单次终态发送纪律）、`backend/src/config/{index,types,defaults}.ts`（配置项）、
+（429 分类与 `Retry-After` 解析）、`backend/src/utils/retry-after.ts`
+（共享 RFC 9110 §10.2.3 / §5.6.7 解析器）、`backend/src/surfaces/retry-after-headers.ts`
+（429/503 终局 `Retry-After` 头输出）、`backend/src/surfaces/chat-pipeline.ts` 与
+`backend/src/surfaces/decision-pipeline.ts`（单次终态发送纪律）、
+`backend/src/config/{index,types,defaults}.ts`（配置项）、
 `backend/src/config/comments-{en,zh}.ts`（控制台注释词典）。
 
 > **状态说明。** 本语料库的惯例（`docs/adr/README.md`）是每篇记录只描述**已落地**
@@ -38,13 +41,17 @@ KEEP-BOUND、上游 429 反馈）、`backend/src/resilience/error-classifier.ts`
   默认 1 s，硬上限 2 s），然后回 429；
 - 出站 cap 门要么跳到下一个候选，要么在 keep-bound 会话 / 最后一个候选时
   **在窗口已满的情况下强制放行**，让上游去产出那个 429；
-- 上游短 429（整数 `Retry-After <= 2 s`）原地等一次；更长的则故障转移，
-  最终抛出一个不带 `Retry-After`、也没有 `RateLimit-*` 头的普通执行错误；
+- 上游 429 只要声明的等待在原地预算之内（`Retry-After <=
+  retry.inplace.maxRateLimitWaitMs`，2026-12-29 修订后为 30 s，修订前为 2 s）
+  就原地等一次；更长的则故障转移，最终在无候选可用时把上游自己的等待以
+  `Retry-After` 交给客户端（修订前是一个不带 `Retry-After`、也没有
+  `RateLimit-*` 头的普通执行错误）；
 - 无 `Retry-After` 的上游 429 会通过 `penalize()` 写下 60 s 整形冷却。
 
 没有「每个 request 的等待预算」，三处等待可以叠加；没有心跳，长等会先撞上客户端
 超时——那只是换了个名字的中断；而出站失败路径是四者中最糟的，因为客户端
-连该退避多久都不知道。
+连该退避多久都不知道——终局 `Retry-After` 只补上了「路由耗尽」这一种，
+预算在等待中途耗尽的情况仍然不带退避时刻。
 
 ## 决策
 
@@ -78,7 +85,7 @@ flowchart TD
   G -->|"是"| X["超时出口（§2.1）：重取 verdict"]
   D --> H{"上游结果"}
   H -->|"成功"| OK["正常终态"]
-  H -->|"429，RA ≤ 30s"| I["锁定配对原地等待"]
+  H -->|"429，RA ≤ 30s"| I["锁定模型×凭据原地等待"]
   I --> D
   H -->|"429，30s ~ 2min"| J["429 + Retry-After"]
   H -->|"429，≥ 2min 且可换路"| K["换路 rebind"]
@@ -99,11 +106,11 @@ flowchart TD
 > 镜像必须同步。阈值、取值类别与响应载体仍以第 2.1 节和第 3 节的表格为准；
 > **图表与表格冲突时，以表格为准**——图只回答「控制流归谁」，不回答具体数值。
 >
-> **完整流程图**（三张视图：全链路、429 阶梯、超时出口，附 ADR 章节对照与维护约定）
+> **完整流程图**（三张视图：全链路、限流阶梯、超时出口，附 ADR 章节对照与维护约定）
 > 单独留档于 [限流等待——完整控制流图（中文）](../../design/zh-CN/rate-limit-waiting-flow.md)
-> （[英文正本](../../design/rate-limit-waiting-flow.md)）；本 ADR 只保留这张总览。
-> 中文镜像与英文正本节点 ID、边拓扑逐字一致，只翻译标签与说明文字。本 ADR
-> 只保留总览，其中省略了 Fig. 1 的心跳回路与 verdict 来源分支。
+> （[英文正本](../../design/rate-limit-waiting-flow.md)）；本 ADR 只保留总览，
+> 其中省略了 Fig. 1 的心跳回路与 verdict 来源分支。
+> 中文镜像与英文正本节点 ID、边拓扑逐字一致，只翻译标签与说明文字。
 
 ### 2. 两档入站等待预算
 
@@ -118,7 +125,7 @@ flowchart TD
 同步惊群），此后 1 s 是「复查仍满」时的重探上限。保留重复探测是刻意的：
 等待期间可能有同伴释放槽位，也可能新装上一个冷却。
 
-等待期间**锁定同一个 `model x credential` 配对**：不重跑 `selectCredential()`、
+等待期间**锁定同一个 `model x credential` 模型×凭据**：不重跑 `selectCredential()`、
 不设 `selection.bind`、不 rebind。这是把 KEEP-BOUND 铁律从「拒绝时」延伸到
 「等待时」。
 
@@ -171,7 +178,14 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 `Retry-After`（可选 `RateLimit-Reset`）越过边界，`RateLimit-Limit` /
 `-Remaining` 留在内部事件账本，不对外暴露。
 
-**(4) 入站超时用「被锁定配对」的时间，不用池内最小值。** 等待期间配对锁定
+503 终局不是限流判决，但它携带同一个头：上游在不可用应答上声明了等待时
+（RFC 9110 §15.6.4、§10.2.3），只要没有任何候选能服务这一轮，`Retry-After`
+就交到客户端手上——包括决策链的耗尽出口（`no_healthy_model`）与单候选重抛。
+其值取上游错误对象上已解析的 `retryAfterSeconds`（经 `utils/retry-after.ts`，
+缺省时回退读取 `err.headers['retry-after']`——`/v1/systemone` 从不经过
+`ErrorClassifier`），下界 1 s，绝不从错误文案中刮取，也绝不是本地整形器的估算值。
+
+**(4) 入站超时用「被锁定模型×凭据」的时间，不用池内最小值。** 等待期间模型×凭据锁定
 （第 2 节 KEEP-BOUND），客户端重试大概率仍绑回同一 `model x credential`。
 按第 3 节的 `min(peek(...))` 作答，该值可能来自另一个凭证，客户端回来时绑定
 那个仍未开窗，于是再撞一次 30 s 超时。池内最小值**只属于第 3 节的上游 429
@@ -184,7 +198,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 
 | 条件 | 动作 |
 | :--- | :--- |
-| `Retry-After <= 30 s`（可配置） | **原地等待**，锁定同一配对，等完就地派发。cache 保住。 |
+| `Retry-After <= 30 s`（可配置） | **原地等待**，锁定同一模型×凭据，等完就地派发。cache 保住。 |
 | `30 s < Retry-After < 2 min`（可配置） | **返回失败 + `Retry-After`**。 |
 | `Retry-After >= 2 min`，`canExecuteScoped` 放行**且**池内有可用候选 | **换路**（允许 rebind）。 |
 | `Retry-After >= 2 min`，**无法换路**（池内无候选**或**断路器不放行） | **返回 `Retry-After` = 池内最小可用时间**，即全池 `min(peek(subject).retryAfterMs)`（含冷却），下限 1 s。 |
@@ -205,7 +219,11 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
   `penalize()` 会让 30 s 预算内的每一次探测都读到约 60 s 的可用时间，
   重入在数学上必然超时。断路器仍独立记录该失败，只抑制整形冷却；若确需
   下限，必须与 `retry.inplace.maxRateLimitWaitMs`（同一份等待预算）同源，
-  不得再立一个独立常量。
+  不得再立一个独立常量。普通 `model_credential` 级 429 仅惩罚模型×凭据 subject
+  （`credential:<provider>:<prefix>#<model>`）；当断路器升级或规则覆盖将跳闸范围
+  扩大到 `provider_credential` 时，整形冷却同步作用于凭证 subject
+  （`credential:<provider>:<prefix>`）。链预算耗尽（`poolDeadlineHit` /
+  `deadlineHit`）及已过期的历史等待绝不回传陈旧的 `Retry-After`。
 - **`committed` 即终态。** 一旦字节已到客户端，原地重试、故障转移、返回
   准入函数都不合法：都会让客户端收到一份已消费过一半的重复输出。流按现行
   做法不带 `[DONE]` 关闭。
@@ -216,39 +234,46 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
   SDK 的读超时会先触发。写出 200 SSE 头会改变终态纪律：头一经发出，最终
   失败只能是 error event 或断流，绝不能再回 429 JSON。非流式线路没有心跳
   通道，其累计预算必须压在客户端 SDK 常见超时之内。
+  心跳只有在 200 SSE 头已经写出之后才可能存在。首字节之前的原地重试没有可写的
+  流——`chat-pipeline.ts` 在第一个产出字节的 chunk 上才开启流——而在那里发帧就等于
+  commit，commit 之后重试即非法。因此 commit 之前的等待表现为更长的首字节延迟，
+  而不是一段静默的流；心跳要求适用于 commit 之后（重入式）的等待。
 - **预算耗尽必须带退避时刻。** 第 2.1 节是规范而非附注：不带 `Retry-After`
   （或其 SSE error event 等价字段）的超时拒绝，会让「用户的一轮任务不被中断」的前提在
   客户端侧失效。`budget-exhausted` 事件必须记录 `retryAfterMs`，以及该值是
   精确值还是 `estimate`。
 - **不重复计量。** 见第 1 节。每次重入携带原始 `requestId`（ADR-0021）与
   原始准入状态。
-- **`Retry-After` 解析要共享且无损。** 四个 provider 调用点**以及分类器自己的
-  解析**（`error-classifier.ts`，还额外要求 `parsed > 0`）现在都用
+- **`Retry-After` 解析要共享且无损。** 此前 provider 调用点与分类器使用
   `parseInt(header, 10)`：`0.5` 变 `0` 被丢弃，HTTP-date 变 `NaN` 被丢弃，
-  本该短等的 429 于是被误判为「无声明」而跳过原地等待分支。**全部**改为统一的
-  `Number` + `Number.isFinite` + 毫秒化辅助函数（`harness/net.ts` 已有该形状）；
-  只修 provider 四处，分类器仍会丢弃同样的短等待。无法解析的 HTTP-date 显式
-  降级为「无 `Retry-After`」，走上面的重入分支。此处 `RATE_LIMIT_BURST` 是
-  `networkCause` / 可重试原因，不是分类器的 `ErrorCategory`（后者仍是
-  `RATE_LIMITED`）。
+  本该短等的 429 于是被误判为「无声明」而跳过原地等待分支。**已于 2026-12-29
+  落地**为 `backend/src/utils/retry-after.ts`（`parseRetryAfterSeconds`），由
+  `error-classifier.ts`、`providers/executors/http-json.ts`、
+  `providers/executors/http-stream.ts`、`protocols/systemone/native.ts`、
+  `quota/engine.ts`、`local/hf.ts` 与 `harness/net.ts` 共用。它用 `Number`
+  无损读取延迟秒，并严格按 UTC 解析全部三种 RFC 9110 §5.6.7 HTTP-date 格式
+  （不依赖宽松的 `Date.parse`，`asctime-date` 不受宿主时区影响，`"foo 2099"` /
+  `"-5"` 等畸形字符串一律返回 `undefined`）。两个后果是承重的：声明的 `0`（或已过期
+  的 HTTP-date）表示「现在重试」，与「上游没声明等待」不是同一个事实，因此所有
+  调用方一律用 `!== undefined` 判断而非真值判断。此处 `RATE_LIMIT_BURST` 是
+  `networkCause` / 可重试原因，不是分类器的 `ErrorCategory`（后者仍是 `RATE_LIMITED`）。
 
 ### 5. 配置面
 
-所有值都可由操作者配置，并必须进入控制台注释词典（ADR-0016）。**下表所有默认值
-都是目标值**，不是当前运行时值。今天两个既有默认值是分散的：
-`DEFAULT_INBOUND_GRACE_MS` 在 `config/index.ts`，
-`DEFAULT_MAX_RATE_LIMIT_WAIT_MS` 在 `resilience/circuit-breaker.ts`，前端只镜像
-了后者（`frontend/src/lib/defaults.ts`）。按 `AGENTS.md` 要求把运行时默认值
-收敛到 `config/defaults.ts` 并补前端镜像，是本决策的一部分，不是对现状的描述。
+所有值都可由操作者配置，并必须进入控制台注释词典（ADR-0016）。**除
+`retry.inplace.maxRateLimitWaitMs`（2026-12-29 修订已落地为 30000）外，下表其余
+默认值均为目标值**，不是当前运行时值。今天既有的 `DEFAULT_INBOUND_GRACE_MS` 在
+`config/index.ts`，`DEFAULT_MAX_RATE_LIMIT_WAIT_MS` 在
+`resilience/circuit-breaker.ts` 且前端已镜像（`frontend/src/lib/defaults.ts`）。
 
 | 键 | 目标默认 | 说明 |
 | :--- | :--- | :--- |
 | `rateLimit.inboundGraceMs` | 2000 | 语义改为**每请求累计**预算。今天默认是 **1000**（`config/index.ts`）；**2000 是 `MAX_INBOUND_GRACE_MS` 硬钳制**，必须放宽它，否则该键根本调不高。 |
 | `rateLimit.probeIntervalMs` | 1000 | **新增键**：两档入站预算的能力探测间隔。 |
 | `rateLimit.outboundCredentialWaitMs` | 30000 | **新增键**：本地凭证 cap 的累计预算。 |
-| `retry.inplace.maxRateLimitWaitMs` | 30000 | **复用，不新造**：该键已完整存在（`resilience/types.ts` → 磁盘 schema → 注释词典 → 前端），就是「429 最长原地等待」旋钮；今天默认 **2000**。 |
+| `retry.inplace.maxRateLimitWaitMs` | 30000 | **复用，不新造**：该键已完整存在（`resilience/types.ts` → 磁盘 schema → 注释词典 → 前端），就是「429 最长原地等待」旋钮；2026-12-29 修订后默认 **30000**（修订前 2000），前端镜像同步。 |
 | `retry.inplace.failoverThresholdMs` | 120000 | **新增键**：超过它换路才合法。 |
-| `retry.admission.maxReentries` | 2 | **新增键**，与 `inplace.maxAttempts`、`failover.maxAttempts` 语义分离。 |
+| `retry.admission.maxReentries` | 2 | **新增键**，与 `inplace.maxAttempts`（每候选重试次数）、`failover.windowMs`（failover 链走窗口）语义分离。 |
 
 `MAX_GRACE_SLEEPERS` 改为有界**等待队列**，不再是超限即丢弃的开关：超限时
 是延迟，不是回 429；只有排队超时才构成拒绝。
@@ -269,7 +294,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 - 本地 cap 从「逼出一次试探性调用的提示」变成「可以等过去的准入条件」。
   它仍然永不触发断路器：换路合法性的唯一来源依旧是真实的上游失败
   （ADR-0004 继续把限流当作独立一轴）。
-- 可观测性变成必需：每次等待、重入、强制放行、预算耗尽都要带配对身份落进
+- 可观测性变成必需：每次等待、重入、强制放行、预算耗尽都要带模型×凭据身份落进
   限流事件账本，否则新增的延迟无法解释。`grace-admitted` / `denied` 词表
   需要补 `waited` / `reentered` / `budget-exhausted`。
 - `executeCandidatePool` 仍是唯一咽喉（ADR-0005）；准入函数包住它，而不是
@@ -290,13 +315,18 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 ## 实现清单
 
 - [ ] 抽出 `admitRequest()`；跨重入携带 `requestId`、准入状态与累计已等待时长。
-- [ ] 2 s / 30 s 累计预算 + 1 s 能力探测；保持配对锁定。
-- [ ] 把 KEEP-BOUND 的 `forced` 立即派发改成同一配对上的有界等待。
-- [ ] 实现 429 阶梯与池内最小 `Retry-After`。
+- [ ] 2 s / 30 s 累计预算 + 1 s 能力探测；保持模型×凭据锁定。
+- [ ] 把 KEEP-BOUND 的 `forced` 立即派发改成同一模型×凭据上的有界等待。
+- [ ] 实现限流阶梯（429）与池内最小 `Retry-After`。
 - [ ] 预算耗尽的响应契约（第 2.1 节）：超时瞬间重取 verdict、结构化
       `RateLimitWaitExhausted` → 429 三头、SSE error event 的 `retry_after_ms`、
       reservation-only 的下界与 `estimate` 标记。
-- [ ] 抑制无 RA 429 的整形冷却；统一 `Retry-After` 解析器。
+- [ ] 抑制无 RA 429 的整形冷却。**有意推迟**：该规则依赖重入式准入函数先存在，
+      在那之前去掉 60 s `penalize()` 会移除对抗热循环的唯一背压。
+- [x] 统一 `Retry-After` 解析器（2026-12-29 落地，见第 4 节）。
+- [x] `retry.inplace.maxRateLimitWaitMs` 默认值升至 `30000` 并同步前端镜像，
+      以及经 `surfaces/retry-after-headers.ts` 透传 429/503 终局 `Retry-After` 头
+      （2026-12-29 落地）。
 - [ ] SSE 注释心跳；有界等待队列。
 - [ ] 配置键、`config/defaults.ts` + 前端镜像、控制台注释词典，以及
       `Retry-After: 0.5`、已提交流、累计预算、60 s 冷却回归的测试；补测

@@ -10,15 +10,13 @@ import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
+import { GEMINI_INFER_PATH, GEMINI_MOUNT, GEMINI_PATH, GEMINI_ROUTE } from './gemini-path.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult, SurfacePathContext } from './types.js';
 
 interface GeminiSurfaceState {
   encoder: GoogleGeminiEventEncoder;
   summaryFold: ReasoningSummaryFoldState;
 }
-
-const GEMINI_PATH = /\/v1beta\/models\/([^/:]+):([^/]+)$/i;
-const GEMINI_INFER_PATH = /\/v1beta\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/i;
 
 function sse(payload: unknown): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
@@ -72,11 +70,11 @@ export const geminiSurface: ChatSurface = {
   wire: 'google-gemini',
   exec: 'chat-pipeline',
   capture: true,
-  routePath: '/v1beta/models/:modelaction',
+  routePath: GEMINI_ROUTE,
   detectSuffix: ':modelaction',
 
   matchesPath(path: string): boolean {
-    return path === '/v1beta/models/:modelaction' || GEMINI_INFER_PATH.test(path);
+    return GEMINI_INFER_PATH.test(path);
   },
 
   parse(body: unknown, pathCtx?: SurfacePathContext): SurfaceParseResult {
@@ -91,6 +89,8 @@ export const geminiSurface: ChatSurface = {
       }
       model = decodedModel;
       action = match[2];
+    } else if (GEMINI_MOUNT.test(path)) {
+      return { error: 'Invalid Gemini model path.', errorCode: 'unsupported_parameter' };
     }
     const raw = body && typeof body === 'object' && !Array.isArray(body)
       ? body as Record<string, unknown>
@@ -180,12 +180,7 @@ export const geminiSurface: ChatSurface = {
   },
 
   streamError(err: unknown): string | null {
-    const e = err as { statusCode?: unknown; message?: string } | null | undefined;
-    const statusCode = e?.statusCode;
-    const status = typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600
-      ? statusCode
-      : 500;
-    return sse(geminiErrorBody(status, e?.message || 'Internal Router Error'));
+    return sse(geminiSurface.executionError(err).body);
   },
 
   errorBody(status: number, message: string, code?: string): unknown {

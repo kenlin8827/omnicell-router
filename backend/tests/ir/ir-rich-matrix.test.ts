@@ -841,6 +841,8 @@ describe('System One southbound conversion across all 4 chat-family protocols', 
           capturedPayload = target.render(req, model);
           return target.upstreamReply();
         },
+        admitExecution: () => ({ credential: undefined, keyHashPrefix: undefined }),
+        getCircuitBreakerManager: () => ({ recordSuccessScoped: () => {}, recordFailureScoped: () => {} }),
       } as any;
 
       const decision = await runSystemoneDecision(registry, sysReq, m);
@@ -895,6 +897,8 @@ describe('System One southbound conversion across all 4 chat-family protocols', 
           output: [{ type: 'message', id: 'm1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: answerJson }] }],
         });
       },
+      admitExecution: () => ({ credential: undefined, keyHashPrefix: undefined }),
+      getCircuitBreakerManager: () => ({ recordSuccessScoped: () => {}, recordFailureScoped: () => {} }),
     } as any;
 
     const decision = await runSystemoneDecision(registry, sysReq, m);

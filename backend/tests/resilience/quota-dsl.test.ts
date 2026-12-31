@@ -433,7 +433,7 @@ describe('quota snapshot store', () => {
     // declared source renders the `declared` badge.
     store.put({ providerId: 'd', keyHashPrefix: 'x', windows: [], source: 'declared', verifiedAt: 0, entryId: 'd' });
     assert.equal(store.badgeState('d', 'x', 60_000, 1_000_000), 'declared');
-    // unknown pair -> unverified.
+    // unknown credential -> unverified.
     assert.equal(store.badgeState('none', 'z', 60_000, 1_000_000), 'unverified');
     store.flush();
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -461,7 +461,7 @@ describe('quota snapshot store', () => {
       verifiedAt: 100,
       entryId,
     });
-    // Absent pair accepts the passive write.
+    // Absent credential accepts the passive write.
     assert.equal(store.putMeasured(mk('measured', 'headers')), true);
     assert.equal(store.get('p', 'k')?.entryId, 'headers');
     // Measured refreshes its own kind.
@@ -477,7 +477,7 @@ describe('quota snapshot store', () => {
       assert.equal(store.get('p', 'k')?.source, source, 'existing snapshot untouched');
       assert.equal(store.get('p', 'k')?.entryId, entryId);
     }
-    // Cleared pair accepts again (absence is not endpoint knowledge).
+    // Cleared credential accepts again (absence is not endpoint knowledge).
     store.clear('p', 'k');
     assert.equal(store.putMeasured(mk('measured', 'headers')), true);
     store.flush();
@@ -492,12 +492,12 @@ describe('quota snapshot store', () => {
     assert.equal(a.getLastHttp('p#k')?.status, 200);
     a.recordHttp('p#k', { url: 'https://x.example/usage', status: 500, ok: false });
     assert.equal(a.getLastHttp('p#k')?.ok, false, 'ring of one: the latest exchange replaces');
-    assert.equal(a.getLastHttp('other#k'), undefined, 'unknown pair has nothing');
+    assert.equal(a.getLastHttp('other#k'), undefined, 'unknown credential has nothing');
     // Snapshots persist; the raw capture must not.
     a.put({ providerId: 'p', keyHashPrefix: 'k', windows: [], source: 'probed', verifiedAt: 1, entryId: 'p' });
     a.flush();
     const raw = fs.readFileSync(a.filePath, 'utf8');
-    assert.ok(raw.includes('"p#k"'), 'snapshot file holds the pair');
+    assert.ok(raw.includes('"p#k"'), 'snapshot file holds the credential');
     assert.ok(!raw.includes('https://x.example/usage'), 'capture never reaches the snapshot file');
     // A fresh process on the same paths: snapshots reload, capture is gone.
     const b = new QuotaSnapshotStore({ paths });
@@ -510,11 +510,11 @@ describe('quota snapshot store', () => {
 // ─── Error classifier: CN ceiling markers (linkage) ─────────────────────────
 
 describe('error classifier quota markers', () => {
-  it('CN quota / session-cap wording classifies as QUOTA_EXHAUSTED', () => {
+  it('CN quota wording is QUOTA_EXHAUSTED; session throttle wording is RATE_LIMITED', () => {
     const a = ErrorClassifier.classify({ message: '您的额度已用完' }, 'p/m', 'p');
     assert.equal(a.category, 'QUOTA_EXHAUSTED');
     const b = ErrorClassifier.classify({ message: '触发会话频控，请稍后再试' }, 'p/m', 'p');
-    assert.equal(b.category, 'QUOTA_EXHAUSTED');
+    assert.equal(b.category, 'RATE_LIMITED');
     const c = ErrorClassifier.classify({ message: 'Allocated quota exceeded' }, 'p/m', 'p');
     assert.equal(c.category, 'QUOTA_EXHAUSTED');
   });

@@ -28,8 +28,8 @@ It does six jobs in one process, exposed through one web console and a desktop a
 2. **Translates protocols faithfully** — OpenAI Chat Completions, Anthropic Messages, OpenAI Responses (including `/compact`), and Google Gemini, all through one vendor-neutral canonical IR with strict prompt- and cache-integrity gates.
 3. **Survives failures** — a seven-class error taxonomy, scoped circuit breakers with editable rules, in-place KV-cache-preserving retries, tier failover, a failure ledger, inbound/outbound rate limits, and declarative quota probing.
 4. **Runs local models** — a manage-by-console local runtime: model marketplace (Hugging Face + pinned engine catalogs), integrity-verified downloads, GGUF inspection, placement planning, supervised launches, and a live Run Monitor; engines register as plugins.
-5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, Antigravity, and OpenCode proxy mode.
-6. **Observes and operates everything** — traces, sessions, conversation snapshots, request capture with replay, a chat playground, Harness artifact management (skills / MCP servers / plugins across 18 runtimes), environments, plugins, and a versioned YAML configuration.
+5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, and the OpenCode and Antigravity proxy modes.
+6. **Observes and operates everything** — traces, sessions, conversation snapshots, request capture with replay, a chat playground, Harness artifact management (skills / MCP servers / plugins across 16 hosts), environments, plugins, and a versioned YAML configuration.
 
 Plugins are **optional and never distributed** with the app (ADR-0032): a fresh install has zero integrations until you install the packages you want from the console's **Plugin Market**.
 
@@ -57,9 +57,9 @@ Plugins are **optional and never distributed** with the app (ADR-0032): a fresh 
 
 ### 3. Resilience, Rate Limits & Quota
 
-- **Circuit breakers** (ADR-0004) — seven error classes (`quota`, `auth`, `rate_limit`, `server_error`, `timeout`, `network`, `bad_request`) tripping at `model` / `credential` / `pair` / `provider` scope; state vocabulary is `CLOSED` / `HALF_OPEN` / `OPEN` at the breaker layer and `available` / `recovering` / `unavailable` at the model-health layer.
+- **Circuit breakers** (ADR-0004) — seven error classes (`quota`, `auth`, `rate_limit`, `server_error`, `timeout`, `network`, `bad_request`) tripping at `model` / `provider_credential` / `model_credential` / `provider` scope; state vocabulary is `CLOSED` / `HALF_OPEN` / `OPEN` at the breaker layer and `available` / `recovering` / `unavailable` at the model-health layer.
 - **Breaker Rules page** — edit the tripping policy (consecutive failures, failure rate window, quota/auth/rate-limit trip behavior, cooldowns, scopes) with live-vs-default visibility; the Console page can also manually trip or reset breakers.
-- **Failure Events ledger** (ADR-0013) — every failed upstream model call recorded per pair, 10-second storm coalescing, bounded in-memory ring plus durable `traces.db` mirror, inspectable and clearable on the Failures page.
+- **Failure Events ledger** (ADR-0013) — every failed upstream model call recorded per model × credential, 10-second storm coalescing, bounded in-memory ring plus durable `traces.db` mirror, inspectable and clearable on the Failures page.
 - **Rate limiting** — sliding-window rules (`requests` / `tokens` / `costUsd` over a duration window) attached per API key (inbound, 429 + `Retry-After`, with a bounded grace wait for sub-second bursts) and per upstream credential (outbound governance); every active window and every triggered event is visible on the Rate Limits page.
 - **Declarative quota probing** (ADR-0009) — shipped coverage declarations, code adapters, and operator-defined probe plans in a small DSL; snapshots and a `quota_events` ledger are surfaced on the Quota page. Quota knowledge is **display/observability only** — it never gates routing.
 
@@ -98,14 +98,14 @@ Three independent, fail-open engines applied on the canonical request before for
 
 ### 7. Client Hub & CLI Hooks
 
-- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
+- **Core client hooks** — Claude Code, Codex, OpenCode, Pi, OMP, DeepSeek Harness, Hermes Agent, Grok Build, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten, Kilo Code, Mimocode, Crush, Goose, Free Code, Zed Editor, Factory AI Droid, Qwen Code, Gemini CLI, Antigravity, MiniMax Code.
 - **Plugin client hooks** — `cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`, `antigravity-proxy`, and OpenCode proxy mode (`opencode-gateway`) ship inside their gateway packages; install the plugin from the Plugin Market and the row appears.
 - **Client Hub page** (`/clients`) — one-click setup / teardown, per-slot `agentModels` assignment with **Smart Assign**, follow-catalog sync, live hook status, version facts and on-demand update checks (ADR-0047), environment advisories, and manual client configuration snippets.
 - **Launchers** — hook packages publish `ocr <verb>` launch commands (e.g. `ocr cursor`, `ocr cursor-agent`, `ocr qoder`, `ocr qoder-cli`, `ocr antigravity`); the CLI help is generated from installed hooks.
 
 ### 8. Harness Management
 
-Manage the capability artifacts your AI runtimes actually load (`/harness/*`), across 18 hosts (OpenCode, Claude Code, Codex, Pi, DeepSeek Harness, Oh My Pi, Cursor, Gemini CLI, Antigravity, Factory, Kimi, Cline, Amp, Windsurf, Zed, Grok CLI, OpenClaw, plus Universal):
+Manage the capability artifacts your AI runtimes actually load (`/harness/*`), across 16 hosts (OpenCode, Claude Code, Codex, Pi, DeepSeek Harness, OMP, Cursor, Gemini CLI, Antigravity, Factory AI Droid, Kimi Code, Cline, Zed Editor, Grok Build, Openclaw, plus Universal):
 
 - **Skills** (ADR-0015) — inventory across runtimes, install from git/operator sources and marketplaces (ClawHub, skills.sh), a shared `.agents/skills` tree, per-environment manifests and machine-wide claims, ownership/foreign detection, drift and removal.
 - **MCP Management** — inventory of MCP servers per runtime, marketplace search, install/remove with plan → confirm → apply gates, JSONC-safe config editing, runtime/CLI probes.
@@ -126,7 +126,7 @@ Manage the capability artifacts your AI runtimes actually load (`/harness/*`), a
 ### 10. Observability, Sessions & Conversation Tools
 
 - **Traces & Sessions** — every request gets a gateway-owned `requestId`, session, and turn index; the Sessions page shows live and post-restart conversation rows with clients, API keys, tiers, ratchet state, token/cache usage, prefix-bytes advisory, subagent trees, and request timelines (`/api/admin/sessions`, `/api/admin/traces`, ADR-0021 / ADR-0024).
-- **Conversation Snapshots & Handoff** (ADR-0038 / ADR-0039 / ADR-0040) — one snapshot record per completed model request; a derived message tree with branch/revert markers and interrupted-turn outcomes; portable `ocr-session` bundle export/import; one-way handoff that migrates a transcript into a new Pi, Oh My Pi, or OpenCode session.
+- **Conversation Snapshots & Handoff** (ADR-0038 / ADR-0039 / ADR-0040) — one snapshot record per completed model request; a derived message tree with branch/revert markers and interrupted-turn outcomes; portable `ocr-session` bundle export/import; one-way handoff that migrates a transcript into a new Pi, OMP, OpenCode, Claude Code, Codex, Gemini CLI, or Qwen Code session.
 - **Request Capture** (ADR-0008) — opt-in full request/response audit archive under the environment, browsable per day/session with event timelines, request bodies, media, replay, and deletion. Credential values are always redacted.
 - **Playground** — a real client-side playground that sends requests over the actual protocol wires: one chat view across Chat Completions / Anthropic / Responses, plus a decision tab for `/v1/systemone`. Multi-conversation local persistence, prompt presets, streaming/tool/vision controls, observation chips, and saved-session replay.
 - **Usage, Failures, Quota, Rate Limits, Logs** — dedicated pages plus `/api/admin/usage`, `/api/admin/metrics`, `/api/admin/failure-events`, `/api/admin/quota`, `/api/admin/ratelimit`, `/api/admin/logs`.
@@ -411,7 +411,7 @@ The management plane lives under `/api/admin/*` (console-gated by `webAuth` when
 | `/api/admin/sessions` | GET | Session rows (filters: query, API key, client family, tier, subagents, internal/one-shot). |
 | `/api/admin/sessions/:id/traces` | GET | Traces for one session. |
 | `/api/admin/sessions/:id/snapshot`, `/snapshot/tree`, `/resume` | GET | Conversation snapshot, derived message tree, resume view. |
-| `/api/admin/sessions/:id/handoff`, `/handoff/preview`, `/handoff/export` | POST/GET | Migrate a completed transcript to Pi / Oh My Pi / OpenCode. |
+| `/api/admin/sessions/:id/handoff`, `/handoff/preview`, `/handoff/export` | POST/GET | Migrate a completed transcript to Pi / OMP / OpenCode / Claude Code / Codex / Gemini CLI / Qwen Code. |
 | `/api/admin/sessions/:id/snapshot/export`, `/api/admin/sessions/import` | GET/POST | Portable `ocr-session` bundle export/import. |
 | `/api/admin/traces`, `/api/admin/traces/:id` | GET | Paginated request traces and single trace detail. |
 | `/api/admin/route-entries` | GET | Persistent Route Experience table. |
@@ -452,7 +452,7 @@ Naive routers send short follow-ups ("yes", "fix line 12") to cheap models and c
 Changing models mid-session invalidates upstream prefix caches. OCR pins sessions to exact physical instances and applies **in-place jittered retry**: transient 5xx/timeouts retry the same upstream first, preserving the warmed prefix cache before any same-tier failover. Prompt placement, cache breakpoint translation, and system-block ordering are all gated by cache-integrity rules.
 
 ### Q4: What happens when an upstream model fails or runs out of credits?
-Errors are classified into seven classes: `quota` (hard trip for the configured cooldown), `auth`, `rate_limit` (shaped backoff / in-place wait), `server_error`, `timeout` (in-place retry, then failover), `network`, and `bad_request` (not retried). Breakers model, credential, pair, and provider scopes independently; every failed upstream call is recorded in the failure-events ledger and visible on the Failures page. Breaker rules are editable on the Breaker Rules page.
+Errors are classified into seven classes: `quota` (hard trip for the configured cooldown), `auth`, `rate_limit` (shaped backoff / in-place wait), `server_error`, `timeout` (in-place retry, then failover), `network`, and `bad_request` (not retried). Breakers model, credential, model_credential, and provider scopes independently; every failed upstream call is recorded in the failure-events ledger and visible on the Failures page. Breaker rules are editable on the Breaker Rules page.
 
 ### Q5: Can I run models on my own machine and use them through the same gateway?
 **Yes.** Install a local engine (llama.cpp is built in; Strata/PolyStrata/Seppia/llm.asm are plugins), download or import a GGUF from the Model Marketplace / Local Models page, and launch it from Run Models. The model is registered automatically as `local/<name>` and can be called directly through the routing pipeline, with zero cost and full tracing. Auto membership never admits provider `local`; a manual rung can claim it with an explicit member rule. Run Monitor shows live throughput.

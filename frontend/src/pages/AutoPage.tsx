@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BrainCircuit, Save, Check, Network, TriangleAlert, TableProperties, Gavel, ShieldCheck, ChevronRight, Database, History, Archive } from 'lucide-react';
-import { api, WORK_PROFILES, type WorkProfile } from '../lib/api';
+import { api, WORK_PROFILES, type DeciderCandidate, type WorkProfile } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
@@ -63,6 +63,11 @@ const SectionTitle: React.FC<{
     : <div style={style}>{inner}</div>;
 };
 
+/** How many chain nodes the status strip names before collapsing to a count: a
+ *  tier alias can stand for forty-odd pool members, and a wall of ids says less
+ *  than a head plus a number. The backend chain is never truncated. */
+const CHAIN_PREVIEW_LIMIT = 6;
+
 export const AutoPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
@@ -74,6 +79,10 @@ export const AutoPage: React.FC = () => {
    * whether a scrolled-down edit is still unsaved). */
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
+  /** The chain the judge would walk for the SAVED decider pick (backend
+   *  cascade, resolved without spending anything): a combo or a tier alias is a
+   *  LIST, so the operator never has to guess who answers. */
+  const [deciderChain, setDeciderChain] = useState<DeciderCandidate[]>([]);
   const [datasetStats, setDatasetStats] = useState<{ enabled: boolean; path: string; sizeBytes: number; capBytes: number; paused: boolean } | null>(null);
   /** details open state is user-controlled after the first toggle (null =
    * derive from runtime state), so the 30s polls / re-renders never re-open a
@@ -97,6 +106,21 @@ export const AutoPage: React.FC = () => {
     const t = setInterval(() => { poll(); pollDataset(); }, 30_000);
     return () => clearInterval(t);
   }, []);
+
+  // Resolve the decider pick whenever it changes (unsaved drafts included, so the
+  // chain shown describes the value being edited, not the last save).
+  const deciderPick = ((config?.judge?.model as string | undefined) || '').trim();
+  useEffect(() => {
+    if (!deciderPick) {
+      setDeciderChain([]);
+      return;
+    }
+    let alive = true;
+    api.resolveDecider(deciderPick)
+      .then(res => { if (alive) setDeciderChain(res?.candidates ?? []); })
+      .catch(() => { if (alive) setDeciderChain([]); });
+    return () => { alive = false; };
+  }, [deciderPick]);
 
   const handleSave = async () => {
     try {
@@ -345,11 +369,14 @@ export const AutoPage: React.FC = () => {
                   <InfoTip text={t('auto.judgeModelHint')} />
                 </span>
               </label>
-              {/* Registered physical models only (kind 'model') — the routing judge
-                  resolves ids through registry.getModel, so virtual aliases, combos
-                  and variants would leave it permanently inert. */}
+              {/* The decision-plane cascade (`providers/decider-candidates.ts`):
+                  a physical model answers alone, a combo contributes its members in
+                  config order and a tier alias contributes that rung's pool — all
+                  tried inside one timeout, so one dead decision model no longer
+                  silences automatic routing. Variants stay out: a decider answers a
+                  criteria question, never a thinking level of its own. */}
               <ModelPicker
-                kinds={['model']}
+                kinds={['model', 'combo', 'tier']}
                 value={judge.model ?? ''}
                 onChange={(v: string) => setJudge({ model: v || undefined })}
                 clearable
@@ -397,6 +424,22 @@ export const AutoPage: React.FC = () => {
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <Check size={ICON_SIZE['sm']} />
                     <span>{t('auto.judgeModelEffective', { model: effectiveDecisionModel })}</span>
+                  </div>
+                )}
+                {deciderChain.length > 1 && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)' }}>
+                    <Network size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      {t('auto.judgeChain', {
+                        chain: deciderChain
+                          .slice(0, CHAIN_PREVIEW_LIMIT)
+                          .map(c => (c.available ? c.id : t('auto.judgeChainDown', { model: c.id })))
+                          .join(' → ') +
+                          (deciderChain.length > CHAIN_PREVIEW_LIMIT
+                            ? t('auto.judgeChainMore', { count: deciderChain.length - CHAIN_PREVIEW_LIMIT })
+                            : ''),
+                      })}
+                    </span>
                   </div>
                 )}
                 {!effectiveDecisionModel && (

@@ -51,7 +51,6 @@ const baseConfig: RouterConfig = {
     },
     failover: {
       enabled: true,
-      maxAttempts: 3,
       tierCrossPolicy: 'allow_escalate',
     },
   },
@@ -165,14 +164,27 @@ describe('Console session title (firstUserMessage)', () => {
     assert.ok(row, 'combo session is trace-only but must still be listed');
     assert.equal(row.firstUserMessage, 'Compare two laptops');
 
-    // Proof the row came from the trace path: bypass never mints an entity,
-    // so the single-session endpoint has nothing to return.
+    // The row came from the trace path: bypass never mints an entity, so the
+    // single-session endpoint reconstructs the same row from traces (ADR-0002
+    // §3) instead of 404-ing for a listed session.
     const detail = await app.inject({
       method: 'GET',
       url: '/api/admin/sessions/sess_title_combo',
       headers: authHeaders(),
     });
-    assert.equal(detail.statusCode, 404);
+    assert.equal(detail.statusCode, 200);
+    const body = JSON.parse(detail.body);
+    assert.equal(body.id, 'sess_title_combo');
+    assert.equal(body.firstUserMessage, 'Compare two laptops');
+    assert.ok(body.traceCount >= 1, 'detail row carries its trace count');
+
+    // An id with no live entity and no trace is still absent.
+    const missing = await app.inject({
+      method: 'GET',
+      url: '/api/admin/sessions/sess_title_absent',
+      headers: authHeaders(),
+    });
+    assert.equal(missing.statusCode, 404);
   });
 
   it('names a session whose opening message is multimodal (text parts joined)', async () => {

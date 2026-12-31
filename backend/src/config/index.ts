@@ -5,7 +5,7 @@ import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
-import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
+import { DEFAULT_RETRIABLE_CAUSES, RETRIABLE_CAUSES, type BreakerProviderRulesConfig, type RetriableCauseConfig, type TierCrossPolicy } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
 import { EFFORT_LADDER, normalizeEffortFallback, WORK_PROFILES, type WorkProfile } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
@@ -36,6 +36,15 @@ import {
   DEFAULT_JUDGE_EFFORT_FLOOR,
   DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_INPLACE_RETRY_BUDGET_MS,
+  DEFAULT_FAILOVER_WINDOW_MS,
+  FAILOVER_WINDOW_MIN_MS,
+  FAILOVER_WINDOW_MAX_MS,
+  DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+  INPLACE_RETRY_MAX_ATTEMPTS_MAX,
+  DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+  INPLACE_RETRY_BACKOFF_MAX_MS,
+  DEFAULT_INPLACE_RETRY_JITTER_MS,
   GATEWAY_MAX_BODY_BYTES,
   ADMIN_MAX_BODY_BYTES,
   BODY_LIMIT_MIN_BYTES,
@@ -73,6 +82,7 @@ import {
   DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB,
   DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB,
   DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
+  DEFAULT_RETRY_TOTAL_BUDGET_MS,
   MIHOMO_LAN_DIRECT_RULES,
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
@@ -145,9 +155,11 @@ function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
  * Inbound grace defaults: on by default (a sub-second blip should not become
  * a user-visible 429 for a coding agent) but hard-capped — beyond a couple of
  * seconds the wait belongs to the client's own retry loop, not our sockets.
- * Mirrors the outbound side's `retry.inplace.maxRateLimitWaitMs` (2000ms)
- * precedent: short upstream caps are already slept in place; this is the same
- * policy at the inbound gate.
+ * Deliberately NOT the outbound `retry.inplace.maxRateLimitWaitMs` budget:
+ * that one sleeps out a wait the UPSTREAM named (30 s by default) because the
+ * alternative is a cold prompt on another account. Here the window is ours, the
+ * client is already holding a socket, and a multi-second stall at the gate is
+ * indistinguishable from a hang — so the inbound cap stays sub-second.
  */
 export const DEFAULT_INBOUND_GRACE_MS = 1000;
 export const MAX_INBOUND_GRACE_MS = 2000;
@@ -352,7 +364,7 @@ const DEFAULT_CONFIG: RouterConfig = {
       trip: {
         quota: { enabled: true, scope: 'auto' },
         auth: { enabled: true, markSuspect: true, scope: 'auto' },
-        rateLimit: { enabled: true, scope: 'auto' },
+        rateLimit: { enabled: true, scope: 'auto', escalate: { enabled: true } },
         consecutiveFailures: { enabled: true, scope: 'auto' },
         failureRate: { enabled: true, scope: 'auto' },
       },
@@ -364,17 +376,19 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   retry: {
     enabled: true,
+    totalBudgetMs: DEFAULT_RETRY_TOTAL_BUDGET_MS,
     inplace: {
       enabled: true,
-      maxAttempts: 1,
-      backoffMs: 200,
-      jitterMs: 100,
+      maxAttempts: DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+      backoffMs: DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+      jitterMs: DEFAULT_INPLACE_RETRY_JITTER_MS,
       retryOnCauses: [...DEFAULT_RETRIABLE_CAUSES],
       maxRateLimitWaitMs: DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
+      budgetMs: DEFAULT_INPLACE_RETRY_BUDGET_MS,
     },
     failover: {
       enabled: true,
-      maxAttempts: 2,
+      windowMs: DEFAULT_FAILOVER_WINDOW_MS,
       tierCrossPolicy: 'allow_escalate',
     },
   },
@@ -833,6 +847,84 @@ function normalizeAccessLogConfig(raw: unknown): {
   };
 }
 
+const BREAKER_TRIP_SCOPE_VALUES: Record<string, true> = {
+  auto: true,
+  model_credential: true,
+  provider_credential: true,
+  model: true,
+  provider: true,
+};
+
+const asBreakerRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/**
+ * Canonicalize every PRESENT breaker trip `scope` value at a WRITE boundary: a
+ * stale console tab or raw draft carrying a retired legacy alias (`'pair'` or
+ * `'credential'`) would otherwise be written back verbatim. Unknown values
+ * resolve to the same `'auto'` fallback the load path applies. An absent scope
+ * is left absent (already the default), and sibling fields are preserved.
+ *
+ * @returns true when at least one value changed.
+ */
+function canonicalizeCircuitBreakerNode(cbRaw: unknown): boolean {
+  const cb = asBreakerRecord(cbRaw);
+  const rules = asBreakerRecord(cb?.rules);
+  if (!cb || !rules) return false;
+  let changed = false;
+  /**
+   * `sparse` marks a `rules.byProvider` entry: its load path drops an
+   * unrecognized scope so the provider inherits the global rule. Writing it as
+   * the `'auto'` fallback instead would materialize an override on the next
+   * save and silently change the provider's blast radius.
+   */
+  const canonicalizeTrip = (tripRaw: unknown, sparse: boolean): void => {
+    const trip = asBreakerRecord(tripRaw);
+    if (!trip) return;
+    for (const rule of Object.values(trip)) {
+      const rec = asBreakerRecord(rule);
+      if (!rec || !('scope' in rec)) continue;
+      const canonical =
+        rec.scope === 'pair'
+          ? 'model_credential'
+          : rec.scope === 'credential'
+            ? 'provider_credential'
+            : typeof rec.scope === 'string' && BREAKER_TRIP_SCOPE_VALUES[rec.scope] === true
+              ? rec.scope
+              : sparse
+                ? undefined
+                : 'auto';
+      if (canonical === undefined) {
+        delete rec.scope;
+        changed = true;
+      } else if (rec.scope !== canonical) {
+        rec.scope = canonical;
+        changed = true;
+      }
+    }
+  };
+  canonicalizeTrip(rules.trip, false);
+  const byProvider = asBreakerRecord(rules.byProvider);
+  if (byProvider) {
+    for (const provider of Object.values(byProvider)) {
+      const provRules = asBreakerRecord(provider);
+      if (provRules) canonicalizeTrip(provRules.trip, true);
+    }
+  }
+  return changed;
+}
+
+/** Canonicalize breaker scopes in a disk root (grouped `resilience.*` or flat). */
+function canonicalizeDiskCircuitBreakerScopes(disk: Record<string, unknown>): boolean {
+  let changed = false;
+  const resilience = asBreakerRecord(disk.resilience);
+  if (resilience && canonicalizeCircuitBreakerNode(resilience.circuitBreaker)) changed = true;
+  if (canonicalizeCircuitBreakerNode(disk.circuitBreaker)) changed = true;
+  return changed;
+}
+
 /**
  * Resolve the `circuitBreaker:` tree from a raw parsed config. Top-level knobs
  * merge shallow (unchanged from the old spread); the NEW `rules` tree merges
@@ -859,8 +951,13 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const ms = (v: unknown): number | undefined =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
   const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  const scope = (v: unknown): 'auto' | 'pair' | 'credential' | 'model' | 'provider' =>
-    v === 'pair' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+  // Read-only input aliases: normalize historical `'pair'` to `'model_credential'`
+  // and `'credential'` to `'provider_credential'`.
+  const scope = (v: unknown): 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider' => {
+    if (v === 'pair') return 'model_credential';
+    if (v === 'credential') return 'provider_credential';
+    return v === 'model_credential' || v === 'provider_credential' || v === 'model' || v === 'provider' ? v : 'auto';
+  };
   const canaryMode = (v: unknown): 'backoff' | 'initial' | 'close' =>
     v === 'initial' || v === 'close' ? v : 'backoff';
 
@@ -888,7 +985,12 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const client = obj(base.rules?.counting?.clientErrors, c.clientErrors, ['enabled']);
   const quota = obj(base.rules?.trip?.quota, t.quota, ['enabled', 'cooldownMs', 'scope']);
   const auth = obj(base.rules?.trip?.auth, t.auth, ['enabled', 'cooldownMs', 'markSuspect', 'scope']);
-  const rate = obj(base.rules?.trip?.rateLimit, t.rateLimit, ['enabled', 'hardTripAboveMs', 'minCooldownMs', 'scope']);
+  const rate = obj(base.rules?.trip?.rateLimit, t.rateLimit, ['enabled', 'hardTripAboveMs', 'minCooldownMs', 'scope', 'escalate']);
+  const rateEscalate = obj(
+    base.rules?.trip?.rateLimit?.escalate,
+    rate.escalate,
+    ['enabled', 'distinctModels', 'windowMs', 'cooldownMs']
+  );
   const consec = obj(base.rules?.trip?.consecutiveFailures, t.consecutiveFailures, [
     'enabled', 'threshold', 'initialCooldownMs', 'cooldownMultiplier', 'maxCooldownMs', 'scope',
   ]);
@@ -910,6 +1012,13 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const effWindow = windowSize ?? globalWindow;
   const minCalls =
     rateRule.minCalls !== undefined ? Math.min(Math.max(0, Math.floor(ms(rateRule.minCalls) ?? 0)), effWindow) : undefined;
+
+  const escDistinctModelsRaw = ms(rateEscalate.distinctModels);
+  const escDistinctModels =
+    escDistinctModelsRaw !== undefined ? Math.max(1, Math.floor(escDistinctModelsRaw)) : undefined;
+  const escWindowMsRaw = ms(rateEscalate.windowMs);
+  const escWindowMs =
+    escWindowMsRaw !== undefined ? Math.max(1, Math.floor(escWindowMsRaw)) : undefined;
 
   merged.rules = {
     counting: {
@@ -938,6 +1047,12 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
         hardTripAboveMs: ms(rate.hardTripAboveMs),
         minCooldownMs: ms(rate.minCooldownMs),
         scope: scope(rate.scope),
+        escalate: {
+          enabled: flag(rateEscalate.enabled, true),
+          distinctModels: escDistinctModels,
+          windowMs: escWindowMs,
+          cooldownMs: ms(rateEscalate.cooldownMs),
+        },
       },
       consecutiveFailures: {
         enabled: flag(consec.enabled, true),
@@ -969,6 +1084,154 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
       },
     },
   };
+
+  // ── sparse per-provider overrides (`rules.byProvider.<providerId>`) ──
+  // Only fields actually authored are emitted here — unset fields inherit the
+  // global rules/knobs dynamically at each startup resolution. Cross-field
+  // clamps resolve against the global effective values when the provider entry
+  // does not override them.
+  const putBool = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    if (typeof value === 'boolean') out[key] = value;
+  };
+  const putMs = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    const n = ms(value);
+    if (n !== undefined) out[key] = n;
+  };
+  const putInt = (out: Record<string, unknown>, key: string, value: unknown, floor: number): void => {
+    const n = ms(value);
+    if (n !== undefined) out[key] = Math.max(floor, Math.floor(n));
+  };
+  const validScope = (
+    value: unknown
+  ): 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider' | undefined => {
+    if (value === 'pair') return 'model_credential';
+    if (value === 'credential') return 'provider_credential';
+    return value === 'auto' || value === 'model_credential' || value === 'provider_credential' || value === 'model' || value === 'provider'
+      ? value
+      : undefined;
+  };
+  const putScope = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    const s = validScope(value);
+    if (s !== undefined) out[key] = s;
+  };
+  const putMode = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    if (value === 'backoff' || value === 'initial' || value === 'close') out[key] = value;
+  };
+
+  const byProviderRawValue = rawRules.byProvider;
+  if (byProviderRawValue !== null && typeof byProviderRawValue === 'object' && !Array.isArray(byProviderRawValue)) {
+    const byProvider: Record<string, BreakerProviderRulesConfig> = {};
+    const fallbackProbes = maxProbes ?? globalProbes;
+    const fallbackWindow = windowSize ?? globalWindow;
+    for (const [providerId, rawProvider] of Object.entries(byProviderRawValue as Record<string, unknown>)) {
+      if (!providerId.trim()) continue;
+      const entry = (rawProvider ?? {}) as Record<string, unknown>;
+      const out: BreakerProviderRulesConfig = {};
+
+      const countingRaw = (entry.counting ?? {}) as Record<string, unknown>;
+      const countingOut: Record<string, unknown> = {};
+      for (const name of ['serverErrors', 'unknownErrors', 'rateLimitErrors', 'clientErrors'] as const) {
+        const src = (countingRaw[name] ?? {}) as Record<string, unknown>;
+        const dst: Record<string, unknown> = {};
+        if (name === 'clientErrors') {
+          putBool(dst, 'enabled', src.enabled);
+        } else if (name === 'rateLimitErrors') {
+          putMs(dst, 'minCooldownMs', src.minCooldownMs);
+        } else {
+          putBool(dst, 'enabled', src.enabled);
+          putMs(dst, 'minCooldownMs', src.minCooldownMs);
+        }
+        if (Object.keys(dst).length) countingOut[name] = dst;
+      }
+      if (Object.keys(countingOut).length) out.counting = countingOut as BreakerProviderRulesConfig['counting'];
+
+      const tripRaw = (entry.trip ?? {}) as Record<string, unknown>;
+      const tripOut: Record<string, unknown> = {};
+      const quotaRaw = (tripRaw.quota ?? {}) as Record<string, unknown>;
+      const quotaOut: Record<string, unknown> = {};
+      putBool(quotaOut, 'enabled', quotaRaw.enabled);
+      putMs(quotaOut, 'cooldownMs', quotaRaw.cooldownMs);
+      putScope(quotaOut, 'scope', quotaRaw.scope);
+      if (Object.keys(quotaOut).length) tripOut.quota = quotaOut;
+
+      const authRaw = (tripRaw.auth ?? {}) as Record<string, unknown>;
+      const authOut: Record<string, unknown> = {};
+      putBool(authOut, 'enabled', authRaw.enabled);
+      putMs(authOut, 'cooldownMs', authRaw.cooldownMs);
+      putBool(authOut, 'markSuspect', authRaw.markSuspect);
+      putScope(authOut, 'scope', authRaw.scope);
+      if (Object.keys(authOut).length) tripOut.auth = authOut;
+
+      const rateRaw = (tripRaw.rateLimit ?? {}) as Record<string, unknown>;
+      const rateOut: Record<string, unknown> = {};
+      putBool(rateOut, 'enabled', rateRaw.enabled);
+      putMs(rateOut, 'hardTripAboveMs', rateRaw.hardTripAboveMs);
+      putMs(rateOut, 'minCooldownMs', rateRaw.minCooldownMs);
+      putScope(rateOut, 'scope', rateRaw.scope);
+      const escRaw = (rateRaw.escalate ?? {}) as Record<string, unknown>;
+      const escOut: Record<string, unknown> = {};
+      putBool(escOut, 'enabled', escRaw.enabled);
+      putInt(escOut, 'distinctModels', escRaw.distinctModels, 1);
+      putInt(escOut, 'windowMs', escRaw.windowMs, 1);
+      putMs(escOut, 'cooldownMs', escRaw.cooldownMs);
+      if (Object.keys(escOut).length) rateOut.escalate = escOut;
+      if (Object.keys(rateOut).length) tripOut.rateLimit = rateOut;
+
+      const consecRaw = (tripRaw.consecutiveFailures ?? {}) as Record<string, unknown>;
+      const consecOut: Record<string, unknown> = {};
+      putBool(consecOut, 'enabled', consecRaw.enabled);
+      putInt(consecOut, 'threshold', consecRaw.threshold, 1);
+      putMs(consecOut, 'initialCooldownMs', consecRaw.initialCooldownMs);
+      putMs(consecOut, 'cooldownMultiplier', consecRaw.cooldownMultiplier);
+      putMs(consecOut, 'maxCooldownMs', consecRaw.maxCooldownMs);
+      putScope(consecOut, 'scope', consecRaw.scope);
+      if (Object.keys(consecOut).length) tripOut.consecutiveFailures = consecOut;
+
+      const failureRaw = (tripRaw.failureRate ?? {}) as Record<string, unknown>;
+      const failureOut: Record<string, unknown> = {};
+      putBool(failureOut, 'enabled', failureRaw.enabled);
+      let effectiveWindow = fallbackWindow;
+      const rawWindow = ms(failureRaw.windowSize);
+      if (rawWindow !== undefined) {
+        effectiveWindow = Math.max(1, Math.floor(rawWindow));
+        failureOut.windowSize = effectiveWindow;
+      }
+      if (typeof failureRaw.failureRate === 'number' && Number.isFinite(failureRaw.failureRate) && failureRaw.failureRate >= 0 && failureRaw.failureRate <= 1) {
+        failureOut.failureRate = failureRaw.failureRate;
+      }
+      const rawMinCalls = ms(failureRaw.minCalls);
+      if (rawMinCalls !== undefined) {
+        failureOut.minCalls = Math.min(Math.max(0, Math.floor(rawMinCalls)), effectiveWindow);
+      }
+      putMs(failureOut, 'cooldownMs', failureRaw.cooldownMs);
+      putScope(failureOut, 'scope', failureRaw.scope);
+      if (Object.keys(failureOut).length) tripOut.failureRate = failureOut;
+      if (Object.keys(tripOut).length) out.trip = tripOut as BreakerProviderRulesConfig['trip'];
+
+      const recRaw = (entry.recovery ?? {}) as Record<string, unknown>;
+      const recOut: Record<string, unknown> = {};
+      putMode(recOut, 'onCanaryFailure', recRaw.onCanaryFailure);
+      putMs(recOut, 'cooldownMultiplier', recRaw.cooldownMultiplier);
+      const hoRaw = (recRaw.halfOpen ?? {}) as Record<string, unknown>;
+      const hoOut: Record<string, unknown> = {};
+      let effectiveProbes = fallbackProbes;
+      const rawMaxProbes = ms(hoRaw.maxProbes);
+      if (rawMaxProbes !== undefined) {
+        effectiveProbes = Math.max(1, Math.floor(rawMaxProbes));
+        hoOut.maxProbes = effectiveProbes;
+      }
+      const rawThreshold = ms(hoRaw.successThreshold);
+      if (rawThreshold !== undefined) {
+        hoOut.successThreshold = Math.min(Math.max(1, Math.floor(rawThreshold)), effectiveProbes);
+      }
+      putMs(hoOut, 'maxWaitMs', hoRaw.maxWaitMs);
+      if (Object.keys(hoOut).length) recOut.halfOpen = hoOut;
+      if (Object.keys(recOut).length) out.recovery = recOut as BreakerProviderRulesConfig['recovery'];
+
+      if (Object.keys(out).length) byProvider[providerId] = out;
+    }
+    if (Object.keys(byProvider).length) merged.rules.byProvider = byProvider;
+  }
 
   merged.shadow = flag(raw.shadow, false);
   const rawPersistence = (raw.persistence ?? {}) as Record<string, unknown>;
@@ -1075,6 +1338,67 @@ function clampRange(value: unknown, min: number, max: number, fallback: number):
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+const RETRIABLE_CAUSE_SET = new Set<string>(RETRIABLE_CAUSES);
+const TIER_CROSS_POLICIES: readonly TierCrossPolicy[] = ['same_tier_only', 'allow_escalate'];
+
+/**
+ * `retry` section sanitizer (load and save write boundary). Business clamping
+ * lives here, never in a migration step (ADR-0016):
+ * - `inplace.maxAttempts` / `backoffMs` clamped into their shipped bounds
+ *   (default 2 retries × exponential backoff);
+ * - `failover.windowMs` clamped into its window bounds (default 180 s);
+ * - the retired `failover.maxAttempts` key is dropped (the explicit field list
+ *   means it can never ride a spread back onto disk — schema v26 removed it).
+ */
+function resolveRetryConfig(input: unknown): NonNullable<RouterConfig['retry']> {
+  const asRecord = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const flat = asRecord(input);
+  const raw = asRecord(flat.retry);
+  const rawInplace = asRecord(raw.inplace);
+  const rawFailover = asRecord(raw.failover);
+  const nonNegative = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const defaults = DEFAULT_CONFIG.retry;
+  const defaultInplace = defaults?.inplace;
+  const defaultFailover = defaults?.failover;
+  const inplace: NonNullable<NonNullable<RouterConfig['retry']>['inplace']> = {
+    enabled: typeof rawInplace.enabled === 'boolean' ? rawInplace.enabled : defaultInplace?.enabled,
+    maxAttempts: clampRange(
+      rawInplace.maxAttempts,
+      0,
+      INPLACE_RETRY_MAX_ATTEMPTS_MAX,
+      DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+    ),
+    backoffMs: clampRange(
+      rawInplace.backoffMs,
+      0,
+      INPLACE_RETRY_BACKOFF_MAX_MS,
+      DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+    ),
+    jitterMs: nonNegative(rawInplace.jitterMs) ?? defaultInplace?.jitterMs,
+    retryOnCauses: Array.isArray(rawInplace.retryOnCauses)
+      ? rawInplace.retryOnCauses.filter(
+          (cause): cause is RetriableCauseConfig => typeof cause === 'string' && RETRIABLE_CAUSE_SET.has(cause),
+        )
+      : [...DEFAULT_RETRIABLE_CAUSES],
+    maxRateLimitWaitMs: nonNegative(rawInplace.maxRateLimitWaitMs) ?? defaultInplace?.maxRateLimitWaitMs,
+    budgetMs: nonNegative(rawInplace.budgetMs) ?? defaultInplace?.budgetMs,
+  };
+  const tierCrossPolicy = TIER_CROSS_POLICIES.find((p) => p === rawFailover.tierCrossPolicy);
+  const failover: NonNullable<NonNullable<RouterConfig['retry']>['failover']> = {
+    enabled: typeof rawFailover.enabled === 'boolean' ? rawFailover.enabled : defaultFailover?.enabled,
+    windowMs: clampRange(rawFailover.windowMs, FAILOVER_WINDOW_MIN_MS, FAILOVER_WINDOW_MAX_MS, DEFAULT_FAILOVER_WINDOW_MS),
+    tierCrossPolicy: tierCrossPolicy ?? defaultFailover?.tierCrossPolicy,
+  };
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults?.enabled,
+    totalBudgetMs: nonNegative(raw.totalBudgetMs) ?? defaults?.totalBudgetMs,
+    inplace,
+    failover,
+  };
 }
 
 /**
@@ -1551,11 +1875,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         bodyLimits: resolveBodyLimits(flat),
         // Explicit false disables; absent / junk / true → shipped default ON.
         autoResyncFollowCatalogs: flat.autoResyncFollowCatalogs === false ? false : DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
-        retry: {
-          enabled: flat.retry?.enabled ?? DEFAULT_CONFIG.retry?.enabled,
-          inplace: { ...DEFAULT_CONFIG.retry?.inplace, ...flat.retry?.inplace },
-          failover: { ...DEFAULT_CONFIG.retry?.failover, ...flat.retry?.failover },
-        },
+        retry: resolveRetryConfig(flat),
         // RUNTIME carrier only — the disk value never maps; index.ts
         // assigns boot.models over this before registry construction.
         models: DEFAULT_CONFIG.models,
@@ -1651,9 +1971,10 @@ let _shadowWriteWarned = false;
  * after every successful save and at boot, so a one-version downgrade
  * restores the config the operator last saved — not the bytes captured at
  * upgrade time. The projection is the previous version's own layout table
- * (`projectDiskToPreviousVersion`), never an inverse migration. Paths the
- * older schema has no row for cannot enter that file; they are named once and
- * remain in the newer file and its snapshot.
+ * (`projectDiskToPreviousVersion`) plus any step-owned value back-projection
+ * (`Migration.projectBack`) — never an inverse migration. Paths the older
+ * schema has no row for cannot enter that file; they are named once and remain
+ * in the newer file and its snapshot.
  */
 function writeDowngradeShadow(configPath: string, disk: Record<string, unknown>): void {
   try {
@@ -1936,6 +2257,10 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // be written back verbatim (migrateConfig is a no-op for a current-version
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
+    // Same write-boundary rule for breaker trip scopes: a current-version
+    // draft carrying a retired legacy alias (`'pair'` or `'credential'`) must
+    // not be written back verbatim (a change forces the canonical regroup write below).
+    const canonicalizedBreakerScopes = canonicalizeDiskCircuitBreakerScopes(disk as Record<string, unknown>);
     const rawTiers = (disk.routing as { tiers?: unknown } | undefined)?.tiers;
     const modeError = invalidMembershipModeError(
       rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers) ? rawTiers as TiersConfig : undefined,
@@ -1964,7 +2289,8 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // is BOTH current AND the first key; anything else goes through the
     // canonical regroup, which rewrites it first with the current version.
     const firstIsVersion = parsed.schemaVersion === SCHEMA_VERSION && Object.keys(parsed)[0] === 'schemaVersion';
-    const writeVerbatim = fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection;
+    const writeVerbatim =
+      fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection && !canonicalizedBreakerScopes;
     fs.writeFileSync(configPath, writeVerbatim ? yamlContent : stringify(disk), 'utf8');
     writeDowngradeShadow(configPath, disk as Record<string, unknown>);
     if (warnings.length > 0) {
@@ -2105,10 +2431,18 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // hand-built PUT) that still posts an unknown/retired spelling must never
     // reach disk — it resolves to the default `priority`.
     canonicalizeSelectionValues(merged);
+    // Breaker trip scopes share the same write-boundary rule: a stale console
+    // tab or hand-built PUT must never persist retired legacy aliases (`'pair'`,
+    // `'credential'`).
+    canonicalizeCircuitBreakerNode(merged.circuitBreaker);
     // `routing.effortFallback` (schema v17) is ladder-validated on read; a
     // hand-built PUT or a stale tab must not persist an out-of-ladder value
     // (ADR-0011). Same write-boundary rule as the selection spellings above.
     merged.routing = sanitizeRoutingInput(merged.routing);
+    // Retry bounds at the WRITE boundary: the same clamp the load path applies
+    // (a stale console tab or hand-built PUT must not persist an unknown or
+    // retired key — `retry.failover.maxAttempts` is retired by schema v26).
+    merged.retry = resolveRetryConfig(merged);
     // Runtime-projection-only rule fields never reach disk: `exact` is derived
     // by markExactFullIds / combo expansion at commit time, so a stale console
     // tab (or a hand-built PUT) that echoes committed rules back must not

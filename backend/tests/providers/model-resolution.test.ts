@@ -107,4 +107,39 @@ describe('resolveModel', () => {
     assert.deepEqual(resolveModel('', fakeRegistry()), { kind: 'unresolved' });
     assert.deepEqual(resolveModel('nobody-knows-me', fakeRegistry()), { kind: 'unresolved' });
   });
+
+  it('refuses a withheld id loudly with its attribution, never falling through to auto', () => {
+    const withheld = fakeRegistry({
+      withheldModel: (id) =>
+        id === 'acme/sonnet' || id === 'acme/sonnet-high' || id === 'ghost-sonnet'
+          ? { id: 'acme/sonnet', provider: 'acme', reasonCode: 'model_disabled' }
+          : undefined,
+    });
+    const r = resolveModel('acme/sonnet', withheld);
+    assert.equal(r.kind, 'error');
+    if (r.kind === 'error') {
+      assert.equal(r.statusCode, 404);
+      assert.match(r.message, /Model 'acme\/sonnet' is not available — it is disabled in the model catalog/);
+    }
+    // The variant sibling and the bare upstream form carry the same verdict.
+    assert.equal(resolveModel('acme/sonnet-high', withheld).kind, 'error');
+    assert.equal(resolveModel('ghost-sonnet', withheld).kind, 'error');
+  });
+
+  it('a live registration always wins over a withheld record', () => {
+    // The pool rebuilt and re-listed the id — the withheld step sits AFTER the
+    // live id and variant steps, so it can never shadow a servable model.
+    const r = resolveModel(
+      'claude-sonnet',
+      fakeRegistry({
+        withheldModel: () => ({ id: 'claude-sonnet', provider: 'acme', reasonCode: 'no_credential' }),
+      })
+    );
+    assert.equal(r.kind, 'registered');
+  });
+
+  it('a name the index never recorded keeps the documented auto fallback', () => {
+    const r = resolveModel('brand-new-model', fakeRegistry({ withheldModel: () => undefined }));
+    assert.deepEqual(r, { kind: 'unresolved' });
+  });
 });

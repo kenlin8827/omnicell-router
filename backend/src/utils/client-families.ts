@@ -1,7 +1,8 @@
 /**
  * Client-family classification — the ONE mapping from a client fingerprint (a
- * self-declared `x-ocr-client` hint, else the HTTP User-Agent) to a stable
- * client family for the console.
+ * self-declared hint — `x-ocr-client`, else the vendor IDE identity header a
+ * desktop agent still sends when its fetch strips the User-Agent — else the
+ * HTTP User-Agent) to a stable client family for the console.
  *
  * Never IDENTITY: both inputs are client-forgeable and are deliberately never
  * session-identity inputs (ADR-0002 resolves session identity zero-header,
@@ -45,6 +46,10 @@ const CLIENT_PATTERNS: [RegExp, string, string][] = [
   [/opencode/i, 'opencode', 'OpenCode'],
   [/antigravity/i, 'antigravity', 'Antigravity'],
   [/qoder/i, 'qoder', 'Qoder'],
+  // WorkBuddy (Tencent) — its Electron UA, axios interceptor UA and brand UA
+  // all carry `WorkBuddy/<version>`; `CodeBuddy` is the legacy product spelling
+  // the same client still sends (legacy `.codebuddy` config folder).
+  [/workbuddy|codebuddy/i, 'workbuddy', 'WorkBuddy'],
   // omp (oh-my-pi) — `omp/<version>`; its adapter ships in this repo. Anchored
   // so an unrelated token ending in "omp" cannot claim the family.
   [/^omp(\/|\s|$)/i, 'omp', 'OMP'],
@@ -121,6 +126,7 @@ export const CLIENT_WORK_KINDS = {
     'opencode',
     'antigravity',
     'qoder',
+    'workbuddy',
     'omp',
     'claude-code',
     'codex',
@@ -205,11 +211,29 @@ export function clientWorkKindOf(id: string | undefined): ClientWorkKind {
 export const CLIENT_HINT_HEADER = 'x-ocr-client';
 
 /**
+ * Vendor IDE identity headers a desktop agent sends on its model calls even
+ * when its own fetch strips the User-Agent: WorkBuddy's agent CLI deletes
+ * `user-agent` from the model request (Node's fetch then sends a generic
+ * `node` UA) but always sends `X-IDE-Type` / `X-IDE-Name` (`WorkBuddy`).
+ *
+ * Read ONLY as a fallback for the self-declared hint: a value the family
+ * table does not recognize falls back to the UA exactly like an unrecognized
+ * `x-ocr-client`, so a generic value (`CLI`, `VSCode`, a platform token) can
+ * never claim a family on its own. Forgeable like the hint — display-only,
+ * never an identity (ADR-0002).
+ */
+export const CLIENT_IDENTITY_HEADERS: readonly string[] = ['x-ide-name', 'x-ide-type'];
+
+/**
  * The identification material ONE request carried: a self-declared hint
- * (`x-ocr-client`) and/or the raw inbound User-Agent. Either may be absent.
+ * (`x-ocr-client`, else `CLIENT_IDENTITY_HEADERS`) and/or the raw inbound
+ * User-Agent. Either may be absent.
  */
 export interface ClientFingerprint {
-  /** Self-declared client id (`x-ocr-client`), e.g. `playground/0.8.5`. */
+  /**
+   * Self-declared client id: `x-ocr-client`, else the vendor IDE identity
+   * header, e.g. `playground/0.8.5`, `WorkBuddy`.
+   */
   hint?: string;
   /** Raw inbound `User-Agent` string. */
   userAgent?: string;

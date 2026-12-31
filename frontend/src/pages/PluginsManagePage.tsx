@@ -4,9 +4,8 @@ import { Download, RefreshCw, Puzzle, ScrollText, Trash2, Upload, Power, PowerOf
 import { ScrollTable } from '../components/ScrollTable';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Combobox } from '../components/Combobox';
-import { Drawer } from '../components/Drawer';
-import { Prose } from '../components/Prose';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
+import { PluginChangelogDrawer } from '../components/PluginChangelogDrawer';
 import { PluginFamilyNav, usePendingPluginUpdates } from '../components/PluginFamilyNav';
 import { opencodeApi, type PluginAxisApiWindow, type PluginViewInfo } from '../lib/api';
 import { isDesktopShell } from '../lib/download';
@@ -844,40 +843,13 @@ export function PluginsManagePage(): React.ReactElement {
         <PluginConfigDrawer plugin={configTarget} onClose={() => setConfigTarget(null)} />
       ) : null}
       {changelogTarget ? (
-        <Drawer
-          title={t('pluginPage.changelogTitle')}
-          subtitle={`${changelogTarget.name} · v${changelogTarget.version}`}
+        <PluginChangelogDrawer
+          name={changelogTarget.name}
+          version={changelogTarget.version}
+          changelog={changelogTarget.changelog ?? []}
+          currentVersion={changelogTarget.version}
           onClose={() => setChangelogTarget(null)}
-          closeLabel={t('common.close')}
-          width="min(600px, 94vw)"
-        >
-          {/* Manifest order IS the display order (the author declares newest
-              first); the entry matching the installed version is marked so the
-              operator does not have to compare version strings by eye. The
-              timeline styling lives in styles/index.css (`.plugin-changelog`). */}
-          <div className="plugin-changelog">
-            {(changelogTarget.changelog ?? []).map((entry) => {
-              const notes = pickLocaleText(entry.notes, lang) ?? '';
-              const current = entry.version === changelogTarget.version;
-              return (
-                <article key={entry.version} className="plugin-changelog-entry" data-current={current}>
-                  <div className="plugin-changelog-head">
-                    <span className="plugin-changelog-version">v{entry.version}</span>
-                    {entry.date ? <span className="plugin-changelog-date">{entry.date}</span> : null}
-                    {current ? (
-                      <span className="badge badge-success plugin-changelog-current">
-                        {t('pluginPage.changelogCurrent')}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="plugin-changelog-notes">
-                    <Prose text={notes} markdown open hideToggle bg="transparent" border="transparent" />
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </Drawer>
+        />
       ) : null}
     </>
   );

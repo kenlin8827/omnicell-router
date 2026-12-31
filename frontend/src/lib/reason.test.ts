@@ -64,4 +64,25 @@ describe('formatReason', () => {
       ),
     ).toContain('能力不匹配（input:image）');
   });
+
+  it('defaults nested breaker.rate_limit status to 429 only when status is absent', () => {
+    const tEn = makeTranslator(enUS as unknown as Record<string, unknown>);
+    const fallback = formatReason(
+      'breaker.consecutive',
+      { count: 3, cause_code: 'breaker.rate_limit', message: 'too many' },
+      'raw',
+      tEn,
+    );
+    expect(fallback).toContain('429');
+    expect(fallback).not.toContain('{status}');
+
+    const explicit = formatReason(
+      'breaker.consecutive',
+      { count: 3, cause_code: 'breaker.rate_limit', status: 503, message: 'busy' },
+      'raw',
+      tEn,
+    );
+    expect(explicit).toContain('503');
+    expect(explicit).not.toContain('{status}');
+  });
 });

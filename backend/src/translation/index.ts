@@ -460,8 +460,9 @@ function segmentDefect(source: string, translated: string): string | null {
 
 /**
  * Translation is a cheap, non-critical internal call, and WHICH model spends that quota is an
- * operator cost decision: `defaultModels.translation` (any gateway-visible modelRef — a tier alias
- * or a registered id) names the primary, and the `lite` alias stays as the tail. `auto` never
+ * operator cost decision: `defaultModels.translation` (any gateway-visible modelRef — a tier alias,
+ * a registered id, or a combo whose members the gateway walks until one answers) names the primary,
+ * and the `lite` alias stays as the tail. `auto` never
  * appears UNSOLICITED: it can escalate into the expensive tiers, and an internal call must not
  * have unbounded spend — a configured model that fails degrades to `lite`, and a failing `lite`
  * errors honestly instead of hunting for a pricier worker. An operator who explicitly writes

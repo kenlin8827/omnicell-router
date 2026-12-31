@@ -9,7 +9,7 @@ import {
   truncateEventMessage,
 } from '../utils/event-ring.js';
 import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from './upstream-body-redaction.js';
-import type { ErrorCategory } from '../resilience/types.js';
+import type { ErrorCategory, FailureScopeBasis, TripScope } from '../resilience/types.js';
 
 /**
  * The failure_events ledger — the "WHICH model calls failed, and WHY"
@@ -38,7 +38,7 @@ import type { ErrorCategory } from '../resilience/types.js';
  * insert, replayed into the ring at boot. Fail-open everywhere: a failure
  * event must never break the request path it observes.
  *
- * Attribution granularity is the (provider × model × credential) PAIR — the
+ * Attribution granularity is the (provider × model × credential) tuple — the
  * same unit the breaker's tuples and the quota ledger use (ADR-0009/0013).
  * `keyHashPrefix` names the credential that actually served the failed call
  * (the registry stamp, ADR-0006), so a dead key inside a healthy pool stays
@@ -86,10 +86,28 @@ export interface FailureEvent {
   model: string;
   /** Provider owning the model (a model id alone can be ambiguous across providers). */
   provider: string;
-  /** Display-safe credential prefix that served the failed call (the pair
+  /** Display-safe credential prefix that served the failed call (the credential
    *  axis, ADR-0006 key-hash identity). Absent when no credential could be
-   *  attributed — the row is then model-scope, not credential-scope. */
+   *  attributed — the row is then model-scope, not provider-credential-scope. */
   keyHashPrefix?: string;
+  /** Route-only display projection, never persisted in the ring or mirror:
+   *  operator-set label of the credential `keyHashPrefix` names, resolved from
+   *  that provider's LIVE credential chain at `GET /api/admin/failure-events`
+   *  time (the same `boundCredentialOf` join session rows use), so a rename
+   *  shows on the next read without rewriting history. Absent = unnamed, or the
+   *  credential is no longer in that provider's chain — the console renders its
+   *  localized unnamed placeholder. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched chain credential's key. Hover-tooltip detail only — the cell shows
+   *  the label or the unnamed placeholder, never the key; the tooltip adds this
+   *  plus `#prefix` so the operator can identify an unnamed key without a
+   *  fingerprint crowding the column. Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when that credential is this machine's
+   *  own CLI login (fixed name, no operator label), so a caller can tell it
+   *  apart from an unnamed credential. */
+  credentialMachineLogin?: boolean;
   errorClass: FailureErrorClass;
   /** Upstream HTTP status when the error carried one (absent for timeouts / network tears). */
   status?: number;
@@ -101,6 +119,14 @@ export interface FailureEvent {
    *  deciding, threaded by the orchestrator. Undefined for sessionless
    *  callers (direct evaluate() invocations, probes). */
   sessionId?: string;
+  /** Blast radius the breaker ACTUALLY applied to this failure (ADR-0004):
+   *  the classifier's diagnosed scope, a rule override, or a widened
+   *  escalation. Absent when the attempt never reached the breaker (retried in
+   *  place, breaker-exempt, or a judge row with no breaker verdict). */
+  tripScope?: TripScope;
+  /** What resolved `tripScope` — 'classifier' | 'rule' | 'escalation'.
+   *  The operator-facing answer to "why was this model/credential cooled". */
+  tripBasis?: FailureScopeBasis;
 }
 
 export interface FailureEventInput {
@@ -112,6 +138,8 @@ export interface FailureEventInput {
   message: string;
   role: FailureEventRole;
   sessionId?: string;
+  tripScope?: TripScope;
+  tripBasis?: FailureScopeBasis;
 }
 
 export interface FailureEventStore {
@@ -157,8 +185,12 @@ export class FailureEventLog {
       // errors) and troubleshooting wants the most recent one. The row's
       // identity (`ts`, `id`, `sessionId`) stays anchored to the first hit.
       last.message = truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS);
-      if (input.status === undefined) delete last.status;
-      else last.status = input.status;
+      // Optional breaker facts are preserved when a repeat omits them: a
+      // retried-in-place attempt has no verdict, but the row already carries
+      // the verdict from the attempt that did consult the breaker.
+      if (input.status !== undefined) last.status = input.status;
+      if (input.tripScope !== undefined) last.tripScope = input.tripScope;
+      if (input.tripBasis !== undefined) last.tripBasis = input.tripBasis;
       this.ring.touchCoalesced(last);
       return;
     }
@@ -175,6 +207,8 @@ export class FailureEventLog {
       message: truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS),
       role: input.role,
       sessionId: input.sessionId,
+      tripScope: input.tripScope,
+      tripBasis: input.tripBasis,
     });
   }
 
@@ -288,10 +322,13 @@ export async function openFailureEventStore(dir: string): Promise<FailureEventSt
           })
           .map((e) => {
             if (!e) return e;
-            // Read-time alias: old rows carry the pre-rename literal, which
-            // is outside the current union but names the same plane.
+            // Read-time aliases: old rows carry pre-rename literals outside
+            // the current unions, naming the same planes.
             const persistedRole: string = e.role;
             if (persistedRole === 'l2-decision') e.role = 'judge';
+            const persistedTripScope: string | undefined = e.tripScope;
+            if (persistedTripScope === 'pair') e.tripScope = 'model_credential';
+            else if (persistedTripScope === 'credential') e.tripScope = 'provider_credential';
             return e;
           })
           .filter((e): e is FailureEvent => e !== null)

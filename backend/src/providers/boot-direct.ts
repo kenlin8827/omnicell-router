@@ -4,7 +4,7 @@ import type { LLMProvider } from './base.js';
 import type { ProviderRegistry } from './registry.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
 import { CATALOG_MODEL_TYPES, isTextModelType } from '../opencode/catalog/types.js';
-import { TierLevel, EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../types/router.js';
+import { TierLevel, EFFORT_LADDER, type ReasoningEffort } from '../types/router.js';
 import { loadConfig } from '../config/index.js';
 import { resolveTierMembers, claimModel, comboRefLookupFromConfig, expandComboRefs, markExactFullIds } from './member-match.js';
 import {
@@ -16,6 +16,7 @@ import {
 import { autoMembersToRules, catalogFactsFromRecords, computeAutoTierMembership, lookupCatalogFacts } from './tier-auto-policy.js';
 import { pricingFromCost } from './virtual-meta.js';
 import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
+import { effortLadderFor } from './reasoning-ladder.js';
 import { catalogRepository } from '../opencode/catalog/repository.js';
 import {
   getProviderNodeById,
@@ -31,6 +32,7 @@ import type { CallCredential, RawCred, ResolvedCredential } from '../opencode/cr
 import { WireKind, wireFor, unroutableInfo, baseForWire } from './wire.js';
 import { normalizeProtocols, primaryProtocol } from './protocols-field.js';
 import { getProviderTakedownStore } from './provider-takedown.js';
+import type { WithheldModel, WithheldReasonCode } from './withheld-models.js';
 import { getModelServicePlugin, pluginDeclinesCredentials, pluginRunsCredentialless } from '../plugins/host.js';
 import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 import {
@@ -77,6 +79,98 @@ export interface DirectBootResult {
    * takedowns — `operator_disabled`).
    */
   excluded: { provider: string; model?: string; reason: string; reasonCode?: string }[];
+  /**
+   * The ids this build KNOWS but deliberately kept out of `models` (a provider
+   * takedown, a model the operator disabled, a provider with no credential, a
+   * definition that cannot be routed). The registry installs them as the
+   * withheld index so the addressing ladder refuses a pinned id loudly instead
+   * of falling through to `auto` and serving a different model. Transient
+   * exclusions (`db_unreadable`, `bind_failed`, `reconcile_push_failed`) are
+   * never listed here — a store read that fails once must not turn every
+   * pinned request into a 404.
+   */
+  withheld: WithheldModel[];
+}
+
+/** Machine-readable exclusion code → withheld reason. Unknown or transient
+ *  codes return undefined on purpose: an id the gateway cannot attribute with
+ *  certainty stays unresolved and keeps the documented `auto` fallback. */
+function withheldCodeForReason(reasonCode: string | undefined): WithheldReasonCode | undefined {
+  switch (reasonCode) {
+    case 'operator_disabled':
+      return 'operator_disabled';
+    case 'no_credential':
+    case 'no_routable_credential':
+      return 'no_credential';
+    case 'legacy_shaped_node':
+      return 'legacy_shaped_node';
+    case 'self_loop':
+      return 'self_loop';
+    case 'non_text_model_type':
+    case 'unknown_model_type':
+      return 'model_not_routable';
+    default:
+      // `unroutable_<code>` is the wire axis; everything else (transient store
+      // codes, future codes) is left out.
+      return reasonCode?.startsWith('unroutable_') ? 'model_not_routable' : undefined;
+  }
+}
+
+/**
+ * The withheld index input, derived from the FINAL `excluded` list (after the
+ * store-status merge, which may replace a provider-level entry) plus the
+ * side-channel codes recorded at exclusion sites whose entry carries no
+ * `reasonCode`. A model universe is the provider's defs node (the same universe
+ * the model loop walks); an id that ended up registered is never withheld.
+ */
+export function withheldModelsFromExcluded(
+  excluded: DirectBootResult['excluded'],
+  directCodes: ReadonlyMap<string, WithheldReasonCode>,
+  catalog: readonly { id: string; models?: readonly { id: string; variants?: unknown }[] }[],
+  registeredIds: ReadonlySet<string>,
+): WithheldModel[] {
+  const out: WithheldModel[] = [];
+  const seen = new Set<string>();
+  const catalogById = new Map(catalog.map((rec) => [rec.id, rec]));
+  const emit = (provider: string, mid: string, reasonCode: WithheldReasonCode, defs: Record<string, unknown>): void => {
+    const id = `${provider}/${mid}`;
+    if (!mid || registeredIds.has(id) || seen.has(id)) return;
+    seen.add(id);
+    const def = defs[mid] as { modelID?: unknown; variants?: unknown } | undefined;
+    const catModel = catalogById.get(provider)?.models?.find((m) => m.id === mid);
+    const rawVariants = def?.variants ?? catModel?.variants;
+    const variantIds = declaredVariantIds(rawVariants);
+    out.push({
+      id,
+      provider,
+      upstreamModel: def && typeof def.modelID === 'string' && def.modelID ? def.modelID : mid,
+      reasonCode,
+      ...(variantIds.length > 0 ? { variantIds } : {}),
+    });
+  };
+  for (const entry of excluded) {
+    // `bind_failed` and friends carry a wildcard provider — nothing to attribute.
+    if (!entry.provider || entry.provider === '*') continue;
+    // The side-channel map FIRST, then the reason-code mapping: the map is keyed
+    // per exclusion site and already typed as a withheld code, while an entry's
+    // `reasonCode` may be a finer diagnostic the mapper deliberately does not
+    // enumerate (an UpstreamUrlError variant like `invalid_upstream_scheme`).
+    // Reading reasonCode first would SKIP a provider whose URL guard fired — the
+    // silent `auto` drift this whole index exists to prevent. Transient codes are
+    // never in the map, so a store-level transient still withholds nothing.
+    const code =
+      directCodes.get(entry.model ?? entry.provider) ??
+      (entry.reasonCode ? withheldCodeForReason(entry.reasonCode) : undefined);
+    if (!code) continue;
+    const defs = (getProviderModelDefs(entry.provider) || {}) as Record<string, unknown>;
+    if (entry.model) {
+      const prefix = `${entry.provider}/`;
+      emit(entry.provider, entry.model.startsWith(prefix) ? entry.model.slice(prefix.length) : entry.model, code, defs);
+      continue;
+    }
+    for (const mid of Object.keys(defs)) emit(entry.provider, mid, code, defs);
+  }
+  return out;
 }
 
 /** Raw key + display identity → the per-call selectable credential (P3 step 1).
@@ -88,27 +182,58 @@ export function toCallCredential(key: string, label?: string, weight?: number): 
   return { key, keyHashPrefix: keyHashPrefix(key), ...(label ? { label } : {}), ...(weight !== undefined ? { weight } : {}) };
 }
 
+function variantEntries(raw: unknown): Array<{ id: string; value: Record<string, any> }> {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((entry): entry is Record<string, any> => !!entry && typeof entry === 'object')
+      .map((entry) => ({
+        id: typeof entry.id === 'string' ? entry.id.trim() : '',
+        value: entry,
+      }));
+  }
+  if (!isPlainObj(raw) || typeof raw.id === 'string') return [];
+  // Keyed-record def shape (`variants: { fast: { reasoningEffort: 'low' } }` or
+  // `{ fast: { settings: {...} } }`) — the key names the variant.
+  return Object.entries(raw)
+    .filter(([, value]) => isPlainObj(value))
+    .map(([id, value]) => ({ id: id.trim(), value: value as Record<string, any> }));
+}
+
+/** Declared variant ids from either the array or keyed-record def shape. */
+function declaredVariantIds(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const entry of variantEntries(raw)) {
+    if (!entry.id || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    ids.push(entry.id);
+  }
+  return ids;
+}
+
 /**
- * Normalize a model def's `variants` array into the gateway's routable form.
- * Only effort-bearing variants are kept — the gateway serves a variant by
- * pinning a reasoning effort, so variants without `settings.reasoningEffort` /
- * `settings.effort` have nothing routable to contribute. Unknown effort
- * values and duplicate ids are dropped; undefined = no variants.
+ * Normalize a model def's `variants` (array or keyed record) into the gateway's
+ * routable form. Only effort-bearing variants are kept — the gateway serves a
+ * variant by pinning a reasoning effort, so variants without
+ * `settings.reasoningEffort` / `settings.effort` (or a direct
+ * `reasoningEffort` / `effort` on the entry) have nothing routable to
+ * contribute. Unknown effort values and duplicate ids are dropped;
+ * undefined = no variants.
  */
 export function routableVariants(raw: unknown): ModelVariant[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
   const seen = new Set<string>();
   const out: ModelVariant[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue;
-    const id = typeof (entry as any).id === 'string' ? (entry as any).id.trim() : '';
-    if (!id || seen.has(id)) continue;
-    const settings =
-      (entry as any).settings && typeof (entry as any).settings === 'object' ? (entry as any).settings : {};
-    const effortRaw = settings.reasoningEffort ?? settings.effort;
+  for (const entry of variantEntries(raw)) {
+    if (!entry.id || seen.has(entry.id)) continue;
+    const settings = isPlainObj(entry.value.settings) ? entry.value.settings : {};
+    const effortRaw =
+      settings.reasoningEffort ??
+      settings.effort ??
+      entry.value.reasoningEffort ??
+      entry.value.effort;
     if (typeof effortRaw !== 'string' || !(EFFORT_LADDER as readonly string[]).includes(effortRaw)) continue;
-    seen.add(id);
-    out.push({ id, reasoningEffort: effortRaw as ReasoningEffort });
+    seen.add(entry.id);
+    out.push({ id: entry.id, reasoningEffort: effortRaw as ReasoningEffort });
   }
   return out.length > 0 ? out : undefined;
 }
@@ -121,147 +246,7 @@ export function routableVariants(raw: unknown): ModelVariant[] | undefined {
  */
 export { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
 
-/**
- * Catalog `reasoning_options` → the gateway's effort ladder for
- * `supportedReasoningEfforts`.
- *  - `effort`: intersect values with EFFORT_LADDER — the real tiers
- *    (glm-5.3 only has low/high/max, o3 has no xhigh, so the "boolean expands
- *    into the full ladder" assumption over-declares for this model set). A
- *    `toggle` beside the table means off is its own control, so `none` joins
- *    the table even when the vendor did not spell it as a level;
- *  - `budget_tokens` (no table): the window maps onto the ladder. `min > 0`
- *    with no off-toggle forbids `none` (zero is out of range — Gemini 2.5 Pro,
- *    Anthropic claude's native shape); `min` absent/≤0 allows it; a `toggle`
- *    beside the budget always allows it. `max` drops levels beyond the funded
- *    window. Every rung is a real budget on the native-budget wire, so nothing
- *    is invented — and the capability (`none` plus the levels) is preserved
- *    rather than collapsed to `[]`;
- *  - `toggle` alone: `[]` — on/off with no levels (a bare toggle is the ONE
- *    honest no-level shape, and resolving it to `[]` is what stops the qoder
- *    1210 replay; it is never `undefined`, which would re-expand to a ladder);
- *  - legacy data with no reasoning_options: fall back to the boolean-expanded
- *    ladder (backward compatibility).
- *
- * Shapes that read as "nothing declared" but mean three DIFFERENT things:
- *  - `reasoningOptions === []` (per-source declaration): the vendor publishes
- *    a table-less, toggle-less row — always-on, no control → `[]`, never the
- *    full ladder. Otherwise 971 always-on rows would advertise all seven
- *    levels and every ask would be "downgraded" onto a level the model does
- *    not name (ADR-0035 rule 3a).
- *  - `reasoningOptions === undefined` on a model the def marks reasoning-only:
- *    same honest `[]` when the model is `reasoningDisableable: false` (a
- *    hand-written def, or a plugin that withheld the table deliberately);
- *  - `reasoningOptions === undefined` otherwise: nothing declared → the
- *    documented boolean expansion.
- */
-export function effortLadderFor(
-  catModel: CatalogModel | undefined,
-  isReasoning: boolean
-): readonly ReasoningEffort[] | undefined {
-  const opts = catModel?.reasoningOptions;
-  if (Array.isArray(opts) && opts.length === 0) {
-    // Always-on, no level control (models.dev's empty `reasoning_options`) OR a
-    // def that deliberately withheld the table on an always-think model. Both
-    // are "no explicit level", never the boolean-expanded ladder.
-    if (catModel?.reasoningDisableable === false) return [];
-    return isReasoning ? [] : undefined;
-  }
-  if (!Array.isArray(opts)) {
-    // Legacy data with no options at all: the boolean expands to the full
-    // ladder — minus `none` when the def states the model always thinks.
-    return isReasoning ? fullLadder(catModel?.reasoningDisableable) : undefined;
-  }
-  const disableableForWithholding = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
-  const budget = opts.find((o) => o?.type === 'budget_tokens');
-  const minBudget = budget && typeof budget.min === 'number' && budget.min > 0 ? budget.min : undefined;
-  const maxBudget = budget && typeof budget.max === 'number' ? budget.max : undefined;
-  const effortOpt = opts.find((o) => o?.type === 'effort');
-  if (effortOpt && Array.isArray(effortOpt.values) && effortOpt.values.length > 0) {
-    const allowed = effortOpt.values.filter(
-      (v): v is ReasoningEffort => (EFFORT_LADDER as readonly string[]).includes(v)
-    );
-    if (allowed.length > 0) {
-      // A declared `toggle` beside the table means off is a real control; the
-      // table simply does not spell it as a level. Restore `none` so a client's
-      // explicit off (and the `none` ladder rung) reaches the wire as on/off.
-      const withToggleNone =
-        opts.some((o) => o?.type === 'toggle') && !allowed.includes('none') ? ['none' as ReasoningEffort, ...allowed] : allowed;
-      // A budget window BESIDE the table bounds only what it describes: a rung
-      // whose budget estimate OVERFLOWS `max` is one the vendor rejects (e.g.
-      // `max` 65536 on a `{max:63999}` relay) → trim. A rung whose estimate sits
-      // BELOW `min` is still a legal request (the adapter's `Math.max(floor, …)`
-      // raises it; the estimate is an abstraction, not the field value), so it
-      // is KEPT. `none` is a DISABLED block the table itself declares, NOT a tiny
-      // budget, so a positive `min` never trims a `none` the table spelled — the
-      // table is the authority for off on a table+budget row (a budget-only row
-      // is judged by `catalogDisableable` instead). Only `max` is a hard bound.
-      const trimmed = budget
-        ? withToggleNone.filter((e) => e === 'none' || maxBudget === undefined || EFFORT_TO_BUDGET[e] <= maxBudget)
-        : withToggleNone;
-      return withoutForbiddenNone(trimmed, disableableForWithholding);
-    }
-  }
-  // A declared `toggle` beside an unnamable/absent table is the ONE "on/off,
-  // no levels" truth (the bare toggle) — but only when there is NO budget, which
-  // is itself a control (handled just below).
-  if (!budget) {
-    if (opts.some((o) => o?.type === 'toggle')) return [];
-    // A declared table with NO usable level is "no explicit level control" —
-    // never expanded into a full ladder. `[]` already withholds `none`: the
-    // router reads it as "no level to offer", and the wire-side clamp keeps the
-    // model's own always-think behaviour (the qoder 1210 replay is the net).
-    return [];
-  }
-  // A budget IS the model's reasoning control (with or without a toggle beside
-  // it — Gemini 2.5 Flash / claude-haiku ship `toggle + budget`): the caller
-  // sets a token window, so map the window onto the ladder so a level ask
-  // becomes a concrete budget on the native-budget wire. The ladder must stay
-  // INSIDE the window on BOTH ends:
-  //  - `max` drops rungs whose budget estimate exceeds the funded ceiling;
-  //  - `min` drops every rung whose budget is BELOW the vendor's floor — except
-  //    `none` when a toggle (or a zero-legal `min`) says off exists, because
-  //    "off" is a DISABLED block, not a tiny budget. Without this, a `none` ask
-  //    on an always-think budget model clamps to `minimal` (512) and sends a
-  //    budget the vendor rejects (measured: 135 rows, e.g. claude `min: 1024`).
-  // Every surviving rung is a budget the model accepts, so nothing is invented.
-  if (!isReasoning) return undefined;
-  const hasToggle = opts.some((o) => o?.type === 'toggle');
-  const noneAllowed = hasToggle || minBudget === undefined;
-  const base = disableableForWithholding === false || !noneAllowed
-    ? EFFORT_LADDER.filter((e) => e !== 'none')
-    : EFFORT_LADDER;
-  const within = base.filter((e) => {
-    if (e === 'none') return noneAllowed; // off = disabled block, not a budget
-    const b = EFFORT_TO_BUDGET[e];
-    if (maxBudget !== undefined && b > maxBudget) return false;
-    if (minBudget !== undefined && b < minBudget) return false;
-    return true;
-  });
-  // Never an empty array (the model was SELECTED and must be served at some
-  // level — `[]` reads as "no control"). When the window filtered everything,
-  // fall back to the rung nearest the window's floor/ceiling.
-  if (within.length > 0) return within;
-  const preferred = minBudget !== undefined
-    ? [...base].filter((e) => e !== 'none').sort((a, b) => EFFORT_TO_BUDGET[a] - EFFORT_TO_BUDGET[b])[0]
-    : base[0];
-  return [preferred ?? base[0]!];
-}
-
-/** The boolean-expanded ladder, honouring an always-think declaration. */
-function fullLadder(disableable: boolean | undefined): readonly ReasoningEffort[] {
-  return disableable === false ? EFFORT_LADDER.filter((e) => e !== 'none') : EFFORT_LADDER;
-}
-
-/** Strip `none` from a declared table when the def says the model always
- *  thinks. A table that empties under the strip stays EMPTY (no level control)
- *  — it must never fall back to a ladder that re-admits the forbidden level. */
-function withoutForbiddenNone(
-  levels: readonly ReasoningEffort[],
-  disableable: boolean | undefined
-): readonly ReasoningEffort[] {
-  if (disableable !== false) return levels;
-  return levels.filter((e) => e !== 'none');
-}
+export { effortLadderFor, resolveModelReasoning } from './reasoning-ladder.js';
 
 /** One shared line for a node the reader refuses to route (Decision 11). */
 function retiredShapeReason(paths: string[]): string {
@@ -320,10 +305,30 @@ function normalizeModalities(
       if (output.length > 0) out.output = [...new Set(output)];
     }
   }
-  if (!out.input && fallbackAttachment === true) {
-    out.input = ['text', 'image'];
+  if (fallbackAttachment === true) {
+    // models.dev `attachment:true` is an image-input claim alongside the
+    // textual modality list, not a fallback only when input is missing.
+    if (!out.input) out.input = ['text', 'image'];
+    else if (!out.input.includes('image')) out.input = [...out.input, 'image'];
   }
   return out.input || out.output ? out : undefined;
+}
+
+function withoutImageInput(
+  modalities: import('../config/types.js').ModelModalities | undefined
+): import('../config/types.js').ModelModalities | undefined {
+  if (!modalities?.input?.includes('image')) return modalities;
+  const input = modalities.input.filter((value) => value !== 'image');
+  const next: import('../config/types.js').ModelModalities = {
+    ...modalities,
+    ...(input.length > 0 ? { input } : {}),
+  };
+  if (input.length === 0) delete next.input;
+  return next.input || next.output ? next : undefined;
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 export async function buildDirectPool(): Promise<DirectBootResult> {
@@ -338,6 +343,11 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
   const instances: DirectBootResult['instances'] = [];
   const models: ModelRegistration[] = [];
   const excluded: DirectBootResult['excluded'] = [];
+  // Side-channel withheld codes for exclusion sites whose `excluded` entry has
+  // no `reasonCode` (the entry shape is asserted verbatim by tests). Keyed like
+  // `excluded`: the provider id for a provider-level exclusion, the full model
+  // id for a model-level one. See providers/withheld-models.ts.
+  const directCodes = new Map<string, WithheldReasonCode>();
 
   // Decision 11: a retired-shape node is dropped by the reader (its wire config
   // is unproven — the node parses, but a retired opencode-v1 `options` bag may be
@@ -426,6 +436,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     // may be stale project-scoped state.
     const baseURL = expandEnvTemplate(def?.options?.baseURL) || rec.api || rec.baseURL;
     if (!baseURL) {
+      directCodes.set(rec.id, 'base_url_undetermined');
       excluded.push({ provider: rec.id, reason: 'baseURL undetermined (no config definition and no catalog default api)' });
       continue;
     }
@@ -440,6 +451,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     try {
       assertAllowedUpstream(baseURL, loadConfig().port);
     } catch (err) {
+      directCodes.set(rec.id, err instanceof UpstreamUrlError && err.reasonCode === 'self_upstream_refused' ? 'self_loop' : 'invalid_upstream_url');
       if (err instanceof UpstreamUrlError && err.reasonCode === 'self_upstream_refused') {
         excluded.push({
           provider: rec.id,
@@ -481,6 +493,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // Read from the AGGREGATE so both write paths are honored by this one
       // check (overrides.json wins over a def-level flag).
       if (catModel?.disabled === true) {
+        directCodes.set(`${rec.id}/${mid}`, 'model_disabled');
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: 'hidden from the client catalog (disabled)' });
         continue;
       }
@@ -506,6 +519,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // they are non-text).
       const outMods = catModel?.modalities?.output;
       if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) {
+        directCodes.set(`${rec.id}/${mid}`, 'model_not_routable');
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: `non-text output model (modalities.output=${outMods.join('/')}), not in the text routing pool` });
         continue;
       }
@@ -536,12 +550,18 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       wires.add(wire);
       wireBases.set(wire, baseForWire(wire, baseURL));
 
-      const isReasoning = catModel?.reasoning === true || d?.capabilities?.reasoning === true;
+      const isReasoning =
+        catModel?.reasoning === false
+          ? false
+          : catModel?.reasoning === true ||
+            d?.capabilities?.reasoning === true ||
+            (d as any)?.reasoning === true;
       // No pricing fallback: a model whose price is unknown keeps `undefined`
       // (a fabricated number is indistinguishable from a real quote downstream
       // and erases the per-model differences the cost surfaces exist to show).
-      // The one cost→pricing rule is shared with the combo envelope.
-      const pricing = pricingFromCost(catModel?.cost);
+      // The one cost→pricing rule is shared with the combo envelope; a
+      // provider-def cost is the fallback when the aggregate lacks one.
+      const pricing = pricingFromCost(catModel?.cost) ?? pricingFromCost((d as any)?.cost);
 
       // The defs-file model definition may declare an EXPLICIT tier — an operator
       // pin that the member lists can never move (no `autoTier` stamp below).
@@ -567,19 +587,53 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // it is a thinking-on floor, not an on/off fact (ADR-0035 §3b). ONE value
       // feeds both the boot ladder and the registration so `none` is withheld
       // at every resolution, not only on the published table (ADR-0035 rule 2).
-      const disableable = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
+      const defReasoningDisableable =
+        typeof (d as any)?.reasoningDisableable === 'boolean' ? (d as any).reasoningDisableable : undefined;
+      const disableable =
+        catModel?.reasoningDisableable ?? catalogDisableable(catModel) ?? defReasoningDisableable;
 
       // Catalog wins; the provider def's own limit is the fallback for
-      // definitions outside the aggregated catalog.
-      const maxOutputTokens = catModel?.limit?.output ?? (d as any)?.limit?.output;
+      // definitions outside the aggregated catalog. Both limits are positive
+      // finite only — a malformed catalog value must not hide a valid def one.
+      const contextWindow =
+        positiveNumber(catModel?.limit?.context) ?? positiveNumber((d as any)?.limit?.context);
+      const maxOutputTokens =
+        positiveNumber(catModel?.limit?.output) ?? positiveNumber((d as any)?.limit?.output);
       const upstreamModel = (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid);
-      const declaredModalities =
-        normalizeModalities((d as any)?.modalities) ??
-        normalizeModalities(catModel?.modalities, catModel?.attachment);
-      const declaredToolCall =
-        typeof d?.capabilities?.tools === 'boolean' ? d.capabilities.tools : catModel?.tool_call;
-      const declaredStructuredOutput =
-        typeof d?.capabilities?.structuredOutput === 'boolean' ? d.capabilities.structuredOutput : catModel?.structured_output;
+      const defAttachment = (d as any)?.attachment;
+      const defModalities = normalizeModalities((d as any)?.modalities, defAttachment === true);
+      // A def-level `attachment:false` is an explicit image-input denial; it
+      // suppresses the catalog's attachment-derived image when the def states
+      // no input modalities of its own, while preserving other catalog axes.
+      const catModalities =
+        defAttachment === false && !defModalities?.input
+          ? withoutImageInput(normalizeModalities(catModel?.modalities, catModel?.attachment))
+          : normalizeModalities(catModel?.modalities, catModel?.attachment);
+      const declaredModalities = (() => {
+        const input = defModalities?.input ?? catModalities?.input;
+        const output = defModalities?.output ?? catModalities?.output;
+        if (!input && !output) return undefined;
+        return {
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+        };
+      })();
+      const defToolCall =
+        typeof d?.capabilities?.tools === 'boolean'
+          ? d.capabilities.tools
+          : typeof (d as any)?.tool_call === 'boolean'
+            ? (d as any).tool_call
+            : undefined;
+      const declaredToolCall = defToolCall ?? catModel?.tool_call;
+      const defStructuredOutput =
+        typeof d?.capabilities?.structuredOutput === 'boolean'
+          ? d.capabilities.structuredOutput
+          : typeof (d as any)?.structuredOutput === 'boolean'
+            ? (d as any).structuredOutput
+            : typeof (d as any)?.structured_output === 'boolean'
+              ? (d as any).structured_output
+              : undefined;
+      const declaredStructuredOutput = defStructuredOutput ?? catModel?.structured_output;
       const compat = normalizeCompatibility(d?.compatibility);
       const effectiveCompat = (() => {
         const speaksGemini = wire === 'google-gemini' || modelProtocols.includes('google-gemini');
@@ -589,12 +643,32 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         }
         return compat;
       })();
+      const defReasoningOptions = (d as any)?.reasoningOptions;
+      const ladderSource: CatalogModel | undefined = catModel
+        ? {
+            ...catModel,
+            reasoningDisableable: disableable,
+            ...(catModel.reasoningOptions === undefined && Array.isArray(defReasoningOptions)
+              ? { reasoningOptions: defReasoningOptions }
+              : {}),
+          }
+        : Array.isArray(defReasoningOptions) || defReasoningDisableable !== undefined
+          ? ({
+              id: mid,
+              ...(defReasoningDisableable !== undefined
+                ? { reasoningDisableable: defReasoningDisableable }
+                : {}),
+              ...(Array.isArray(defReasoningOptions)
+                ? { reasoningOptions: defReasoningOptions }
+                : {}),
+            } as CatalogModel)
+          : undefined;
       models.push({
         id: `${rec.id}/${mid}`,
         provider: rec.id,
         upstreamModel,
-        contextWindow: catModel?.limit?.context,
-        ...(typeof maxOutputTokens === 'number' && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+        contextWindow,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(declaredModalities ? { modalities: declaredModalities } : {}),
         ...(declaredToolCall !== undefined ? { toolCall: declaredToolCall } : {}),
         ...(declaredStructuredOutput !== undefined ? { structuredOutput: declaredStructuredOutput } : {}),
@@ -606,17 +680,18 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         // The legacy `supportsReasoningEffort` boolean is intentionally NOT set:
         // `supportedReasoningEfforts` is always resolved here, and the legacy
         // true-branch would resurrect a full-ladder claim for [] (toggle) models.
-        supportedReasoningEfforts: effortLadderFor(
-          catModel ? { ...catModel, reasoningDisableable: disableable } : undefined,
-          isReasoning
-        ),
+        supportedReasoningEfforts: effortLadderFor(ladderSource, isReasoning),
         // The vendor's on/off fact rides the registration so EVERY routing
         // resolution (modelSupportsEfforts) withholds `none` for an always-think
         // model — not only the boot ladder above (ADR-0035 rule 2).
         ...(disableable === false ? { reasoningDisableable: false } : {}),
         // Tri-state sampling-parameter capability flag — the provider layer
-        // strips params for temperature:false models.
-        temperature: catModel?.temperature,
+        // strips params for temperature:false models. The aggregate catalog
+        // row usually carries the def value already; the direct def fallback
+        // covers a definition outside the catalog.
+        temperature:
+          catModel?.temperature ??
+          (typeof (d as any)?.temperature === 'boolean' ? (d as any).temperature : undefined),
         // Per-model request-shape hooks. The console writes `body` /
         // `compatibility` onto the MODEL def (`bodyToModelDef`), so they must be
         // read HERE, off `d`, to become wire behaviour — reading them off the
@@ -645,6 +720,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     }
 
     if (wires.size === 0) {
+      directCodes.set(rec.id, 'model_not_routable');
       excluded.push({ provider: rec.id, reason: 'every model of this provider is not directly routable' });
       continue;
     }
@@ -809,7 +885,9 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     );
   }
 
-  return { instances, models, excluded };
+  const withheld = withheldModelsFromExcluded(excluded, directCodes, catalog, registeredIds);
+
+  return { instances, models, excluded, withheld };
 }
 
 /**
@@ -849,7 +927,8 @@ async function refreshDirectPoolNow(registry: ProviderRegistry): Promise<DirectB
       config: inst.config,
       credentialChain: inst.credentialChain,
     })),
-    boot.models
+    boot.models,
+    boot.withheld
   );
   // Quota coverage resolves provider ids to wires off the defs map (ADR-0009
   // §5), and this rebuild is the commit point for every def mutation — a plan

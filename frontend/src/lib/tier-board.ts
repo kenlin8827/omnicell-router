@@ -4,6 +4,33 @@
 export const BOARD_TIERS = ['lite', 'plus', 'pro', 'ultra'] as const;
 export type BoardTier = (typeof BOARD_TIERS)[number];
 
+/** Tier display vocabulary shared by every console surface: compact badge label,
+ *  badge color class, and hover descriptor. One table per tier — never re-declare
+ *  a tier→label/color map per page. */
+export const TIER_LABEL: Record<BoardTier, string> = {
+  lite: 'sessions.tierNameLite',
+  plus: 'sessions.tierNamePlus',
+  pro: 'sessions.tierNamePro',
+  ultra: 'sessions.tierNameUltra',
+};
+export const TIER_BADGE: Record<BoardTier, string> = {
+  lite: 'badge-success',
+  plus: 'badge-info',
+  pro: 'badge-warning',
+  ultra: 'badge-amber',
+};
+// Hover tooltip restores the descriptor dropped from the compact badge
+// (reuses the tier-policy page's own vocabulary — one source per tier name).
+export const TIER_FULL_LABEL: Record<BoardTier, string> = {
+  lite: 'tierPolicy.tierLite',
+  plus: 'tierPolicy.tierPlus',
+  pro: 'tierPolicy.tierPro',
+  ultra: 'tierPolicy.tierUltra',
+};
+export function isBoardTier(value: string | undefined | null): value is BoardTier {
+  return value === 'lite' || value === 'plus' || value === 'pro' || value === 'ultra';
+}
+
 export interface PoolLike {
   pool: { id: string }[];
 }

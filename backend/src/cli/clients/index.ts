@@ -1,8 +1,10 @@
-import { ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
+import fs from 'node:fs';
+import { ClientActionWarning, ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
 import { CORE_ADAPTERS } from './core-adapters.js';
 import { retiredClientHint } from './reserved.js';
 import { ClientHookStatus, ClientUpdateInfo } from '../types.js';
 import { popularityRank } from '../../utils/popularity.js';
+import { CLIENT_RUNTIME_ORDER, RUNTIME_METADATA, type RuntimeId } from '../../runtime/metadata.js';
 import { compareVersions } from '../../utils/semver.js';
 import { getClientUpdateChecker } from './update-check.js';
 import { getPluginClientAdapter, listPluginClientAdapters, pluginClientRank, pluginIdForClient } from './plugin-adapters.js';
@@ -95,10 +97,70 @@ export function getAllClientAdapters(): ClientAdapter[] {
 const rosterCache: { at: number; rows: ClientHookStatus[]; rebuild?: Promise<ClientHookStatus[]> } = { at: 0, rows: [] };
 const ROSTER_FRESH_MS = 15_000;
 
+/** Why a runtime in `CLIENT_RUNTIME_ORDER` still has no hook adapter. */
+const METADATA_ONLY_REASONS: Partial<Record<RuntimeId, string>> = {
+  'roo-code':
+    'Roo Code CLI exposes no custom OpenAI-compatible endpoint setting, so no config hook can route it through OmniCellRouter.',
+  cursor: 'Cursor traffic is hooked by the cursor-gateway package — install it from Plugins to enable routing.',
+};
+
+/** A client runtime with no hook adapter: its Clients roster row is read from
+ *  the global metadata table's config paths (existence only, never hooked). */
+async function metadataOnlyRow(id: RuntimeId): Promise<ClientHookStatus> {
+  const meta = RUNTIME_METADATA[id];
+  const candidates = meta.config ?? [];
+  const existing = candidates.find((p) => fs.existsSync(p));
+  const configPath = existing ?? candidates[0] ?? '';
+  const artifacts = candidates
+    .filter((p) => p !== configPath)
+    .map((p) => ({ path: p, exists: fs.existsSync(p) }));
+  let version: ClientHookStatus['version'];
+  if (meta.versionCmd?.length) {
+    const probe = await probeClientVersionState([...meta.versionCmd]);
+    // A missing command is not an install verdict for a metadata-only row: the runtime may be
+    // present through a desktop/IDE form whose CLI is not on PATH. Keep the badge absent instead
+    // of printing "not installed"; `ok`/`unknown` are the probes that actually ran.
+    if (probe.state !== 'missing') {
+      version = {
+        current: probe.version ?? null,
+        state: probe.state,
+        meetsMin: probe.state === 'ok' && !!probe.version,
+      };
+    }
+  }
+  return {
+    name: id,
+    displayName: meta.label,
+    metadataOnly: true,
+    hookKind: 'config',
+    configPath,
+    exists: !!existing,
+    hooked: false,
+    backupExists: false,
+    details: METADATA_ONLY_REASONS[id] ?? '',
+    modelSlots: [],
+    ...(version ? { version } : {}),
+    ...(artifacts.length > 0 ? { artifacts } : {}),
+  };
+}
+
 async function buildRoster(): Promise<ClientHookStatus[]> {
   await ensurePluginClientAdapters();
+  // The client product list leads the roster with metadata rows, but a registered hook
+  // adapter can NEVER be dropped by that list: hooks outside `CLIENT_RUNTIME_ORDER` (kept
+  // extras such as VS Code, WorkBuddy, Hermes, BrowserKitten, and package-contributed hooks)
+  // ride AFTER it in their registry order.
+  const productIds = new Set<string>(CLIENT_RUNTIME_ORDER);
+  const entries: Array<{ id: string; adapter: ClientAdapter | null }> = [
+    ...CLIENT_RUNTIME_ORDER.map((id) => ({ id: id as string, adapter: getClientAdapter(id) })),
+    ...getAllClientAdapters()
+      .filter((adapter) => !productIds.has(adapter.name))
+      .map((adapter) => ({ id: adapter.name, adapter })),
+  ];
   const rows = await Promise.all(
-    getAllClientAdapters().map(async adapter => {
+    entries.map(async ({ id, adapter }) => {
+      if (!adapter) return { row: await metadataOnlyRow(id as RuntimeId), request: undefined };
+      const meta = id in RUNTIME_METADATA ? RUNTIME_METADATA[id as RuntimeId] : undefined;
       const status = await adapter.getStatus();
       if (status.version) {
         // A hook that reported its OWN version fact KEEPS it. Packages detect
@@ -143,6 +205,7 @@ async function buildRoster(): Promise<ClientHookStatus[]> {
         status,
         row: {
           ...status,
+          displayName: meta?.label ?? status.displayName,
           hookKind: adapter.hookKind,
           ...(adapter.icon ? { icon: adapter.icon } : {}),
           ...(adapter.shortName ? { shortName: adapter.shortName } : {}),
@@ -283,7 +346,8 @@ export function currentLaunchVerb(verb: string): string | undefined {
 
 export async function setupClient(
   name: string,
-  options?: Parameters<ClientAdapter['setup']>[0]
+  options?: Parameters<ClientAdapter['setup']>[0],
+  meta?: { autoResync?: boolean },
 ): Promise<ClientActionResult> {
   // Plugin-contributed hooks (e.g. the packaged OpenCode proxy mode) are only
   // resolvable once the plugin host has run in this process.
@@ -296,36 +360,70 @@ export async function setupClient(
     };
   }
   // Hook exclusivity is package-declared (`ClientAdapter.exclusiveWith`, one
-  // side naming the other is enough): enabling this hook tears down every
-  // installed, actually-hooked sibling — the one this hook names, and any
+  // side naming the other is enough): enabling this hook replaces every
+  // installed, actually-hooked sibling — the ones this hook names, and any
   // installed hook that names this one — so `hooked` status never shows both
-  // at once. A failed sibling teardown is surfaced in the result message
-  // instead of silently swallowed.
+  // at once. The sibling teardown runs AFTER this hook's own setup succeeds,
+  // so a refused setup leaves the previous mode intact; when the sibling
+  // teardown fails, the new hook is rolled back (unless it was already hooked
+  // before the call) and the failure is returned. A successful replacement
+  // reports `exclusive_teardown` so the operator knows a mode was switched.
   const siblingIds = new Set<string>(adapter.exclusiveWith ?? []);
   for (const other of getAllClientAdapters()) {
     if (other !== adapter && (other.exclusiveWith ?? []).includes(adapter.name)) siblingIds.add(other.name);
   }
-  let siblingNote = '';
+  const hookedSiblings: ClientAdapter[] = [];
   for (const sibling of siblingIds) {
     const siblingAdapter = getClientAdapter(sibling);
     if (!siblingAdapter || siblingAdapter === adapter) continue;
-    if (!(await siblingAdapter.getStatus()).hooked) continue;
-    const r = await teardownClient(sibling).catch((err: unknown) => ({
+    if ((await siblingAdapter.getStatus()).hooked) hookedSiblings.push(siblingAdapter);
+  }
+  let wasHooked = false;
+  if (hookedSiblings.length > 0) wasHooked = (await adapter.getStatus()).hooked;
+  const result = await adapter.setup(options);
+  if (!result.success) return result;
+  // A hook flip invalidates the roster snapshot: the next read rebuilds.
+  rosterCache.at = 0;
+  const replaced: ClientAdapter[] = [];
+  for (const sibling of hookedSiblings) {
+    const r = await teardownClient(sibling.name).catch((err: unknown) => ({
       success: false,
       message: err instanceof Error ? err.message : String(err),
     }));
-    if (!r.success) siblingNote += ` (note: previous ${sibling} hook teardown failed: ${r.message})`;
+    if (!r.success) {
+      rosterCache.at = 0;
+      let rollbackNote = '';
+      if (!wasHooked) {
+        const back = await adapter.teardown().catch((err: unknown) => ({
+          success: false,
+          message: err instanceof Error ? err.message : String(err),
+        }));
+        if (!back.success) rollbackNote = ` (rollback of ${adapter.name} also failed: ${back.message})`;
+      }
+      const kept = wasHooked ? 'both hooks remain enabled' : `${adapter.name} was rolled back`;
+      const removedNote = replaced.length > 0
+        ? `; already removed: ${replaced.map((s) => s.displayName).join(', ')}`
+        : '';
+      return {
+        success: false,
+        message: `Cannot switch to ${adapter.displayName}: removing the previous ${sibling.displayName} hook failed (${r.message}); ${kept}${removedNote}${rollbackNote}`,
+      };
+    }
+    replaced.push(sibling);
   }
-  const result = await adapter.setup(options);
-  // A hook flip invalidates the roster snapshot: the next read rebuilds.
-  // The success moment is also the client's "接入" timestamp — the activity
+  // The success moment is also the client's hook-up timestamp — the activity
   // ledger's fallback sort key, so a freshly hooked client floats up before
-  // it has sent any traffic.
-  if (result.success) {
-    rosterCache.at = 0;
-    noteClientSetup(name);
-  }
-  return siblingNote && result.success ? { ...result, message: result.message + siblingNote } : result;
+  // it has sent any traffic. Stamped only after the switch completed: a
+  // failed teardown that rolled the new hook back is not a setup.
+  // Background metadata resyncs must not make every hooked client look
+  // freshly set up (lastSetupAt drives roster ordering).
+  if (!meta?.autoResync) noteClientSetup(name);
+  if (replaced.length === 0) return result;
+  const warnings: ClientActionWarning[] = [
+    ...(result.warnings ?? []),
+    ...replaced.map((s) => ({ code: 'exclusive_teardown' as const, params: { client: s.displayName } })),
+  ];
+  return { ...result, warnings };
 }
 export async function teardownClient(
   name: string,

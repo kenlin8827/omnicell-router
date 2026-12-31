@@ -105,6 +105,7 @@ function admits(ir: CanonicalRequest, protocol: string, model?: ModelCapabilityH
 /** Wires that dial through the portable projection before their strict gate. */
 const PORTABLE_PROJECTION_WIRES = new Set<string>([
   'openai-chat',
+  'openai-responses',
   'anthropic-messages',
   'google-gemini',
 ]);
@@ -112,11 +113,12 @@ const PORTABLE_PROJECTION_WIRES = new Set<string>([
 /**
  * Second-chance admission: a wire whose contract has no field for one of the
  * portable projections (hosted/custom tool definitions, a reasoning item's
- * prompt-bearing `summary[]`, Responses-only output-shaping controls) is
- * scanned AGAIN with the same projection its executor will render
- * (`degradePortableChatRequest`) — so only a remaining refusal is real. Returns
- * `undefined` when the projection changes nothing, so an unrelated refusal is
- * never re-scanned.
+ * prompt-bearing `summary[]`, output-shaping controls such as the Responses
+ * `include` list or Gemini `thinkingConfig.includeThoughts`) is scanned AGAIN
+ * with the same projection its executor will render
+ * (`degradePortableChatRequest(probe, protocol)`) — so only a remaining refusal
+ * is real. Returns `undefined` when the projection changes nothing, so an
+ * unrelated refusal is never re-scanned.
  */
 function admitsAfterPortableProjection(
   ir: CanonicalRequest,
@@ -128,7 +130,7 @@ function admitsAfterPortableProjection(
     const normalized = stripForeignOpaqueState(protocol === 'openai-responses' ? ir.input : stripResponsesControlsForNonResponses(ir).input, protocol as ProtocolId);
     const base = normalized === ir.input ? ir : { ...ir, input: normalized };
     const probe = protocol === 'openai-responses' ? base : stripResponsesControlsForNonResponses(base);
-    const projection = degradePortableChatRequest(probe);
+    const projection = degradePortableChatRequest(probe, protocol);
     if (projection.request === probe) return undefined;
     const stripCarrierExtensions = protocol === 'openai-chat';
     assertCanonicalRequestSupported(projection.request, protocol as ProtocolId, { stripCarrierExtensions, model });

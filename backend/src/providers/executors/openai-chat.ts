@@ -47,7 +47,7 @@ export class OpenAIChatProvider implements LLMProvider {
   /** One explicit, adapter-owned whitelist feeds both buffered and streaming calls. */
   private payload(request: CanonicalRequest, model: ModelRegistration, stream: boolean): Record<string, unknown> {
     const compat = model.compatibility ?? this.config.compatibility;
-    const chat = irToChatRequest(degradePortableChatRequest(request).request, model.upstreamModel, {
+    const chat = irToChatRequest(degradePortableChatRequest(request, 'openai-chat').request, model.upstreamModel, {
       carrierExtensions: false,
       compatibility: compat,
       model,
@@ -137,8 +137,11 @@ export class OpenAIChatProvider implements LLMProvider {
           get terminated() { return terminated; },
           push(payload) {
             const chunk = payload as ChatCompletionChunk;
-            if (chunk.choices?.some((choice) => choice.finish_reason)) terminated = true;
-            return decoder.push(chunk);
+            const events = decoder.push(chunk);
+            if (chunk.choices?.some((choice) => choice.finish_reason) || events.some((e) => e.type === 'error')) {
+              terminated = true;
+            }
+            return events;
           },
           finish: () => decoder.finish(),
         };

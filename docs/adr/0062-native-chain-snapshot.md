@@ -3,6 +3,7 @@
 - Status: Accepted (implemented)
 - Date: 2026-12-22
 - Amended: 2026-12-24 — visible alignment, loopback and overlay ignore a reminted tool-call id when the name and canonical arguments still match, so plugin replay can restore Responses `encrypted_content`
+- Amended: 2026-12-31 — the step-6 foreign opaque-state strip applies to every wire change, including Chat-shaped plugin wires that never open a snapshot
 - Extends: ADR-0033 (vendor-neutral canonical IR)
 
 ## Context
@@ -31,7 +32,7 @@ A snapshot is enabled only when the normalized inbound wire differs from the
 normalized target wire and both are one of the four native client/upstream
 surfaces (`openai-chat`, `anthropic-messages`, `openai-responses`,
 `google-gemini`). All 4 × 4 cross-protocol directions are covered, including
-Gemini ingress: the path-addressed `/v1beta/models/:modelaction` surface
+Gemini ingress: the path-addressed `/v1beta/models/<model>:<action>` surface (wildcard route `/v1beta/models/*`)
 (`:generateContent`, `:streamGenerateContent`, `alt=sse`) participates in the
 same attach/commit lifecycle as the other client surfaces. Same-protocol traffic
 keeps opaque state on the wire itself and never opens a snapshot; intercepting
@@ -157,6 +158,13 @@ Gateway compression never rewrites the frozen client history or the snapshot;
 the snapshot attaches after compression and maps restored native state onto the
 compressed candidate structurally. Temporary pairing repairs are preserved in the
 candidate output but never enter a snapshot.
+
+Step 6 is independent of snapshot eligibility: snapshot capture is limited to
+the four native surfaces, but any wire change strips opaque state the target
+cannot verify. A Gemini-wire client replaying a `thoughtSignature` on a
+function call against a Chat-shaped plugin model therefore reaches the plugin
+boundary with the signature removed (the call name and arguments stay
+verbatim) instead of failing the strict `openai-chat` gate.
 
 ### 7. Compression and failed candidates
 
@@ -300,5 +308,6 @@ compaction barrier), so a broken or rebased chain has a visible cause.
   `backend/tests/native-chain/native-chain-store.test.ts`,
   `backend/tests/pipeline/native-chain-e2e.test.ts` (full 4 × 4 protocol
   matrix), `backend/tests/surfaces/surface-gemini.test.ts` (Gemini ingress),
-  and `backend/tests/ir/ir-matrix.test.ts` (4 × 4 request, buffered and
-  streaming conversion).
+  `backend/tests/providers/plugin-chat-boundary.test.ts` (signed Gemini
+  tool-call history on a plugin wire), and `backend/tests/ir/ir-matrix.test.ts`
+  (4 × 4 request, buffered and streaming conversion).

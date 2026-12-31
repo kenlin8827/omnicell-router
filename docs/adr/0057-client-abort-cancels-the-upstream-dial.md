@@ -75,6 +75,8 @@ One spelling everywhere — a trailing `signal?: AbortSignal`:
 
 - `ProcessContext.signal` → `executeCandidatePool(opts.signal)` →
   `registry.execute(req, model, ctx, ?, ?, ?, source, signal)` (8th param);
+  in-place retry backoff sleeps inside `executeCandidatePool` also listen to
+  `opts.signal` and wake immediately on client disconnect (2026-12-29);
 - every core executor (anthropic-messages, openai-chat, openai-responses,
   google-gemini, http-json, http-stream) merges it into its internal timeout
   controller via a once `abort` listener — one controller per dial, so client

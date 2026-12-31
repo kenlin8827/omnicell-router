@@ -159,7 +159,7 @@ describe('Client conversation refs — console surface (both ids)', () => {
     retry: {
       enabled: true,
       inplace: { enabled: true, maxAttempts: 1, backoffMs: 10, jitterMs: 5 },
-      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     models: [
       {

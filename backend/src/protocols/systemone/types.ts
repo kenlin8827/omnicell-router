@@ -33,6 +33,14 @@ export interface SystemoneRequest {
   /** Content to evaluate: plain text or structured (object/array) state. */
   state?: unknown;
   questions?: Record<string, SystemoneQuestion>;
+  /**
+   * Gateway-internal opt-in: substitute another model when the named one cannot
+   * answer. A request that NAMES one physical model is served by that model
+   * unless this is `true`, because a named decision is a contract with that
+   * model's judgment, not a request for "some judgment". Never forwarded to a
+   * vendor and never part of the conversion prompt.
+   */
+  failover?: boolean;
   /** Unknown top-level fields are preserved and echoed back where possible. */
   [key: string]: unknown;
 }

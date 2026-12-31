@@ -89,6 +89,10 @@ ledger records `directive_ignored { cause: 'explicit_choice' }`.
   re-pins the session, and never leaks into later turns. On a tier-directive turn the session pin
   is deliberately not followed — otherwise the directive would be a no-op for every established
   session.
+- **Tier vs automatic escalation**: when a tier directive applies (any pin, or a step that moved
+  the tier), the turn's automatic tier-raisers — the context-overflow escalation tail, the
+  lite-lead schema-validation cascade (5A/5B), and cross-tier capability walks — stay off for
+  that turn; the chosen tier is served or fails honestly instead of being overridden.
 - **Effort** baseline = the effective ask already in play: the client's value, else the
   experience-table hit / adopted-judge injection, else the served model's `defaultEffort`. So the step is
   relative to what the turn would otherwise have served — symmetric with the tier axis, which steps

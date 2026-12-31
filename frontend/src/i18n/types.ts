@@ -493,10 +493,10 @@ export interface TranslationDict {
     footerUrlCopied: string;
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
      *  chip's aria-label prefix), sync-off notice, empty-directory line, and
-     *  the chip's word for a pair whose cash balance is used up. */
+     *  the chip's word for a credential whose cash balance is used up. */
     quotaPeekTitle: string;
     quotaPeekOff: string;
-    quotaPeekNoPairs: string;
+    quotaPeekNoCredentials: string;
     quotaPeekBalanceEmpty: string;
     /** The explicit "balance left: {amount}" wording of a funded balance,
      *  carried on the chip's title/aria-label (and the hover panel's row); the
@@ -1036,6 +1036,15 @@ export interface TranslationDict {
     pmAddTitle: string;
     pmEditTitle: string;
     pmDeleteConfirm: string;
+    pmDeleteRefApiKeyAllow: string;
+    pmDeleteRefApiKeyDeny: string;
+    pmDeleteRefCombo: string;
+    pmDeleteRefDefaultModel: string;
+    pmDeleteRefJudge: string;
+    pmDeleteRefSystemone: string;
+    pmDeleteRefTier: string;
+    pmDeleteRefsIntro: string;
+    pmDeleted: string;
     pmPattern: string;
     pmPatternShort: string;
     pmPullSection: string;
@@ -1199,7 +1208,7 @@ export interface TranslationDict {
     credentialNotRoutableTip: string;
     credentialSuspectTip: string;
     credentialSuspectBadge: string;
-    credentialOpenPairs: string;
+    credentialOpenModelBreakers: string;
     /** Per-credential quota tracking badge — display-only, never
      *  gates routing. */
     quotaLeft: string;
@@ -1256,6 +1265,8 @@ export interface TranslationDict {
     credentialLimitsCleared: string;
     credentialLimitsWindows: string;
     credentialLimitsRetryIn: string;
+    /** A credential × model subject cooled by an upstream 429, with no local rule involved. */
+    credentialLimitsCooldown: string;
     credentialSuspectCleared: string;
     credentialSuspectNone: string;
     reasonGeneric: string;
@@ -1291,7 +1302,6 @@ export interface TranslationDict {
     thInput: string;
     thOutput: string;
     thCapabilities: string;
-    thSource: string;
     badgeReasoning: string;
     badgeToolCall: string;
     /** Hint shown under the effort ladder when reasoning is explicitly off. */
@@ -1402,6 +1412,16 @@ export interface TranslationDict {
     tripFailed: string;
     tripReasonPlaceholder: string;
     tripCancel: string;
+    /** Trip dialog title (scope + reason + cooldown form). */
+    tripDialogTitle: string;
+    /** Trip dialog field label over the scope Combobox. */
+    tripScopeLabel: string;
+    /** Trip dialog blast-radius preview: {n} = model × credential cards covered. */
+    tripBlastRadius: string;
+    /** Trip dialog field label over the cooldown preset group. */
+    tripDurationLabel: string;
+    /** Trip dialog confirm button. */
+    tripConfirm: string;
     catQuota: string;
     catAuth: string;
     catRate: string;
@@ -1411,34 +1431,34 @@ export interface TranslationDict {
     catUnknown: string;
     /** Scope-aware manual trip / reset. */
     scopeModel: string;
-    scopeCredential: string;
-    scopePair: string;
+    scopeProviderCredential: string;
+    scopeModelCredential: string;
     scopeProvider: string;
     tripScopeTip: string;
     tripScopeSuccess: string;
     resetScope: string;
     resetScopeSuccess: string;
     resetScopeNone: string;
-    resetCredentialConfirmTitle: string;
-    resetCredentialConfirmDesc: string;
+    resetProviderCredentialConfirmTitle: string;
+    resetProviderCredentialConfirmDesc: string;
     resetProviderConfirmTitle: string;
     resetProviderConfirmDesc: string;
     /** The (model × credential) matrix grid. */
     singlePoint: string;
     singlePointTip: string;
-    resetPairSuccess: string;
-    pairSplit: string;
-    pairTrippedSub: string;
+    resetModelCredentialSuccess: string;
+    modelCredentialSplit: string;
+    modelCredentialTrippedSub: string;
     providerFilter: string;
     modelFilter: string;
     credentialFilter: string;
-    noPairRecords: string;
+    noModelCredentialRecords: string;
     unmatchedHint: string;
     configKey: string;
     keyHashBadge: string;
     modelLevel: string;
     resetModelLevel: string;
-    resetCredentialScope: string;
+    resetProviderCredentialScope: string;
     resetProviderScope: string;
     resetModelScopeSuccess: string;
     emptyMatrix: string;
@@ -1490,8 +1510,8 @@ export interface TranslationDict {
     countedTip: string;
     pBlast: string;
     rScopeAuto: string;
-    rScopePair: string;
-    rScopeCredential: string;
+    rScopeModelCredential: string;
+    rScopeProviderCredential: string;
     rScopeModel: string;
     rScopeProvider: string;
     markSuspect: string;
@@ -1582,11 +1602,23 @@ export interface TranslationDict {
     clsTriggerClient: string;
     clsTriggerServer: string;
     clsTriggerUnknown: string;
-    /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote/clsModelScopeNote interpolate a {scope} label. */
     clsHostNote: string;
-    clsCredNote: string;
+    clsProviderCredentialNote: string;
+    clsModelScopeNote: string;
     clsClientNote: string;
     clsToggle: string;
+    /** Escalation: a plain 429 cools the model×credential subject; the
+     *  credential is only reached when one key is throttled across distinct
+     *  models in the window. Renders as one sentence:
+     *  "and escalate → after [3] different models throttled / within [2m]
+     *  / cool the credential for [1m]". */
+    escalateToggle: string;
+    escalateAfter: string;
+    escalateModels: string;
+    escalateWithin: string;
+    escalateCooldown: string;
+    escalateTip: string;
   };
   usage: {
     sessionTitle: string;
@@ -1692,6 +1724,9 @@ export interface TranslationDict {
     boundCredentialTip: string;
     copiedSessionId: string;
     copiedPrompt: string;
+    /** Tooltip / accessible label of the micro-badge on the session title
+     *  line: the conversation's opening user prompt. */
+    promptBadgeTip: string;
     /** Toast after copying the client-minted conversation id (alias half). */
     copiedClientRef: string;
     /** Tooltip on the client conversation id under the gateway session id. */
@@ -1812,6 +1847,78 @@ export interface TranslationDict {
     compressionSkipped: string;
     /** Per-request tooltip: caveman prompt level injected. */
     compressionCaveman: string;
+    /** Session row/card action: context breakdown dialog (structural sections of the latest stored request). */
+    openContext: string;
+    /** Dialog title of the context breakdown. */
+    contextTitle: string;
+    /** Hover tip on `model · #turnIndex`: which conversation turn the shown request belongs to. */
+    contextTurnTip: string;
+    /** Hover tip when the request carries no user prompt (turnIndex is null). */
+    contextTurnNoneTip: string;
+    /** Headline: provider-reported prompt tokens against the served model's window. */
+    contextUsedOf: string;
+    /** Headline when the model declares no context window: usage only. */
+    contextUsedOnly: string;
+    /** Headline when no provider usage was recorded for the request. */
+    contextNoUsage: string;
+    /** Remaining tokens before the declared window is full. */
+    contextFree: string;
+    /** Breakdown row label: system prompt (instructions + system messages). */
+    contextCategorySystem: string;
+    /** Breakdown row label: user and developer messages. */
+    contextCategoryUserMessages: string;
+    /** Breakdown row label: assistant messages. */
+    contextCategoryAssistantMessages: string;
+    /** Breakdown row label: reasoning / thinking items. */
+    contextCategoryThinking: string;
+    /** Breakdown row label: tool call items. */
+    contextCategoryToolCalls: string;
+    /** Breakdown row label: tool result items. */
+    contextCategoryToolResults: string;
+    /** Breakdown row label: tool definitions. */
+    contextCategoryTools: string;
+    /** Breakdown row label: other canonical items (compaction, references). */
+    contextCategoryOther: string;
+    /** Tool-result child label when the result names no observed tool call. */
+    contextToolUnknown: string;
+    /** Tool-definition child label: function tools. */
+    contextToolTypeFunction: string;
+    /** Tool-definition child label: custom tools. */
+    contextToolTypeCustom: string;
+    /** Tool-definition child label: built-in tools. */
+    contextToolTypeBuiltin: string;
+    /** Tool-definition child label: extension tools. */
+    contextToolTypeExtension: string;
+    /** Footnote: total estimated section size. */
+    contextEstimatedTotal: string;
+    /** Footnote: how section estimates are derived. */
+    contextEstimatedNote: string;
+    /** Footnote: the request was compressed by the gateway, so usage and sections differ in basis. */
+    contextCompressedNotice: string;
+    /** Footnote: media parts excluded from the text estimate. */
+    contextMediaNote: string;
+    /** Dialog state: the session has no snapshot transcript. */
+    contextNoTranscript: string;
+    /** Dialog state: loading context breakdown failed. */
+    contextLoadFailed: string;
+    /** Table column: structural section name. */
+    contextColSection: string;
+    /** Table column: estimated tokens for the section. */
+    contextColTokens: string;
+    /** Table column: share of the estimated prompt total. */
+    contextColShare: string;
+    /** Table column: share of the served model's context window. */
+    contextColWindow: string;
+    /** Stat tile label: client context compactions observed in the session. */
+    contextCompactions: string;
+    /** Stat tile tooltip: what the compaction count means. */
+    contextCompactionsTip: string;
+    /** Stat tile label: gateway compression stages applied across the session. */
+    contextCompressions: string;
+    /** Stat tile tooltip: what the gateway compression count means. */
+    contextCompressionsTip: string;
+    /** Stat tile detail: per-stage hit counts. */
+    contextCompressionStages: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
@@ -1861,11 +1968,14 @@ export interface TranslationDict {
     msgInterruptedCount: string;
     msgRevertedCount: string;
     handoffTitle: string;
+    handoffStatMessages: string;
+    handoffStatMedia: string;
     handoffDirPlaceholder: string;
     handoffHint: string;
     handoffRunFork: string;
     handoffRunCompact: string;
     handoffRunTrim: string;
+    handoffMigrate: string;
     handoffModeMenuTip: string;
     handoffRunning: string;
     handoffDone: string;
@@ -1941,7 +2051,7 @@ export interface TranslationDict {
     colCached: string;
     colCost: string;
     colMs: string;
-    thSessionId: string;
+    thSession: string;
     thApps: string;
     /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: string;
@@ -1959,7 +2069,7 @@ export interface TranslationDict {
     daysTodayTip: string;
     days7Tip: string;
     days30Tip: string;
-    /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
+    /** Session model field label: the last model that actually served the session (execution view — no pin semantics). */
     thCurrent: string;
     thTier: string;
     tierNameLite: string;
@@ -2133,6 +2243,12 @@ export interface TranslationDict {
     eventsEmpty: string;
     filterEmpty: string;
     windowsEmpty: string;
+    windowsFilterEmpty: string;
+    winRuleAll: string;
+    winStateAll: string;
+    winStateAtCap: string;
+    winStateNear: string;
+    winStateIdle: string;
     atCap: string;
     colTime: string;
     colDirection: string;
@@ -2143,8 +2259,17 @@ export interface TranslationDict {
     colDetail: string;
     colUsed: string;
     colFill: string;
+    colNote: string;
+    /** Live-windows Note column: inbound API-key cap (429 on excess). */
+    windowNoteInbound: string;
+    /** Live-windows Note column: outbound credentials-overlay cap. */
+    windowNoteOutbound: string;
+    /** Live-windows Note column: credential × model subject cap. */
+    windowNoteModel: string;
+    /** Live-windows Note column: cooldown-only subject row (no window math). */
+    windowNoteCooldown: string;
     fmtKey: string;
-    /** {n} slots receive a fmtLatency duration label ("12s"), not raw ms. */
+    /** `{n}` is a localized duration label (duration.* — "12s" / "12 秒"), not raw ms. */
     noteGraceExhausted: string;
     noteGraceWait: string;
     noteKeepBound: string;
@@ -2156,14 +2281,37 @@ export interface TranslationDict {
     resetConfirmDesc: string;
     resetDone: string;
     resetFailed: string;
-    upstream429Cooldown: string;
+    resetFiltered: string;
+    resetFilteredConfirmTitle: string;
+    resetFilteredConfirmDesc: string;
+    resetFilteredDone: string;
+    resetFilteredPartial: string;
+    deleteRule: string;
+    deleteRuleConfirmTitle: string;
+    deleteRuleConfirmDesc: string;
+    deleteRuleDone: string;
+    deleteRuleFailed: string;
+    upstreamThrottleCooldown: string;
+    throttleBadge: string;
+    /** Rule dimension words — the countable ids ("requests" / "tokens" /
+     *  "costUsd") the backend echoes in rule labels ("1m/requests"). */
+    countableRequests: string;
+    countableTokens: string;
+    countableCost: string;
+    /** Rule label shape: the localized window duration and dimension word. */
+    ruleShape: string;
   };
-  /** Model-call failure observability page: per-(model × credential) pair
-   *  aggregation strip + the failure_events ledger (serving + decision emitters). */
+  /** Model-call failure observability page: per model × credential aggregation
+   *  strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    detailBreakerVerdict: string;
+    detailBreakerWhy: string;
+    tripBasisClassifier: string;
+    tripBasisRule: string;
+    tripBasisEscalation: string;
     overviewTab: string;
     eventsTitle: string;
-    byPairTitle: string;
+    byModelCredentialTitle: string;
     shownOf: string;
     autoRefresh: string;
     autoHint: string;
@@ -2235,20 +2383,20 @@ export interface TranslationDict {
     refreshNow: string;
     autoRefresh: string;
     autoRefreshHint: string;
-    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+    /** Tooltip/aria of the per-card refresh: sync THIS credential only.
      *
      *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
      *  console's health-check vocabulary (breaker half-open probes, model test,
      *  node latency), and the backend mechanism name `QuotaProber` stays
      *  internal — the UI must not spend the same word on two different things. */
-    refreshPair: string;
-    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
+    refreshCredential: string;
+    /** Toast after a manual refresh finished: `{n}` credentials synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
     refreshDone: string;
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
     refreshPartial: string;
-    /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
+    /** Toast when a provider's 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: string;
     /** Toast when another cycle (tick or a second refresh) held the slot past
      *  the request budget — nothing was synced this time. */
@@ -2260,30 +2408,30 @@ export interface TranslationDict {
     /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: string;
     searchPlaceholder: string;
-    pairsEmpty: string;
-    /** Pair identity for a provider that logs in through the machine CLI, not an OCR key. */
+    credentialsEmpty: string;
+    /** Credential identity for a provider that logs in through the machine CLI, not an OCR key. */
     cliLogin: string;
     /** Status segmented control next to the search: healthy (default —
-     *  hides sync-failed pairs), failed only, or everything. */
+     *  hides sync-failed credentials), failed only, or everything. */
     filterOk: string;
     filterFailed: string;
     filterAll: string;
-    /** Summary strip chips: covered-pair count, nearly-drained window count,
-     *  and the earliest upcoming window reset. (Failed-sync pairs are counted
+    /** Summary strip chips: covered-credential count, nearly-drained window
+     *  count, and the earliest upcoming window reset. (Failed-sync credentials are counted
      *  on the status segment's filterFailed, not repeated here.) */
-    sumPairs: string;
+    sumCredentials: string;
     sumLow: string;
     sumNextReset: string;
     /** Badge words. `probed` is the backend badge STATE name; the wording is
-     *  "synced" (see `refreshPair`). */
+     *  "synced" (see `refreshCredential`). */
     stateProbed: string;
     stateDeclared: string;
     stateUnverified: string;
     stateStale: string;
-    /** State word for a covered pair whose last attempt has a recorded
+    /** State word for a covered credential whose last attempt has a recorded
      *  verdict (never "unverified" — that word means "not tried yet"). */
     stateFailed: string;
-    /** A covered pair with no numbers and no failure record. */
+    /** A covered credential with no numbers and no failure record. */
     neverProbed: string;
     /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: string;
@@ -2686,7 +2834,6 @@ export interface TranslationDict {
     starsHint: string;
     detailOpen: string;
     detailLoading: string;
-    detailChannel: string;
     detailCatalog: string;
     detailNoReadme: string;
     detailOpenExternal: string;
@@ -2898,6 +3045,10 @@ export interface TranslationDict {
     railCount: string;
     railAria: string;
     railUndetected: string;
+    /** Rail section header: harnesses whose CLI is present on this machine. */
+    railInstalled: string;
+    /** Rail section header: harnesses whose CLI is absent here (kept for deep links, not targets). */
+    railNotInstalled: string;
     sourceCountAria: string;
     railFilter: string;
     railNoMatch: string;
@@ -3025,6 +3176,8 @@ export interface TranslationDict {
     /** Roster layout toggle: tile grid. */
     viewCard: string;
     configPath: string;
+    /** Detail-card note on roster rows that carry no setup hook (read-only). */
+    metadataOnlyNote: string;
     /** Cursor owns launcher scripts, not a config file: the card lists every
      *  launcher path (primary + CLI) under this label. */
     launcherPaths: string;
@@ -3080,6 +3233,8 @@ export interface TranslationDict {
     zcodeHint: string;
     /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: string;
+    /** Gemini CLI: the model list lands in settings.json's native model registry (/model dialog). */
+    geminiCliHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
     versionMissing: string;
@@ -3165,6 +3320,8 @@ export interface TranslationDict {
     warnProxyNotRunning: string;
     /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
     warnIdeTruststoreReadonly: string;
+    /** Hook exclusivity: enabling this mode removed the previous sibling hook. */
+    warnExclusiveTeardown: string;
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: string;
     vscodeSecretTitle: string;
@@ -3329,13 +3486,14 @@ export interface TranslationDict {
     menuStyleFlat: string;
     menuStyleHint: string;
     menuRailLabels: string;
-    menuRailLabelsHint: string;
     menuDensity: string;
     menuDensityHint: string;
     menuCollapsible: string;
     menuCollapsibleHint: string;
     menuLocalGroup: string;
     menuLocalGroupHint: string;
+    menuContextMenu: string;
+    menuContextMenuHint: string;
     menuStorageHint: string;
     netTitle: string;
     port: string;
@@ -3386,6 +3544,16 @@ export interface TranslationDict {
     sysoneModelLabel: string;
     sysoneModelUnset: string;
     sysoneModelHint: string;
+    sysoneTimeoutLabel: string;
+    sysoneTimeoutHint: string;
+    navRetry: string;
+    retryTitle: string;
+    failoverWindowLabel: string;
+    failoverWindowHint: string;
+    inplaceRetriesLabel: string;
+    inplaceRetriesHint: string;
+    retryBackoffLabel: string;
+    retryBackoffHint: string;
     sysoneProbeOk: string;
     sysoneProbeFail: string;
     navDefaults: string;
@@ -5192,6 +5360,15 @@ export interface TranslationDict {
     judgeModelHint: string;
     judgeModelEffective: string;
     judgeModelUnset: string;
+    /** The resolved candidate chain (backend `providers/decider-candidates.ts`):
+     *  shown because a combo or a tier alias is a LIST, never a single blind
+     *  pick. Health only reorders the chain — an unhealthy candidate is tried
+     *  last, so it appears here marked, never missing. */
+    judgeChain: string;
+    judgeChainDown: string;
+    /** Tail marker when the chain is longer than the strip names (a tier alias
+     *  can stand for forty-odd pool members). */
+    judgeChainMore: string;
     judgeTimeoutLabel: string;
     judgeTimeoutHint: string;
     decisionLastFail: string;
@@ -6620,5 +6797,18 @@ export interface TranslationDict {
     installSuccess: string;
     installNoHosts: string;
     paramCount: string;
+  };
+  /** Console-wide right-click menu (components/GlobalContextMenu.tsx). */
+  contextMenu: {
+    /** Accessible name of the menu. */
+    label: string;
+    /** Menu item: return to the previous console page. */
+    back: string;
+    /** Menu item: reload the console page. */
+    reload: string;
+    /** Menu item: print the current page. */
+    print: string;
+    /** Menu item: copy the selected text to the clipboard. */
+    copy: string;
   };
 }

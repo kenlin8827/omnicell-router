@@ -118,7 +118,8 @@ describe('Native Plugin Installation & Source Verification (github | npm)', () =
     });
     expect(result.ok).toBe(true);
     expect(executed).toHaveLength(1);
-    expect(executed[0].command).toBe('agy');
+    // `agy` resolves from PATH or its known install/updater home; the vendor command name is `agy`.
+    expect(path.basename(executed[0].command)).toMatch(/^agy(\.(exe|cmd|bat|com))?$/i);
     expect(executed[0].args).toEqual(['plugin', 'install', 'https://github.com/postmanlabs/postman-plugin']);
   });
 

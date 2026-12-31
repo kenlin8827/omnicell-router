@@ -7,11 +7,11 @@
 import type { WorkProfile } from './api';
 
 /**
- * The pair identity of a provider's OWN login on the quota page. Mirrors backend
+ * The quota identity of a provider's OWN login on the quota page. Mirrors backend
  * `quota/cli-login.ts#CLI_LOGIN_QUOTA_PREFIX`. A literal here would be a drift twin:
  * the row would silently stop being labelled the moment the backend spelling moved.
  */
-export const CLI_LOGIN_PAIR_PREFIX = 'cli-login';
+export const CLI_LOGIN_QUOTA_PREFIX = 'cli-login';
 
 /** `requestCapture.maxBodyBytes` backend default (16 MB per body). */
 export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
@@ -78,6 +78,27 @@ export const DEFAULT_LOCAL_RUN_PORT = 4800;
  *  Once a plan lands, `LocalPlanResponse.ctxLadder` is the source and this
  *  copy is never read again. Update both copies in the same commit. */
 export const LOCAL_CTX_LADDER = [8192, 16384, 32768, 65536, 131072] as const;
+
+/** Virtual-model declared context windows — mirrors backend `VIRTUAL_CONTEXT_WINDOWS`
+ *  (`backend/src/providers/virtual-meta.ts`, ADR-0041). Update both copies in the
+ *  same commit; client-setup pickers read this instead of re-typing the numbers. */
+export const VIRTUAL_CONTEXT_WINDOWS = {
+  lite: 128_000,
+  plus: 200_000,
+  pro: 400_000,
+  ultra: 1_000_000,
+} as const;
+
+/** Client setup's default context-window override when the operator has not picked
+ *  one: the plus rung (200K), matching `auto`'s declared window (ADR-0041). Shared
+ *  by the roster picker and the setup payload so the two cannot drift. */
+export const DEFAULT_CLIENT_CONTEXT_WINDOW = VIRTUAL_CONTEXT_WINDOWS.plus;
+
+/** Context-window value older console builds sent for the untouched picker
+ *  (`256K (default)`); normalized to the current default on read so it does not
+ *  masquerade as an explicit override (ADR-0041). Mirrors backend
+ *  `PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT` (backend/src/config/defaults.ts). */
+export const PREVIOUS_CLIENT_CONTEXT_WINDOW_DEFAULT = 262_144;
 
 /** Live poll cadence of the run board — mirrors backend `MACHINE_TICK_MS`
  *  (backend/src/local/machine-stats.ts), which samples the host on this beat
@@ -161,19 +182,27 @@ export const DEFAULT_DEV_CONSOLE_PORT = 5173;
  *  the health prober and the quota prober). */
 export const DEFAULT_PROBE_INTERVAL_MS = 60_000;
 
-/** Longest 429 Retry-After wait the in-place retry path may sleep out — mirrors
+/** Longest rate-limit Retry-After wait the in-place retry path may sleep out — mirrors
  *  backend `DEFAULT_MAX_RATE_LIMIT_WAIT_MS` (backend/src/resilience/circuit-breaker.ts).
  *  The breaker's hard/counted boundary borrows it (trip.rateLimit.hardTripAboveMs). */
-export const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 2000;
+export const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
-/** Floor of any Retry-After-derived 429 cooldown — mirrors backend
+/** Floor of any Retry-After-derived rate-limit cooldown — mirrors backend
  *  `RATE_LIMIT_MIN_COOLDOWN_MS` (backend/src/resilience/circuit-breaker.ts). */
 export const RATE_LIMIT_MIN_COOLDOWN_MS = 1000;
 
-/** Cap of the no-Retry-After 429 counted floor — mirrors backend
+/** Cap of the no-Retry-After rate-limit counted floor — mirrors backend
  *  `RATE_LIMIT_NO_RETRY_AFTER_CAP_MS` (backend/src/resilience/circuit-breaker.ts).
  *  The effective floor is `min(this, initialCooldownMs)`. */
 export const RATE_LIMIT_NO_RETRY_AFTER_CAP_MS = 60_000;
+
+/** Plain-429 escalation defaults (`circuitBreaker.rules.trip.rateLimit.escalate`) —
+ *  mirror backend `RATE_LIMIT_ESCALATION_DISTINCT_MODELS` / `_WINDOW_MS` / `_COOLDOWN_MS`
+ *  (backend/src/resilience/circuit-breaker.ts). Distinct models of ONE credential
+ *  throttled inside the window widen the trip to the whole credential row. */
+export const RATE_LIMIT_ESCALATION_DISTINCT_MODELS = 3;
+export const RATE_LIMIT_ESCALATION_WINDOW_MS = 120_000;
+export const RATE_LIMIT_ESCALATION_COOLDOWN_MS = 60_000;
 
 /** Upper bound for a per-credential spread weight — mirrors backend
  *  `CREDENTIAL_WEIGHT_MAX` (backend/src/config/defaults.ts). Integers >= 1;
@@ -268,6 +297,32 @@ export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
 
+/** `systemone.timeoutMs` backend default (the whole decision chain's budget, =
+ *  the inbound request bound) — mirrors `DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS`
+ *  (backend/src/config/defaults.ts). */
+export const DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS = 300_000;
+/** Mirrors backend `SYSTEMONE_CHAIN_TIMEOUT_MIN_MS` / `SYSTEMONE_CHAIN_TIMEOUT_MAX_MS`:
+ *  the range the console offers and the surface clamps a typed value into. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MIN_MS = 250;
+export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 900_000;
+
+/** `retry.failover.windowMs` backend default (failover polling window per
+ *  request) — mirrors `DEFAULT_FAILOVER_WINDOW_MS`
+ *  (backend/src/config/defaults.ts). Update both in the same commit. */
+export const DEFAULT_FAILOVER_WINDOW_MS = 180_000;
+export const FAILOVER_WINDOW_MIN_MS = 1_000;
+export const FAILOVER_WINDOW_MAX_MS = 900_000;
+
+/** `retry.inplace.maxAttempts` backend default (extra retries on one
+ *  candidate) — mirrors `DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS`. */
+export const DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS = 2;
+export const INPLACE_RETRY_MAX_ATTEMPTS_MAX = 10;
+
+/** `retry.inplace.backoffMs` backend default — mirrors
+ *  `DEFAULT_INPLACE_RETRY_BACKOFF_MS` / `INPLACE_RETRY_BACKOFF_MAX_MS`. */
+export const DEFAULT_INPLACE_RETRY_BACKOFF_MS = 200;
+export const INPLACE_RETRY_BACKOFF_MAX_MS = 10_000;
+
 /** Observation-plane retention (requestCapture / tracePersist / sessionSnapshots)
  *  backend factory default — mirrors `DEFAULT_RETENTION_DAYS`
  *  (backend/src/config/defaults.ts). Update both in the same commit. */
@@ -275,7 +330,7 @@ export const DEFAULT_RETENTION_DAYS = 30;
 
 /** `tracePersist.maxTotalMB` backend default — mirrors
  *  `DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB` (backend/src/config/defaults.ts). */
-export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 3072;
 
 /** The protocol a provider def dials when it declares none — mirrors
  *  `DEFAULT_PROTOCOL` / `DEFAULT_PROTOCOLS` (backend/src/providers/protocols-field.ts,

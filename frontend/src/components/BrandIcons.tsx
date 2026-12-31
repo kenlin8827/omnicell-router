@@ -63,11 +63,9 @@ import React from 'react';
  * vendor's own artwork instead of a theme-tinted silhouette:
  *   claude.color.svg — Claude starburst in Anthropic's #D97757.
  *   dsh.color.svg — DeepSeek whale in the vendor's #4D6BFE.
- *   omp / openclaw / antigravity / amp / gemini-cli `.color.svg` — the vendors'
+ *   omp / openclaw / antigravity / gemini-cli `.color.svg` — the vendors'
  *   own favicon/app-icon artwork (omp.sh's gradient tile, openclaw.ai's lobster,
- *   antigravity.google's mark, ampcode.com's green tile, Google Gemini's
- *   multicolor sparkle). amp's earlier simple-icons glyph was the AMP-HTML
- *   circle — a different product — and is replaced, not kept as a fallback.
+ *   antigravity.google's mark, Google Gemini's multicolor sparkle).
  *   kimi.color.svg — Kimi's own favicon: black tile, white K, brand-blue
  *   (#1783FF) dot; the earlier generic crescent moon was not the vendor mark.
  *   zcode.color.svg — ZCode's favicon (zcode.z.ai/favicon-192x192.png,
@@ -76,10 +74,24 @@ import React from 'react';
  *   the vector source of icon-128.png): dark rounded tile, cream mark, orange ear.
  *     The earlier monochrome cat-ear mark was only the in-app brand glyph, not
  *     the extension's app icon.
+ *   qwen-code.color.svg — LobeHub's Qwen monogram filled with Qwen's brand blue
+ *   #082DFF (qwen.ai / qwen-code-docs official favicon); the monochrome
+ *   currentColor version was the wrong palette.
+ *   free-code.color.svg — the Freecode brand mark
+ *   (https://freecode.sh/brand/chromatic/mark.svg, "Freecode upright shell on
+ *   Crisp plates"). The earlier green "F" was Free.ai's favicon — a different
+ *   product.
  * The remaining client marks ARE monochrome in the vendor's own identity
  * (ChatGPT/Codex, Cursor, Grok/xAI, OpenCode, Pi, Cline, Windsurf, Factory,
  * Zed), so they stay `<name>.svg` and follow currentColor — inventing a color
  * would stop matching the official mark.
+ * kilocode / goose / roocode / xiaomimimo marks (kilo-code.svg, goose.svg,
+ * roo-code.svg, mimocode.svg) are LobeHub's icon paths
+ * (https://github.com/lobehub/lobe-icons, MIT). crush.color.svg is the heart
+ * from Crush's official docs logo (https://crush.charm.land/logo_dark.svg).
+ * minimax-code.color.svg is LobeHub's MiniMax color mark
+ * (https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/minimax-color.svg,
+ * MIT), used for MiniMax Code.
  */
 const BRAND_SVGS: Record<string, string> = {};
 for (const [file, raw] of Object.entries(

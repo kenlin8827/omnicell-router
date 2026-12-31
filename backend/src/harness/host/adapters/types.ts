@@ -7,17 +7,17 @@ import type { McpLaunch } from '../../spi.js';
  * (ADR-0015 §D3 R3, §D8.8).
  *
  * WHY capabilities instead of one fat `HarnessHost` with `list/install/uninstall × skill|mcp|ext`:
- * the capability matrix is wildly asymmetric. In the current catalog sixteen hosts have a skills
+ * the capability matrix is wildly asymmetric. In the current catalog fourteen hosts have a skills
  * location, EIGHT have a verified MCP landing (four file merges: opencode, pi, omp, kimi; four
- * CLI-materialized: claude, codex, grok, openclaw) and ELEVEN have a verified plugin landing (any
- * declared write path: local config, subprocess or marketplace chain). A nine-method flat interface would be 162
+ * CLI-materialized: claude, codex, grok, openclaw) and TWELVE have a verified plugin landing (any
+ * declared write path: local config, subprocess or marketplace chain). A nine-method flat interface would be 144
  * slots of which ~120 are `throw new Error('unsupported')`, and a caller still cannot tell "this
  * host cannot do MCP" from "this host forgot to implement it". Capability interfaces make absence a
  * TYPE fact, not a runtime throw.
  *
  * WHY installation verbs are NOT here: install/uninstall are one pipeline — plan → confirm → apply →
  * ledger → claims (ADR-0015 gates 2/3) — implemented once per KIND in `writers/`, not once per host.
- * An adapter that owned `installPlugin` would either duplicate that pipeline eighteen times or
+ * An adapter that owned `installPlugin` would either duplicate that pipeline sixteen times or
  * become a forwarder. The split is: **the adapter answers WHERE, the writer answers HOW.**
  *
  * WHY skills are not a host capability at all: a skill lands in a DIRECTORY, and one directory is
@@ -194,13 +194,6 @@ export interface HostAdapter {
    * a source registered with it is scanned inside that directory only.
    */
   readonly extensionDir?: string;
-  /**
-   * Install-presence markers: how the console answers "is this runtime on this machine". Either
-   * marker suffices — the executable on PATH or its config directory on disk. A host whose
-   * runtime reads a skills directory is ALSO present once that directory exists (a runtime may
-   * keep its skills tree after the executable is gone, and its rows must stay manageable).
-   */
-  readonly presence?: HostPresence;
   /** Verified plugin landing (any declared write path, base.ts). */
   hasPluginLanding?(): boolean;
   /**
@@ -211,14 +204,6 @@ export interface HostAdapter {
    *  inventory and uninstall disagree about where the copy lives.
    */
   supportedScopes(kind: HarnessKind): readonly HarnessScope[];
-}
-
-/** One way to detect an installed runtime; `dir` is an absolute path. */
-export interface HostPresence {
-  /** Executable name probed on PATH (extensionless; the probe adds platform suffixes). */
-  command?: string;
-  /** The runtime's config/agent directory, e.g. `~/.claude`. */
-  dir?: string;
 }
 
 /** Where a host's skills land: one directory per scope, relocated by the host's env root when set. */
@@ -307,7 +292,7 @@ export type McpRuntimeStatus = 'connected' | 'pending' | 'disabled' | 'needs_aut
  * and removal runs the runtime's own remove verb.
  */
 export interface McpCliSpec {
-  /** The host's own CLI executable (the presence command). */
+  /** The host's own CLI executable (run through the runtime metadata for its path). */
   command: string;
   /** argv for ADDING one server. The launch is validated and the name grammar-checked before this runs. */
   addArgs(launch: McpLaunch, name: string, scope: HarnessScope): { ok: true; args: string[] } | { ok: false; reason: string };

@@ -3,6 +3,7 @@
 - 状态：已采纳（已实现）
 - 日期：2026-12-22
 - 修订：2026-12-24 — 名称与规范参数仍一致时，可见对齐、回环证明与 overlay 忽略被重铸的 tool-call id，插件回放才能还原 Responses `encrypted_content`
+- 修订：2026-12-31 — 第 6 步的外来不透明状态剥离适用于每次线型切换，包括从不开启快照的 Chat 形态插件线型
 - 扩展：ADR-0033（厂商无关规范 IR）
 
 ## 背景
@@ -123,6 +124,11 @@ Responses 保留判断使用原始客户端的 `store !== false` 且不存在
 网关压缩永不改写冻结的客户端历史或快照；快照在压缩之后附加，并以结构化方式把恢复的
 原生状态映射到压缩后的候选上。临时配对修复保留在候选输出中，但绝不进入快照。
 
+第 6 步独立于快照资格：快照只覆盖四种原生接入面，但任何线型切换都会剥离目标无法验证的
+不透明状态。因此 Gemini 线型客户端在函数调用上回放 `thoughtSignature` 访问 Chat 形态的
+插件模型时，签名在进入插件边界前被移除（调用名与参数原样保留），而不是在严格的
+`openai-chat` 校验处失败。
+
 ### 7. 压缩与失败候选
 
 Headroom 接收的会话键由
@@ -225,5 +231,6 @@ Responses → Anthropic → Responses 的路径无需第二套机制就能保留
 - 回归面：`backend/tests/native-chain/native-chain.test.ts`、
   `backend/tests/native-chain/native-chain-store.test.ts`、
   `backend/tests/pipeline/native-chain-e2e.test.ts`（完整 4 × 4 协议矩阵）、
-  `backend/tests/surfaces/surface-gemini.test.ts`（Gemini 入站）与
+  `backend/tests/surfaces/surface-gemini.test.ts`（Gemini 入站）、
+  `backend/tests/providers/plugin-chat-boundary.test.ts`（插件线型上的 Gemini 签名工具调用历史）与
   `backend/tests/ir/ir-matrix.test.ts`（4 × 4 请求、缓冲与流式转换）。

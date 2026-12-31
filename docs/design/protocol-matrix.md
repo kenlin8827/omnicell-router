@@ -4,7 +4,7 @@ Status: implemented for the built-in protocols listed here. The executable tests
 
 ## 1. Conversion coverage
 
-Northbound: OpenAI Chat Completions (`openai-chat`), OpenAI Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`), and the path-addressed Google Gemini surface (`google-gemini`; `/v1beta/models/:modelaction`, `:generateContent` / `:streamGenerateContent`, `alt=sse`). Southbound: those same four protocols. Every hop is `client protocol -> Canonical IR -> provider protocol`; responses and streams take the reverse path through the same IR.
+Northbound: OpenAI Chat Completions (`openai-chat`), OpenAI Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`), and the path-addressed Google Gemini surface (`google-gemini`; route `/v1beta/models/*`, `<model>` single-segment or raw/percent-encoded multi-segment `provider/model`, `:generateContent` / `:streamGenerateContent`, `alt=sse`). Southbound: those same four protocols. Every hop is `client protocol -> Canonical IR -> provider protocol`; responses and streams take the reverse path through the same IR.
 
 | Dimension | Exhaustive set | Cases | Executable proof |
 | --- | --- | ---: | --- |
@@ -116,7 +116,7 @@ the console's session rows, cards, summary and per-request detail.
 | Client SSE + native upstream SSE | Decode once upstream, relay each IR event, encode once for the client. The registry accumulates the same event objects for usage/accounting. |
 | Slow client | Both node transports await `drain`; production does not enqueue an unbounded frame history. |
 | Cancellation | Early iterator exit cancels the upstream body. Normal disconnect handling still drains terminal usage where the relay contract requires it. |
-| Commit point | After headers/first SSE byte, do not retry or append a JSON error terminal; close without a second terminal response. |
+| Commit point | After headers/first SSE byte, do not retry or append a JSON error terminal; emit a protocol-native SSE error frame preserving the canonical code (protected by a top-of-encode terminal latch) and close without `[DONE]` or a synthetic `finish_reason`. |
 | Total/idle timeouts | Defaults: buffered 30 min; stream total 60 min; stream idle 5 min. Provider config can override them. |
 | Semantic accumulation | 32 MiB character cap across accumulated text/tool/reasoning data. |
 | SSE parser | 32 MiB cap for one unterminated frame/data payload; a large network chunk containing complete small frames is valid. |
@@ -169,7 +169,7 @@ Live checks are not part of ordinary CI evidence until they have actually run ag
 
 ## 8. Explicit boundaries and remaining work
 
-- Gemini is available as both an upstream carrier and a gateway ingress surface: the path-addressed `/v1beta/models/:modelaction` route accepts `:generateContent` and `:streamGenerateContent` (case-insensitive, with `alt=sse` and body `stream` supported), and is registered in the surface table for detection and metering. Other Gemini APIs (token counting, context-cache management) and explicit proxy forwarding outside the gateway protocol surfaces follow their own routing policy.
+- Gemini is available as both an upstream carrier and a gateway ingress surface: the path-addressed `/v1beta/models/*` route accepts `:generateContent` and `:streamGenerateContent` (case-insensitive, with `alt=sse` and body `stream` supported) for single- or multi-segment model ids (raw `provider/model` or percent-encoded `%2F`), and is registered in the surface table for detection and metering; a malformed `<model>:<action>` tail (empty segment, trailing slash) answers 400 `unsupported_parameter`. Other Gemini APIs (token counting, context-cache management) and explicit proxy forwarding outside the gateway protocol surfaces follow their own routing policy.
 - Responses northbound Conversations, background execution/polling and automatic truncation are rejected explicitly; they are not implemented gateway features.
 - Plugin model-service API v1 remains a versioned Chat executor boundary. A native plugin IR v2 contract is not claimed or implemented.
 - System One is a decision protocol, not another chat item surface.

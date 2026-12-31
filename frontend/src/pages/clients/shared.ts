@@ -24,13 +24,15 @@ export const clientsDetailPath = (tab: 'config' | 'proxy', name: string): string
 
 /** Roster search predicate shared by the Clients page and the Overview
  *  roster card: case-insensitive substring over display name, adapter id and
- *  config path. An empty (or blank) query matches every client. */
+ *  config path. Whitespace is ignored on both sides, so `minimaxcode` finds
+ *  `MiniMax Code`; an empty (or blank) query matches every client. */
 export const clientMatchesFilter = (
   c: { displayName: string; name: string; configPath?: string },
   filter: string,
 ): boolean => {
-  const q = filter.trim().toLowerCase();
-  return q === '' || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(q));
+  const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, '');
+  const q = normalize(filter);
+  return q === '' || [c.displayName, c.name, c.configPath].some(v => normalize(v || '').includes(q));
 };
 
 /** True for a valid `:tab` segment (anything else lands on `config`). */

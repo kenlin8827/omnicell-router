@@ -7,7 +7,14 @@ import { toPluginChatRequest, createPluginProvider } from '../../src/providers/e
 import type { ModelServicePlugin } from '../../src/plugins/types.js';
 import type { ModelRegistration } from '../../src/config/types.js';
 import { pickDialWire } from '../../src/providers/dial-wire.js';
+import { ProviderRegistry } from '../../src/providers/registry.js';
+import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
+import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+import { googleRequestToIR } from '../../src/ir/adapters/google-gemini-compat.js';
+import { anthropicRequestToIR } from '../../src/ir/adapters/anthropic-messages.js';
+import { responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
 import type { CanonicalRequest } from '../../src/ir/types.js';
+import type { RouterConfig } from '../../src/config/types.js';
 
 function request(extra: Partial<CanonicalRequest> = {}): CanonicalRequest {
   return {
@@ -16,6 +23,49 @@ function request(extra: Partial<CanonicalRequest> = {}): CanonicalRequest {
     input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
     ...extra,
   };
+}
+
+function makePluginWireHarness(): { orchestrator: PipelineOrchestrator; sent: Record<string, unknown>[] } {
+  const sent: Record<string, unknown>[] = [];
+  const plugin = {
+    createProvider: () => ({
+      name: 'workbuddy-cn',
+      async createCompletion(payload: Record<string, unknown>) {
+        sent.push(payload);
+        return {
+          id: 'chatcmpl-1', object: 'chat.completion', created: 0, model: 'step-5',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        };
+      },
+    }),
+  } as unknown as ModelServicePlugin;
+  const config = {
+    port: 0,
+    host: '127.0.0.1',
+    baselineModel: 'workbuddy-cn/step-5',
+    fallback: { enabled: false, maxRetries: 0, escalateTier: 'plus', injectErrorContext: false },
+    models: [{
+      id: 'workbuddy-cn/step-5',
+      provider: 'workbuddy-cn',
+      upstreamModel: 'step-5',
+      protocols: ['workbuddy'],
+      wire: 'workbuddy',
+      tier: 'plus',
+      priority: 1,
+      isDefaultInTier: true,
+      pricing: { input: 0, output: 0, cacheRead: 0 },
+    }],
+  } as unknown as RouterConfig;
+  const registry = new ProviderRegistry(config, false);
+  registry.registerProvider(
+    'workbuddy-cn',
+    createPluginProvider(plugin, {
+      name: 'workbuddy-cn', type: 'workbuddy', baseUrl: 'https://example.invalid', apiKey: 'sk-test',
+    } as never),
+    [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }],
+  );
+  return { orchestrator: new PipelineOrchestrator(config, registry, new FinOpsTracker()), sent };
 }
 
 describe('plugin Chat boundary degradation', () => {
@@ -114,6 +164,156 @@ describe('plugin Chat boundary degradation', () => {
     // The NEW bridge degrades at the boundary first, so the SAME gate admits it.
     expect(() => irToChatRequest(toPluginChatRequest(ir), 'upstream', { carrierExtensions: false })).not.toThrow();
   });
+
+  test('the reported Gemini includeThoughts request no longer fails on a plugin wire', async () => {
+    // A Gemini-wire client asks for thought summaries on a Chat-shaped plugin
+    // model (`workbuddy-cn/step-5`): includeThoughts is output-shaping, never
+    // prompt content, so the portable boundary drops it before the strict gate.
+    const ir = googleRequestToIR(
+      {
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        generationConfig: { thinkingConfig: { includeThoughts: true } },
+      },
+      { model: 'workbuddy-cn/step-5', stream: false },
+    );
+    let oldMessage = '';
+    try {
+      irToChatRequest(ir, 'upstream');
+    } catch (err) {
+      oldMessage = withDialContext(err as IrUnsupportedError, {
+        modelId: 'workbuddy-cn/step-5',
+        dialWire: 'workbuddy',
+        protocols: ['workbuddy'],
+      }).message;
+    }
+    expect(oldMessage).toContain("Unsupported on outbound protocol 'openai-chat': Gemini includeThoughts");
+    expect(pickDialWire(['workbuddy'], 'google-gemini', ir)).toBe('workbuddy');
+    expect(toPluginChatRequest(ir).vendor).toBeUndefined();
+    expect((ir.vendor?.['google-gemini'] as { includeThoughts?: boolean }).includeThoughts).toBe(true);
+    expect(() => irToChatRequest(toPluginChatRequest(ir), 'upstream', { carrierExtensions: false })).not.toThrow();
+
+    const sent: { messages?: unknown }[] = [];
+    const plugin = {
+      createProvider: () => ({
+        name: 'probe',
+        async createCompletion(payload: { messages?: unknown }) {
+          sent.push(payload);
+          return {
+            id: 'chatcmpl-1', object: 'chat.completion', created: 0, model: 'upstream',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          };
+        },
+      }),
+    } as unknown as ModelServicePlugin;
+    const provider = createPluginProvider(plugin, { name: 'workbuddy' } as never);
+    const model = { upstreamModel: 'step-5', wire: 'workbuddy', protocol: 'workbuddy' } as unknown as ModelRegistration;
+    await provider.createCompletion(ir, model, undefined, undefined, undefined);
+    expect(sent).toHaveLength(1);
+  });
+
+  test('the reported Gemini signed tool-call history reaches a plugin wire without the foreign signature', async () => {
+    // A Gemini-wire client replays a functionCall carrying a Gemini
+    // thoughtSignature (issuer google) against a Chat-shaped plugin model.
+    // The plugin wire never snapshots natively, but the foreign opaque state
+    // must still be stripped before the strict openai-chat gate runs.
+    const { orchestrator, sent } = makePluginWireHarness();
+    const ir = googleRequestToIR({
+      contents: [
+        { role: 'user', parts: [{ text: 'list files' }] },
+        { role: 'model', parts: [{ functionCall: { name: 'ls', args: {} }, thoughtSignature: 'sig-1' }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'ls', response: { ok: true } } }, { text: 'continue' }] },
+      ],
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    }, { model: 'workbuddy-cn/step-5', stream: false });
+
+    const res = await orchestrator.process(ir, {
+      wire: 'google-gemini',
+      headers: { 'x-session-id': 'sess-gemini-signed-tool' },
+    });
+
+    expect(res.response?.status).toBe('completed');
+    expect(sent).toHaveLength(1);
+    const chat = sent[0] as { messages: Array<{ role: string; tool_calls?: unknown[] }> };
+    expect(chat.messages.find((m) => m.tool_calls?.length)?.tool_calls?.[0]).toMatchObject({
+      type: 'function',
+      function: { name: 'ls', arguments: '{}' },
+    });
+    expect(JSON.stringify(chat)).not.toContain('sig-1');
+  });
+
+  for (const carrier of ['anthropic-messages', 'openai-responses', 'google-gemini'] as const) {
+    test(`${carrier} inbound opaque state is stripped before the plugin Chat wire`, async () => {
+      // Every client carrier that can carry opaque state must strip it at the
+      // wire-change boundary when the target is a Chat-shaped plugin wire:
+      // Anthropic thinking/redacted thinking, Responses encrypted reasoning,
+      // and Gemini thought/part signatures. Prompt-bearing text stays intact.
+      const { orchestrator, sent } = makePluginWireHarness();
+      const modelId = 'workbuddy-cn/step-5';
+      const secrets: string[] = [];
+      let ir: CanonicalRequest;
+      if (carrier === 'anthropic-messages') {
+        secrets.push('sig-ant-client', 'redacted-ant-client');
+        ir = anthropicRequestToIR({
+          model: modelId,
+          max_tokens: 128,
+          messages: [
+            { role: 'user', content: 'hello' },
+            {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: 'visible thinking', signature: 'sig-ant-client' },
+                { type: 'redacted_thinking', data: 'redacted-ant-client' },
+                { type: 'text', text: 'answer' },
+              ],
+            },
+            { role: 'user', content: 'follow up' },
+          ],
+        });
+      } else if (carrier === 'openai-responses') {
+        secrets.push('enc-resp-client');
+        ir = responsesRequestToIR({
+          model: modelId,
+          input: [
+            { role: 'user', content: 'hello' },
+            {
+              type: 'reasoning',
+              id: 'rs_1',
+              summary: [{ type: 'summary_text', text: 'visible summary' }],
+              encrypted_content: 'enc-resp-client',
+            },
+            { role: 'assistant', content: 'answer' },
+            { role: 'user', content: 'follow up' },
+          ],
+        });
+      } else {
+        secrets.push('sig-gem-thought', 'sig-gem-part');
+        ir = googleRequestToIR({
+          model: modelId,
+          contents: [
+            { role: 'user', parts: [{ text: 'hello' }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'visible thinking', thought: true, thoughtSignature: 'sig-gem-thought' },
+                { text: 'answer', thoughtSignature: 'sig-gem-part' },
+              ],
+            },
+            { role: 'user', parts: [{ text: 'follow up' }] },
+          ],
+        });
+      }
+      const res = await orchestrator.process(ir, {
+        wire: carrier,
+        headers: { 'x-session-id': `sess-${carrier}-opaque` },
+      });
+      expect(res.response?.status).toBe('completed');
+      expect(sent).toHaveLength(1);
+      const payload = JSON.stringify(sent[0]);
+      for (const secret of secrets) expect(payload).not.toContain(secret);
+      expect(payload).toContain('follow up');
+    });
+  }
 
   test('a failed tool result survives the qoder Chat bridge as an in-band marker', () => {
     // The reported 400: an agent loop replays a failed tool call against a

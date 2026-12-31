@@ -192,8 +192,9 @@ export class KimiClientAdapter implements ClientAdapter {
         provider: KimiClientAdapter.PROVIDER_ID,
         model: modelId,
         // Per-model window from the live catalog beats the caller's single
-        // override; the plain `ocr setup` CLI passes no window, so the
-        // unresolved fallback stays 256K (docs: "must be at least 1").
+        // override; virtual aliases resolve their declared windows even in the
+        // plain `ocr setup` CLI, while an unresolved concrete id keeps the
+        // 256K fallback (docs: "must be at least 1").
         max_context_size: m?.contextWindow ?? contextWindow ?? 262144,
       };
       if (m && !m.reasoning) return e;

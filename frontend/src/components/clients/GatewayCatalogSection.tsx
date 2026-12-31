@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Combobox } from '../Combobox';
 import { ModelPicker } from '../ModelPicker';
+import { modelOption } from '../../lib/model-options';
 import { SegGroup } from '../SegGroup';
 import { InfoTip } from '../InfoTip';
 import { ModelMappingsEditor } from '../ModelMappingsEditor';
@@ -257,7 +258,11 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                       style={{ minWidth: 0 }}
                       value={draft.model}
                       onChange={(model) => update({ model })}
-                      options={defaultOptions.map((id) => ({ value: id, label: id }))}
+                      // Config-bound rows: name over id while picking (defs have names),
+                      // id on the closed trigger — the value is written verbatim into the
+                      // client config. Unlisted ids (aliases, foreign pins) fall back to
+                      // the id-only row automatically.
+                      options={defaultOptions.map((id) => modelOption(id, models.find((m) => m.id === id)?.name, { configBound: true }))}
                       placeholder={t('clients.gatewayDefaultModel')}
                       panelMinWidth={320}
                     />
@@ -319,7 +324,12 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                                 clearable
                                 disabled={busy}
                                 onChange={(v) => onSetCardEdit(field.key, v ?? '')}
-                                options={[...new Set([value, ...listed])].filter(Boolean).map((id) => ({ value: id, label: id }))}
+                                options={[...new Set([value, ...listed])].filter(Boolean).map((id) => modelOption(
+                                  id,
+                                  // `listed` strips the `ocr/` prefix; catalog ids keep it, so look up both spellings.
+                                  (models.find((m) => m.id === id) ?? models.find((m) => m.id === `ocr/${id}`))?.name,
+                                  { configBound: true },
+                                ))}
                                 placeholder={label}
                               />
                             ) : field.control === 'mappings' ? (

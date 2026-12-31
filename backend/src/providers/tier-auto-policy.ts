@@ -14,16 +14,17 @@ import { globMatchAny } from '../utils/glob.js';
 import { LOCAL_PROVIDER_ID } from '../local/local-provider.js';
 import { comparePriceThenId } from './price-order.js';
 import { MEMBER_TIER_ORDER } from './member-match.js';
+import { VIRTUAL_CONTEXT_WINDOWS } from './virtual-meta.js';
 import type { ModelRegistration, TierMemberRule } from '../config/types.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
 import type { TierLevel } from '../types/router.js';
 
-/** Plus floor: a declared window below this stays lite-only. */
-export const AUTO_PLUS_MIN_CONTEXT = 128_000;
-/** Pro floor: matches the declared pro virtual window (ADR-0041). */
-export const AUTO_PRO_MIN_CONTEXT = 400_000;
-/** Ultra floor: matches the declared ultra virtual window (ADR-0041). */
-export const AUTO_ULTRA_MIN_CONTEXT = 1_000_000;
+/** Plus floor: the declared plus virtual window (ADR-0041). */
+export const AUTO_PLUS_MIN_CONTEXT = VIRTUAL_CONTEXT_WINDOWS.plus;
+/** Pro floor: the declared pro virtual window (ADR-0041). */
+export const AUTO_PRO_MIN_CONTEXT = VIRTUAL_CONTEXT_WINDOWS.pro;
+/** Ultra floor: the declared ultra virtual window (ADR-0041). */
+export const AUTO_ULTRA_MIN_CONTEXT = VIRTUAL_CONTEXT_WINDOWS.ultra;
 
 export type AutoExcludeReason =
   | 'local'

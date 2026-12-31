@@ -82,6 +82,23 @@ export const chatSurface: ChatSurface = {
     const response = stripSignedResponseForChat(
       foldReasoningSummaryResponse(result.response!).response,
     ).response;
+    if (response.status === 'failed') {
+      const errorFrame = encoder.encode(
+        {
+          type: 'response.failed',
+          ...(response.reason ? { reason: response.reason } : {}),
+          ...(response.error ? { error: response.error } : {}),
+        },
+        result.modelUsed,
+      );
+      return errorFrame
+        ? [`data: ${JSON.stringify(errorFrame)}\n\n`, buildChatOcrSummaryFrame(result)]
+        : [buildChatOcrSummaryFrame(result)];
+    }
+    if (encoder.isTerminated) {
+      // An in-band error event already closed the stream: do not append [DONE].
+      return [buildChatOcrSummaryFrame(result)];
+    }
     return [
       ...encoder.finish(response, result.modelUsed).map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
       buildChatOcrSummaryFrame(result),

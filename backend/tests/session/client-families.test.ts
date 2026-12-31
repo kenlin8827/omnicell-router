@@ -25,6 +25,20 @@ describe('clientFamilyOf (console client filter — client fingerprint)', () => 
     ['opencode/0.4.2', 'opencode', 'OpenCode'],
     ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Antigravity/1.2.3', 'antigravity', 'Antigravity'],
     ['qoder/0.2.5', 'qoder', 'Qoder'],
+    // WorkBuddy — its own UA (`WorkBuddy/<ver> ... CLI/<ver>`) and the Electron
+    // webview UA (app token inserted by `app.userAgentFallback`).
+    ['WorkBuddy/5.14.2 WorkBuddy/5.14.2 CLI/2.191.1', 'workbuddy', 'WorkBuddy'],
+    [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddy/5.14.2 Chrome/138.0.7204.251 Electron/37.4.0 Safari/537.36',
+      'workbuddy',
+      'WorkBuddy',
+    ],
+    // Legacy product spelling (`.codebuddy` folder) — same client.
+    [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) CodeBuddy/3.0.0 Chrome/130.0.0.0 Electron/32.0.0 Safari/537.36',
+      'workbuddy',
+      'WorkBuddy',
+    ],
     ['claude-cli/1.0.0 (external, cli)', 'claude-code', 'Claude Code'],
     ['omp/19.4.9', 'omp', 'OMP'],
     ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0', UNKNOWN_CLIENT_FAMILY_ID, 'Mozilla/5.0'],
@@ -96,6 +110,18 @@ describe('clientFamiliesOf (per-session distinct families)', () => {
     const list = clientFamiliesOf([{ hint: 'my-homegrown-tool/1.0', userAgent: 'opencode/0.4.2' }]);
     assert.deepEqual(list.map(f => f.id), ['opencode']);
     assert.deepEqual(list[0].fingerprints, ['opencode/0.4.2']);
+  });
+
+  // WorkBuddy's agent CLI deletes `user-agent` from its model fetch (Node's
+  // fetch then sends a generic `node` UA) and declares its identity through
+  // the vendor IDE headers the orchestrator reads as the hint fallback.
+  it('a WorkBuddy IDE identity hint classifies despite the generic node UA', () => {
+    const list = clientFamiliesOf([
+      { hint: 'WorkBuddy', userAgent: 'node' },
+      { hint: 'CodeBuddyIDE', userAgent: 'node' },
+    ]);
+    assert.deepEqual(list.map(f => f.id), ['workbuddy']);
+    assert.deepEqual(list[0].fingerprints, ['WorkBuddy', 'CodeBuddyIDE']);
   });
 
   it('an unrecognized hint with no UA still classifies (unknown family)', () => {

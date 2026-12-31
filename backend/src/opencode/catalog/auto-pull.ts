@@ -380,7 +380,7 @@ function infoScore(m: CatalogModel): number {
  * present on the pulled model (e.g. live context_length) are never overwritten.
  */
 export async function enrichFromCatalog(models: CatalogModel[], excludeProviderId: string): Promise<CatalogModel[]> {
-  const { catalogRepository } = await import('./repository.js');
+  const { catalogRepository, inheritCatalogModelFacts, pruneEmptyCatalogFacts } = await import('./repository.js');
   const unified = await catalogRepository.list();
   const byBare = new Map<string, CatalogModel[]>();
   for (const p of unified) {
@@ -397,30 +397,16 @@ export async function enrichFromCatalog(models: CatalogModel[], excludeProviderI
     if (!cands || cands.length === 0) return [];
     return [...cands].sort((a, b) => infoScore(b) - infoScore(a));
   };
-  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
   return models.map((m) => {
     const bare = m.id.includes('/') ? m.id.slice(m.id.lastIndexOf('/') + 1) : m.id;
     const hits = best(bare);
     if (hits.length === 0) return m;
     const out: CatalogModel = { ...m };
-    out.name = out.name || hits[0].name || out.id.split('/').pop();
     // MERGE field-by-field across ALL matching entries (info-richest first):
     // one entry may carry pricing while another carries context/modalities.
-    out.cost = { ...(out.cost ?? {}) };
-    out.limit = { ...(out.limit ?? {}) };
-    for (const hit of hits) {
-      for (const k of ['input', 'output', 'cache_read', 'cache_write'] as const) {
-        if (out.cost[k] === undefined && num(hit.cost?.[k]) !== undefined) out.cost[k] = num(hit.cost?.[k]);
-      }
-      for (const k of ['context', 'output'] as const) {
-        if (out.limit[k] === undefined && num(hit.limit?.[k]) !== undefined) out.limit[k] = num(hit.limit?.[k]);
-      }
-      if (!out.modalities?.input?.length && !out.modalities?.output?.length && hit.modalities) out.modalities = hit.modalities;
-      if (out.tool_call === undefined && hit.tool_call !== undefined) out.tool_call = hit.tool_call;
-      if (out.reasoning === undefined && hit.reasoning !== undefined) out.reasoning = hit.reasoning;
-    }
-    if (!Object.values(out.cost).some((v) => v !== undefined)) delete out.cost;
-    if (out.limit.context === undefined && out.limit.output === undefined) delete out.limit;
+    for (const hit of hits) inheritCatalogModelFacts(out, hit);
+    if (!out.name) out.name = out.id.split('/').pop();
+    pruneEmptyCatalogFacts(out);
     return out;
   });
 }

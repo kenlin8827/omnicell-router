@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   FolderGit2,
+  ScrollText,
   Sparkles,
   Star,
   TriangleAlert,
@@ -26,6 +27,7 @@ import { logoPlateStyle } from '../lib/logo-plate';
 import { FONT_MONO } from '../lib/fonts';
 import { PLUGIN_AUTHORING_GUIDE_URL } from '../lib/links';
 import { PluginSourceDrawer } from '../components/PluginSourceDrawer';
+import { PluginChangelogDrawer } from '../components/PluginChangelogDrawer';
 import { SegGroup } from '../components/SegGroup';
 import { Combobox } from '../components/Combobox';
 import { useSwr, primeSwr } from '../lib/swr-store';
@@ -385,6 +387,8 @@ export function PluginsMarketPage(): React.ReactElement {
   /** Show ONLY the scanned (non-official) cards — useful once the merged list
    *  is long and the operator wants just what their sources found. */
   const [onlySource, setOnlySource] = useState(false);
+  /** The card whose remote manifest declared a release history. */
+  const [changelogTarget, setChangelogTarget] = useState<PluginMarketRow | null>(null);
   /** The OFFICIAL registry pull (ADR-0037 §12). The URL is a backend constant,
    *  so this is a read-only display plus one switch; the "synced …" line and a
    *  failure note paint from ONE settings read, which is also where the URL
@@ -1067,11 +1071,25 @@ export function PluginsMarketPage(): React.ReactElement {
                         row of cards lines up whatever their description length. */}
                     <div style={CARD_FOOT}>
                       <InstallAction row={row} busy={busyKey === row.key} onInstall={() => void install(row)} />
+                      {/* The remote manifest's release history, readable before
+                          installing: the row already carries `changelog` from the
+                          repository read, so no extra request is needed. */}
+                      {row.changelog?.length ? (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setChangelogTarget(row)}
+                          title={t('pluginPage.changelog')}
+                          style={{ marginLeft: 'auto' }}
+                        >
+                          <ScrollText size={ICON_SIZE['xs']} aria-hidden />
+                          {t('pluginPage.changelog')}
+                        </button>
+                      ) : null}
                       <button
                         className="btn btn-sm"
                         onClick={() => openExternal(row.url)}
                         title={row.url}
-                        style={{ marginLeft: 'auto' }}
+                        style={row.changelog?.length ? undefined : { marginLeft: 'auto' }}
                       >
                         <Github size={ICON_SIZE['xs']} aria-hidden />
                         {t('pluginMarket.source')}
@@ -1085,6 +1103,15 @@ export function PluginsMarketPage(): React.ReactElement {
           </div>
         </>
       )}
+      {changelogTarget ? (
+        <PluginChangelogDrawer
+          name={changelogTarget.name ?? changelogTarget.id ?? changelogTarget.repo}
+          version={changelogTarget.version ?? ''}
+          changelog={changelogTarget.changelog ?? []}
+          currentVersion={changelogTarget.installed?.version}
+          onClose={() => setChangelogTarget(null)}
+        />
+      ) : null}
       {sourcesOpen ? (
         <PluginSourceDrawer
           onClose={() => setSourcesOpen(false)}

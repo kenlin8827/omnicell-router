@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import type { SessionRecord } from '../lib/api';
 
 /**
  * Narrow-viewport chronology rail contract: below the phone breakpoint the rail
@@ -63,6 +64,51 @@ const setViewport = (narrow: boolean) => {
     dispatchEvent: () => false,
   })) as unknown as typeof window.matchMedia;
 };
+
+const record = (id: string, text: string): SessionRecord =>
+  ({
+    id,
+    internal: false,
+    maxTier: 'plus',
+    entryMode: 'auto',
+    decisionMode: 'auto',
+    idSource: 'gateway',
+    rootSessionId: id,
+    agentRole: 'main',
+    currentModel: null,
+    currentProvider: null,
+    createdAt: Date.now(),
+    lastActiveAt: Date.now(),
+    turnCount: 1,
+    historyTiers: [],
+    traceCount: 1,
+    switchCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    costUsd: 0,
+    unpricedTurns: 0,
+    totalLatencyMs: 0,
+    genOutputTokens: 0,
+    genMsSum: 0,
+    ttftSamples: 0,
+    fixedPrefixBytes: 0,
+    fixedPrefixTurns: 0,
+    fixedPrefixInputTokens: 0,
+    droppedCacheMarkers: 0,
+    droppedCacheTurns: 0,
+    degradedToolResultParts: 0,
+    degradedToolResultTurns: 0,
+    droppedToolDefs: 0,
+    droppedToolTurns: 0,
+    droppedTools: [],
+    strippedSignatures: 0,
+    strippedSignatureTurns: 0,
+    nativeChain: null,
+    compression: null,
+    firstUserMessage: text,
+    clientFamilies: [],
+  }) as unknown as SessionRecord;
 
 const renderPage = () =>
   render(
@@ -197,4 +243,81 @@ describe('SessionsPage chronology rail on a narrow viewport', () => {
     expect((reopened.container.querySelector('.sessions-rail') as HTMLElement).style.width).toBe('264px');
   });
 
+});
+
+describe('SessionsPage selection linkage', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    Element.prototype.scrollIntoView = vi.fn();
+    getSessions.mockResolvedValue({
+      sessions: [record('sess_a', 'Alpha'), record('sess_b', 'Beta')],
+      total: 2,
+    });
+    getSessionSummaries.mockResolvedValue({
+      summaries: [summary('sess_a', 'Alpha'), summary('sess_b', 'Beta')],
+      total: 2,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('links a rail selection to the matching row and a row click back to the rail', async () => {
+    setViewport(false);
+    const page = renderPage();
+    fireEvent.click(page.container.querySelector('.sessions-rail-toggle')!);
+    await waitFor(() => expect(page.container.querySelector('[data-session-node="sess_b"]')).not.toBeNull());
+    await waitFor(() => expect(page.container.querySelectorAll('tr[data-session-id]')).toHaveLength(2));
+
+    // Left → right: selecting a rail node selects the matching table row.
+    fireEvent.click(page.container.querySelector('[data-session-node="sess_b"]')!);
+    await waitFor(() => {
+      expect(page.container.querySelector('tr[data-session-id="sess_b"]')?.getAttribute('data-selected')).toBe('true');
+    });
+    expect(page.container.querySelector('[data-session-node="sess_b"]')?.getAttribute('aria-current')).toBe('true');
+
+    // Right → left: clicking another row moves the rail selection.
+    fireEvent.click(page.container.querySelector('tr[data-session-id="sess_a"]')!);
+    await waitFor(() => {
+      expect(page.container.querySelector('[data-session-node="sess_a"]')?.getAttribute('aria-current')).toBe('true');
+      expect(page.container.querySelector('tr[data-session-id="sess_a"]')?.getAttribute('data-selected')).toBe('true');
+    });
+    expect(page.container.querySelector('tr[data-session-id="sess_b"]')?.getAttribute('data-selected')).toBeNull();
+  });
+
+  it('tints the rail node on right-click without selecting it and keeps the menu open', async () => {
+    setViewport(false);
+    const page = renderPage();
+    fireEvent.click(page.container.querySelector('.sessions-rail-toggle')!);
+    await waitFor(() => expect(page.container.querySelector('[data-session-node="sess_b"]')).not.toBeNull());
+    await waitFor(() => expect(page.container.querySelectorAll('tr[data-session-id]')).toHaveLength(2));
+
+    fireEvent.contextMenu(page.container.querySelector('[data-session-node="sess_b"]')!, { clientX: 40, clientY: 40 });
+    const node = page.container.querySelector('[data-session-node="sess_b"]')!;
+    expect(node.getAttribute('data-rail-menu-target')).toBe('true');
+    expect(node.getAttribute('aria-current')).toBeNull();
+    expect(page.container.querySelector('tr[data-session-id="sess_b"]')?.getAttribute('data-selected')).toBeNull();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it('selects a card and its rail node from the card view', async () => {
+    localStorage.setItem('ocr.sessions.viewMode', 'cards');
+    setViewport(false);
+    const page = renderPage();
+    fireEvent.click(page.container.querySelector('.sessions-rail-toggle')!);
+    await waitFor(() => expect(page.container.querySelector('[data-session-node="sess_b"]')).not.toBeNull());
+    const card = await waitFor(() => {
+      const el = page.container.querySelector('.session-card[data-session-id="sess_b"]') as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    fireEvent.click(card);
+    await waitFor(() => {
+      expect(card.getAttribute('data-selected')).toBe('true');
+      expect(page.container.querySelector('[data-session-node="sess_b"]')?.getAttribute('aria-current')).toBe('true');
+    });
+  });
 });

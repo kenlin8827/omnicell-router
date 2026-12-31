@@ -38,6 +38,7 @@ import { ConfirmProvider } from '../components/ConfirmProvider';
 // third route segment has to be judged against.
 const ROSTER = [
   { name: 'omp', displayName: 'OMP', hookKind: 'config', hooked: false, configPath: '/tmp/omp.json' },
+  { name: 'minimax-code', displayName: 'MiniMax Code', hookKind: 'config', hooked: false, configPath: '/tmp/.minimax/config.yaml' },
   { name: 'cursor-gateway', displayName: 'Cursor Gateway', hookKind: 'launcher', hooked: false, configPath: '' },
 ];
 
@@ -111,6 +112,33 @@ describe('ClientsPage — access-mode tabs and detail cards are routes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Config hookup' }));
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/clients/config'));
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('codex');
+  });
+
+  it('floats recently active clients, then recently hooked, then registry order', async () => {
+    getClients.mockResolvedValue({
+      clients: [
+        { name: 'idle-a', displayName: 'Idle A', hookKind: 'config', hooked: false, configPath: '/tmp/a' },
+        { name: 'setup-b', displayName: 'Setup B', hookKind: 'config', hooked: true, configPath: '/tmp/b', lastSetupAt: 100 },
+        { name: 'idle-c', displayName: 'Idle C', hookKind: 'config', hooked: false, configPath: '/tmp/c' },
+        { name: 'active-d', displayName: 'Active D', hookKind: 'config', hooked: true, configPath: '/tmp/d', lastActiveAt: 300 },
+        { name: 'both-e', displayName: 'Both E', hookKind: 'config', hooked: true, configPath: '/tmp/e', lastActiveAt: 200, lastSetupAt: 999 },
+      ],
+    });
+    const { container } = renderAt('/clients/config');
+    await waitFor(() => expect(screen.getByText('Active D')).toBeTruthy());
+    const names = Array.from(container.querySelectorAll('.client-name')).map(el => el.textContent);
+    expect(names).toEqual(['Active D', 'Both E', 'Setup B', 'Idle A', 'Idle C']);
+  });
+
+  it('matches client names with whitespace removed (minimaxcode finds MiniMax Code)', async () => {
+    withRoster();
+    renderAt('/clients/config');
+    await waitFor(() => expect(screen.getByText('MiniMax Code')).toBeTruthy());
+    const box = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(box, { target: { value: 'minimaxcode' } });
+    await waitFor(() => expect(screen.getByText('MiniMax Code')).toBeTruthy());
+    expect(screen.queryByText('OMP')).toBeNull();
+    expect(screen.queryByText('Cursor Gateway')).toBeNull();
   });
 
   it('returns from a detail to the linked-from page, not the roster', async () => {

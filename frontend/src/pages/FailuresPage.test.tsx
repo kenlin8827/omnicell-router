@@ -110,7 +110,7 @@ describe('Failures page — row reading', () => {
     expect(screen.queryByText(LONG_MESSAGE)).toBeNull();
   });
 
-  it('opens the overview by default and drills into an exact pair without resetting shared filters', async () => {
+  it('opens the overview by default and drills into an exact model × credential target without resetting shared filters', async () => {
     getFailureEvents.mockResolvedValue({ events: [
       EVENT,
       { ...EVENT, id: 'ev-2', sessionId: 'sess-other', message: 'second message' },
@@ -125,8 +125,12 @@ describe('Failures page — row reading', () => {
 
     const search = screen.getByRole<HTMLInputElement>('textbox');
     fireEvent.change(search, { target: { value: 'sess-abc' } });
-    const exactPair = within(overview).getAllByRole('button', { name: /#abc123def456 / })[0]!;
-    fireEvent.click(exactPair);
+    // The two openai/gpt-5 cards are distinguished by their credential identity
+    // (the `#prefix` fallback); the tooltip on the credential chip matches it.
+    const exactTarget = Array.from(overview.querySelectorAll<HTMLElement>('.failure-target-cred'))
+      .find((el) => el.getAttribute('title') === '#abc123def456')!
+      .closest('button') as HTMLButtonElement;
+    fireEvent.click(exactTarget);
     expect(screen.getByRole('tab', { name: 'Failure Events', selected: true })).toBe(document.activeElement);
     const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
     expect(search.value).toBe('sess-abc');
@@ -171,6 +175,54 @@ describe('Failures page — row reading', () => {
     expect(roleCell.textContent).toBe('Serving');
   });
 
+  it('shows the operator credential label instead of the hash, keeping key and hash in the tooltip', async () => {
+    getFailureEvents.mockResolvedValue({
+      events: [{ ...EVENT, credentialLabel: 'Work account', credentialMaskedKey: 'sk-l••••-key' }],
+    });
+    renderPage();
+
+    const overview = screen.getByRole('tabpanel', { name: 'Failure Overview' });
+    const card = await within(overview).findByRole('button', { name: /Work account/ });
+    const chip = card.querySelector('.failure-target-cred') as HTMLElement;
+    expect(chip.textContent).toContain('Work account');
+    expect(chip.textContent).not.toContain('#abc123def456');
+    expect(chip.textContent).not.toContain('sk-l••••-key');
+    expect(chip.getAttribute('title')).toBe('Work account · sk-l••••-key · #abc123def456');
+
+    openEvents();
+    const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
+    const model = await within(ledger).findByText(EVENT.model);
+    const row = model.closest('tr') as HTMLElement;
+    const credCell = within(row).getByText('Work account');
+    expect(row.textContent).not.toContain('#abc123def456');
+    expect(row.textContent).not.toContain('sk-l••••-key');
+    expect(credCell.closest('td')?.getAttribute('title')).toBe('Work account · sk-l••••-key · #abc123def456');
+
+    fireEvent.click(model);
+    const drawer = await waitFor(() => {
+      const el = document.querySelector('[data-ocr-drawer]');
+      if (!el) throw new Error('drawer not open');
+      return el as HTMLElement;
+    });
+    expect(drawer.textContent).toContain('openai/gpt-5 Work account');
+    expect(drawer.textContent).toContain('Work account');
+    expect(drawer.textContent).not.toContain('#abc123def456');
+  });
+
+  it('uses the masked key as the fallback cell text and keeps the prefix in the hover tooltip', async () => {
+    getFailureEvents.mockResolvedValue({
+      events: [{ ...EVENT, credentialMaskedKey: 'eyJh••••_pQA' }],
+    });
+    renderPage();
+    openEvents();
+    const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
+    const model = await within(ledger).findByText(EVENT.model);
+    const row = model.closest('tr') as HTMLElement;
+    const cell = within(row).getByText('eyJh••••_pQA');
+    expect(row.textContent).not.toContain('#abc123def456');
+    expect(cell.closest('td')?.getAttribute('title')).toBe('eyJh••••_pQA · #abc123def456');
+  });
+
   it('opens the detail drawer with the full message and every ledger field', async () => {
     renderPage();
     openEvents();
@@ -183,11 +235,12 @@ describe('Failures page — row reading', () => {
     });
     // Full text, untruncated (the table cell clamps to two lines).
     expect(drawer.textContent).toContain(LONG_MESSAGE);
-    // The heading names the record (its handle); the subtitle names the PAIR
-    // as '<provider>/<model> <credential>' — no dot separators.
+    // The heading names the record (its handle); the subtitle names the target
+    // as '<provider>/<model> <credential>' — no dot separators. An unlabeled
+    // credential falls back to its display-safe `#prefix` (never "unnamed").
     expect(drawer.querySelector('h3')?.textContent).toBe('Event details - ev-1');
     expect(drawer.textContent).toContain('openai/gpt-5 #abc123def456');
-    // Pair identity + the fields the table has no column for.
+    // Model-credential identity + the fields the table has no column for.
     expect(drawer.textContent).toContain('×8');
     expect(drawer.textContent).toContain('sess-abc');
     expect(drawer.textContent).toContain('429');

@@ -19,6 +19,8 @@ import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
+import { modelDisplayName, modelRefParts } from '../lib/model-options';
+import { ProviderChip } from '../components/ProviderChip';
 import { comboOptionIcon } from '../lib/modelRefBadge';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
 import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
@@ -688,6 +690,21 @@ export const TiersPage: React.FC = () => {
     [gatewayModels],
   );
 
+  /** Full id → human name for every model the catalog names distinctly (the
+   *  one display rule behind modelOption — a def "name" that merely repeats
+   *  the id is NOT stored, so a nameless row keeps showing its id instead of
+   *  looking labelled). Powers the board's pool / matrix rows: the name leads,
+   *  the id rides the tip (tier members keep showing their PATTERN inline —
+   *  a glob has no single name, and the pattern is the config contract). */
+  const modelNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const g of gatewayModels) {
+      const dn = modelDisplayName(g.id, g.name);
+      if (dn) map[g.id] = dn;
+    }
+    return map;
+  }, [gatewayModels]);
+
   const quickMatch = useMemo(() => {
     const p = quickPattern.trim();
     if (!p) return null;
@@ -1340,8 +1357,10 @@ export const TiersPage: React.FC = () => {
   const modalStrategy: SelectionStrategy = poolModalTier ? forms[poolModalTier].selection : 'priority';
   const modalTotalWeight = modalPool?.pool.reduce((s, m) => s + m.weight, 0) ?? 0;
   const modalQ = poolFilter.trim().toLowerCase();
+  // Search matches the id, the provider and the name the row now leads with,
+  // so filtering by either spelling finds the same row.
   const modalVisiblePool =
-    modalPool?.pool.filter((m) => !modalQ || m.id.toLowerCase().includes(modalQ) || m.provider.toLowerCase().includes(modalQ)) ?? [];
+    modalPool?.pool.filter((m) => !modalQ || m.id.toLowerCase().includes(modalQ) || m.provider.toLowerCase().includes(modalQ) || (modelNames[m.id] ?? '').toLowerCase().includes(modalQ)) ?? [];
   const modalVisibleExcluded = modalPool?.excluded.filter((e) => !modalQ || e.id.toLowerCase().includes(modalQ)) ?? [];
 
   // Virtual scroll: row height is fixed (every pool row pins its height to ROW_H).
@@ -1798,7 +1817,18 @@ export const TiersPage: React.FC = () => {
                       is also what keeps the drag grip's pointer capture (and
                       its keydown focus) alive across swaps. */}
                   {autoMode ? (
-                    (poolInfo?.pool ?? []).map((m, i) => (
+                    (poolInfo?.pool ?? []).map((m, i) => {
+                      const name = modelNames[m.id];
+                      const parts = modelRefParts(m.id);
+                      const provider = m.provider || parts.provider;
+                      const verdict = autoReasonTip(t, m.reason);
+                      // The name leads when the def has one. The provider is
+                      // stated by its own chip (same pill as the sessions
+                      // switch trail), so a nameless row shows only the MODEL
+                      // segment; the full ref rides the tip ahead of the
+                      // verdict either way.
+                      const tip = name ? [m.id, verdict].filter(Boolean).join('\n') : (verdict || m.id);
+                      return (
                       <div
                         key={m.id}
                         style={{
@@ -1815,9 +1845,9 @@ export const TiersPage: React.FC = () => {
                         <span style={{ minWidth: '22px', flexShrink: 0, fontSize: 'var(--text-xs)', fontFamily: FONT_MONO, color: 'var(--text-dim)', textAlign: 'right' }}>
                           #{i + 1}
                         </span>
-                        <TierModelMark id={m.id} providerId={m.provider} logoMap={logoMap} size={20} />
+                        <TierModelMark id={m.id} name={name} providerId={m.provider} logoMap={logoMap} size={20} />
                         <span
-                          data-tip={autoReasonTip(t, m.reason) || m.id}
+                          data-tip={tip}
                           style={{
                             flex: 1,
                             minWidth: 0,
@@ -1829,11 +1859,16 @@ export const TiersPage: React.FC = () => {
                             fontWeight: 'var(--font-semibold)',
                           }}
                         >
-                          {m.id}
+                          {name ?? parts.model}
                         </span>
+                        {/* Name leads, provider trails: the name is what the eye
+                            scans for; the chip is an attribute, and in a vertical
+                            list the trailing chips align into a scan column. */}
+                        {provider && <ProviderChip ns={provider} />}
                         <AutoFactBadges notes={m.reason?.notes} t={t} />
                       </div>
-                    ))
+                      );
+                    })
                   ) : (() => {
                     const seen = new Map<string, number>();
                     return membersWithIndex(tier, f).map(({ m, idx: i }) => {
@@ -1841,6 +1876,7 @@ export const TiersPage: React.FC = () => {
                       seen.set(m.pattern, occ + 1);
                       const mapped = Object.values(m.effortMap).filter(Boolean).length;
                       const isComboRef = m.pattern.startsWith('combo:');
+                      const parts = modelRefParts(m.pattern);
                       const rowKey = `${m.pattern}#${occ}`;
                       const isDragging = drag?.tier === tier && drag.index === i;
                       const isFlashed = flash?.tier === tier && flash.key === rowKey;
@@ -1908,9 +1944,10 @@ export const TiersPage: React.FC = () => {
                                 </span>
                               )}
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {isComboRef ? m.pattern.slice('combo:'.length) : m.pattern}
+                                {isComboRef ? m.pattern.slice('combo:'.length) : parts.model}
                               </span>
                             </span>
+                            {parts.provider && <ProviderChip ns={parts.provider} />}
                             {f.selection === 'weighted_round_robin' && m.weight != null && (
                               <span
                                 data-tip={t('tierPolicy.memberWeightHint')}
@@ -2356,6 +2393,7 @@ export const TiersPage: React.FC = () => {
           reason: t(AUTO_EXCLUDE_KEY[v.excludeReason || ''] || v.excludeReason || 'tierPolicy.autoExcluded'),
         }))}
         logoMap={logoMap}
+        modelNames={modelNames}
         onClose={() => setAutoNotesFocus(null)}
       />
       <TierMembershipDrawer
@@ -2369,6 +2407,7 @@ export const TiersPage: React.FC = () => {
         joiningId={joiningId}
         catalogReady={catalogReady}
         logoMap={logoMap}
+        modelNames={modelNames}
         onJoin={(id, tier) => void joinUnpooled(id, tier)}
       />
 
@@ -2548,6 +2587,13 @@ export const TiersPage: React.FC = () => {
                         {virtual.padTop > 0 && <div style={{ height: virtual.padTop }} />}
                         {modalVisiblePool.slice(virtual.start, virtual.end).map((m, idx) => {
                           const realIdx = virtual.start + idx;
+                          const name = modelNames[m.id];
+                          const parts = modelRefParts(m.id);
+                          const provider = m.provider || parts.provider;
+                          // Canonical full ref for the tip: a pool id already
+                          // carries the prefix; a bare one gets `provider/`
+                          // prepended instead of the old duplicated join.
+                          const ref = parts.provider ? m.id : `${m.provider}/${parts.model}`;
                           const segs = [
                             `$${m.inputPrice ?? '?'} / $${m.outputPrice ?? '?'}`,
                             `${m.weight}x`,
@@ -2580,9 +2626,9 @@ export const TiersPage: React.FC = () => {
                                   flexShrink: 0,
                                 }}
                               />
-                              <TierModelMark id={m.id} providerId={m.provider} logoMap={logoMap} size={20} />
+                              <TierModelMark id={m.id} name={name} providerId={m.provider} logoMap={logoMap} size={20} />
                               <span
-                                data-tip={poolModalTier && tierIsAuto(poolModalTier) && m.reason ? `${m.provider} / ${m.id} — ${autoReasonTip(t, m.reason)}` : `${m.provider} / ${m.id}`}
+                                data-tip={[ref, poolModalTier && tierIsAuto(poolModalTier) ? autoReasonTip(t, m.reason) : ''].filter(Boolean).join('\n')}
                                 style={{
                                   flex: 1,
                                   minWidth: 0,
@@ -2593,8 +2639,9 @@ export const TiersPage: React.FC = () => {
                                   fontWeight: 'var(--font-semibold)',
                                 }}
                               >
-                                {m.id}
+                                {name ?? parts.model}
                               </span>
+                              {provider && <ProviderChip ns={provider} />}
                               {poolModalTier && tierIsAuto(poolModalTier) && (
                                 <AutoFactBadges notes={m.reason?.notes} t={t} />
                               )}
@@ -2895,7 +2942,7 @@ export const TiersPage: React.FC = () => {
                 {t('tierPolicy.saveCheckBack')}
               </button>
               <button
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary"
                 onClick={() => {
                   const tier = pendingSaveTier;
                   setSaveWarnings(null);

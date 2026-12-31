@@ -323,7 +323,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
   const syncButton = (
     <button
       type="button"
-      className="btn btn-sm"
+      className="btn"
       onClick={() => void sync()}
       disabled={syncing || sources.length === 0}
       title={sources.length === 0 ? t('pluginMarket.sourceListEmpty') : t('pluginMarket.sourceSyncHint')}

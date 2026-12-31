@@ -60,9 +60,9 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
    物理布局与此一致：中立流工具在 `ir/stream.ts`（`createEventAccumulator`、`canonicalResponseToEvents`）；Chat SSE 编解码在 `ir/adapters/openai-chat-stream.ts`，与 `adapters/openai-chat.ts` 同级；端点作用域的 tool-markup 恢复（ADR-0034）在 `providers/`，不进 IR 核心。
 
 4. **厂商知识命名空间化，丢失必须可见**。载体自有数据放在 `VendorBag` 或 `extension` item／part。同载体转换可原样回放；异载体 opaque item、不支持的媒体来源、工具种类、引用、签名或缓存控制抛 `IrUnsupportedError`，映射为 `400 unsupported_parameter`，绝不置空或 JSON 字符串化成另一种含义。Gemini grounding／logprob 响应元数据在存在忠实目标映射前，保留为 opaque extension 输出。
-   客户端显式传入的 `safetySettings`、`thinkingConfig.includeThoughts`、`imageConfig` 与非纯音色 `speechConfig` 保存在请求的 Gemini 厂商数据中。Gemini 出站在流式和非流式请求中均回放这些设置，即使客户端仅指定是否返回思考内容而省略预算。其他协议拒绝这些参数（`safety_settings`、`include_thoughts`、`image_config`、`speech_config`）；仅裸 `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` 通过 `audioOutput.voice` 无损桥接至支持音频的 Chat。未知 `responseModalities` 以 `output_modality` 拒绝，`responseLogprobs` / `logprobs` 映射至规范字段 `logprobs` / `topLogprobs`（无槽位协议拒绝）。
+   客户端显式传入的 `safetySettings`、`thinkingConfig.includeThoughts`、`imageConfig` 与非纯音色 `speechConfig` 保存在请求的 Gemini 厂商数据中。Gemini 出站在流式和非流式请求中均回放这些设置，即使客户端仅指定是否返回思考内容而省略预算。`thinkingConfig.includeThoughts` 是**输出塑形偏好**（只决定响应是否展示思考摘要，绝不进入 prompt）：Gemini wire 原样回放，其余协议在可移植边界丢弃（`gemini.include_thoughts`），Gemini 协议面仍把上游推理渲染为 thought 片段。其他协议拒绝其余 Gemini 参数（`safety_settings`、`image_config`、`speech_config`）；仅裸 `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` 通过 `audioOutput.voice` 无损桥接至支持音频的 Chat。未知 `responseModalities` 以 `output_modality` 拒绝，`responseLogprobs` / `logprobs` 映射至规范字段 `logprobs` / `topLogprobs`（无槽位协议拒绝）。
 
-5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。插件兼容**不是**该矩阵的能力：插件 wire 的 canonical 请求先经插件 Chat 边界（`providers/executors/plugin-adapter.ts` 的 `toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门。该边界可以把推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本，并可丢弃 Chat 契约无法承载的**输出塑形偏好**（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）。承载 prompt 的内容只折叠、绝不丢弃，其余无法表达的特性仍然显式失败，因此插件兼容不会放宽四大核心协议或 canonical IR。
+5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。插件兼容**不是**该矩阵的能力：插件 wire 的 canonical 请求先经插件 Chat 边界（`providers/executors/plugin-adapter.ts` 的 `toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门。该边界按目标 wire 能力投影：把推理 item 的 `summary` 折入目标本就渲染进 `reasoning_content` 的 item 文本（仅当目标不支持结构化摘要），保留目标原生支持的控件与工具种类，并丢弃目标无法承载的**输出塑形偏好**（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表，以及非 Gemini wire 上的 Gemini `thinkingConfig.includeThoughts`）。承载 prompt 的内容只折叠、绝不丢弃，其余无法表达的特性仍然显式失败，因此该边界不会放宽四大核心协议或 canonical IR。
 
 6. **payload 使用显式白名单**。provider 不把客户端请求对象 spread 进上游正文。通用 OpenAI-compatible Chat 仍按缓存完整性闸门要求，在自身边界剥离载体专属缓存标记；这是刻意的适配器策略，不是第二套规范模型或跨协议转换链。
 
@@ -233,3 +233,23 @@ Anthropic 签名被当 Gemini `thoughtSignature` 回传、Anthropic redacted 密
 设计、持久化与生命周期契约见 [ADR-0062](0062-native-chain-snapshot.md)；本修订案
 完整取代此前的签名回放桥。
 
+
+## 修订案 —— 协议矩阵级 schema 方言层（2026-12-31）
+
+规范 IR 持有 JSON Schema（draft 2020-12）；每种协议有自己的 schema 方言，
+`ir/schema-dialect.ts` 为全部四个协议面统一负责入站与出站两个边界：
+
+- 入站规范化（`canonicalJsonSchema`）：每个协议面在进入 IR 前规范化函数工具
+  `parameters`/`input_schema` 以及响应格式 schema。Gemini 的 Schema 是 ProtoJSON
+  渲染的 OpenAPI 3.0 子集 —— `type` 枚举名大写（`OBJECT` → `object`），int64 约束
+  被序列化为字符串（`"maxItems": "12"` → `12`），`nullable` 为 OpenAPI 专有关键字
+  （折叠为 JSON Schema 类型联合 `type: ['string', 'null']`，节点带 `anyOf`/`oneOf`
+  时追加 `{ type: 'null' }` 分支）。只遍历 schema 关键字；属性名和字面值（`enum`、
+  `const`、`default`）保持逐字节不变，且该过程对规范 JSON Schema 幂等。
+- 出站投影（`wireSchemaFor`）：OpenAI Chat、OpenAI Responses 与 Anthropic Messages
+  原样得到规范 JSON Schema；Gemini 得到其 OpenAPI 3.0 schema 子集（解析本地 `$ref`、
+  空值联合折叠为 `nullable`、`const` → `enum`、丢弃不支持的关键字）。
+
+出站协议因此总能得到其校验器接受的 schema（MiniMax 的 Anthropic 端点对含大写类型或
+字符串化整数约束的请求返回 400 `invalid params (2013)`）；JSON Schema 协议面上的
+非 schema 字段原样保留（提示完整性 —— 网关从不裁剪客户端 schema）。

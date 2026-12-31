@@ -40,9 +40,11 @@ interface WireSpec {
   fallbackStatus: number;
   /**
    * Half-open [min,max) window of orchestrator-tagged statuses this wire
-   * passes through untouched. NOT uniform: responses forwards 4xx only and
-   * turns a tagged 5xx into its own 502 upstream_error, so the window is a
-   * wire property a new wire must state.
+   * passes through untouched. One shared window — [400, 600) — on every wire:
+   * the upstream's own status is the client's verdict, and a synthesized 502
+   * would erase both a 503 and the `Retry-After` that belongs to it (RFC 9110
+   * §10.2.3 names 503 as the original carrier). The window stays a stated
+   * property so a future wire cannot inherit a fiction.
    */
   passthroughStatuses: [number, number];
   /** Message the floor envelope carries when the thrown error has none. */
@@ -82,9 +84,10 @@ const WIRE_SPEC: Record<string, WireSpec> = {
     invalidBodyError: 'Invalid request: "input" is required.',
     fallbackStatus: 502,
     fallbackMessage: 'Upstream execution failed.',
-    // This wire forwards a tagged 4xx and rewrites a tagged 5xx into its own
-    // 502 upstream_error — the one error-policy asymmetry among the three.
-    passthroughStatuses: [400, 500],
+    // One shared window with the other wires: a tagged 5xx is the upstream's
+    // own verdict and travels verbatim (its `Retry-After` with it); the surface's
+    // 502 upstream_error is the FLOOR for a junk status, not a rewrite.
+    passthroughStatuses: [400, 600],
     isTerminalFrame: (f) => f.startsWith('event: response.completed'),
   },
   'google-gemini': {
@@ -244,13 +247,16 @@ describe('surface table — row-level shape', () => {
       '/v1beta/models/gemini-test:streamGenerateContent?alt=sse',
       '/v1beta/models/gemini-test:streamGenerateContent?key=x&alt=sse',
       '/proxy/v1beta/models/gemini-test:generateContent',
+      '/v1beta/models/workbuddy-cn/step-5:streamGenerateContent?alt=sse',
+      '/v1beta/models/workbuddy-cn%2Fstep-5:generateContent',
     ]) {
       assert.equal(detectSurface(path), SURFACES.find((s) => s.wire === 'google-gemini'), `Gemini path must resolve: ${path}`);
       assert.ok(isInferenceRoutePath(path), `Gemini path must be metered: ${path}`);
     }
     for (const path of [
       '/v1beta/models/gemini-test:countTokens',
-      '/v1beta/models/gemini-test/models/gemini-test:generateContent',
+      '/v1beta/models/gemini-test/:generateContent',
+      '/v1beta/models/workbuddy-cn//step-5:generateContent',
       '/v1/models/gemini-test:generateContent',
     ]) {
       assert.equal(detectSurface(path), null, `non-inference Gemini path must not be claimed: ${path}`);
@@ -385,10 +391,9 @@ describe('surface error envelopes', () => {
       const floor = s.executionError(new Error(''));
       assert.equal(floor.status, spec.fallbackStatus, `${s.wire}: documented fallback status`);
       assert.equal(messageOf(floor.body), spec.fallbackMessage, `${s.wire}: documented fallback message`);
-      // Explicit status pass-through — but the pass-through RANGE is per-wire:
-      // chat/anthropic honour any 4xx/5xx the orchestrator tagged, responses
-      // only honours 4xx and rewrites a tagged 5xx into its own 502
-      // upstream_error. Asserting one shared range would have been a fiction.
+      // Explicit status pass-through — one shared window [400, 600) on every
+      // wire: the orchestrator's tagged status is the client's verdict, and a
+      // rewritten 502 would erase a 503 and the Retry-After that belongs to it.
       const [lo, hi] = spec.passthroughStatuses;
       for (const status of [400, 404, 429, 500, 503]) {
         const expectPassThrough = status >= lo && status < hi;
@@ -586,12 +591,24 @@ describe('parse path context', () => {
  * would never match: Fastify would serve the route while the gateway's own
  * MITM transport blind-tunnels that traffic past every gate, meter and policy.
  */
-function assertRowShape(row: { wire: string; routePath: string; detectSuffix: string }): void {
+function assertRowShape(row: {
+  wire: string;
+  routePath: string;
+  detectSuffix: string;
+  matchesPath?: (path: string) => boolean;
+}): void {
   assert.ok(row.routePath.startsWith('/'), `${row.wire}.routePath must be absolute`);
   assert.equal(row.routePath, row.routePath.toLowerCase(), `${row.wire}.routePath must be lowercase (Fastify matching)`);
   assert.equal(row.detectSuffix, row.detectSuffix.toLowerCase(), `${row.wire}.detectSuffix can never match if it is not lowercase`);
+  // A body-addressed wire is detected by detectSuffix, so its routePath must
+  // end with it. A path-addressed wire (Gemini) detects through its own
+  // matchesPath and registers a wildcard route so multi-segment `provider/model`
+  // ids reach it; its concrete paths are asserted against detectSurface and
+  // isInferenceRoutePath in the detection test below.
+  const coveredByRoutePath = row.routePath.endsWith(row.detectSuffix);
+  const coveredByMatcher = row.routePath.endsWith('/*') && typeof row.matchesPath === 'function';
   assert.ok(
-    row.routePath.endsWith(row.detectSuffix),
+    coveredByRoutePath || coveredByMatcher,
     `${row.wire}: routePath must end with detectSuffix, else the gateway serves a path its own MITM transport would not claim`
   );
 }
@@ -664,6 +681,11 @@ describe('the suite rejects a half-registered wire (what a new protocol will hit
     assert.throws(
       () => assertRowShape({ ...chatSurface, routePath: '/api/chat/completions', detectSuffix: '/v1/chat/completions' }),
       /must end with detectSuffix/
+    );
+    assert.throws(
+      () => assertRowShape({ ...chatSurface, routePath: '/v1beta/models/*' }),
+      /must end with detectSuffix/,
+      'a wildcard route is only covered when the wire also owns path detection'
     );
   });
 

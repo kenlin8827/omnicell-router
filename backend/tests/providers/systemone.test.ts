@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { bootServer, makeConfig } from '../helpers/systemone-seam.js';
 import { __resetEnvResolutionForTests } from '../../src/config/env.js';
-import { RouterConfig } from '../../src/config/types.js';
+import { ApiKeyConfig, RouterConfig } from '../../src/config/types.js';
 import {
   buildDecisionRequest,
   canonicalOutputText,
@@ -1132,8 +1132,8 @@ describe('System One: tier alias resolution', () => {
     // The pool filter reads the per-credential aggregate, so trip every
     // member's tuple for the provider's credential.
     registry.refreshCredentialChain('native-tiers', [{ keyHashPrefix: 'k1', key: 'sk-test' }]);
-    breaker.tripPair('native/plus-b', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
-    breaker.tripPair('native/plus-c', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
+    breaker.tripModelCredential('native/plus-b', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
+    breaker.tripModelCredential('native/plus-c', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
     const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ, model: 'plus' } });
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('no_healthy_model');
@@ -1183,6 +1183,272 @@ describe('System One: tier alias resolution', () => {
       expect(res.statusCode).toBe(200);
       expect(res.headers['x-ocr-model']).toBe('test/chat');
       expect(seen[0].model).toBe('upstream-chat');
+    } finally {
+      upstream.stop(true);
+    }
+  });
+});
+
+describe('System One: decision candidate chain', () => {
+  /**
+   * The surface reads `systemone` from the DISK config per request (the same
+   * reason `'auto'` tests seed an env), so a combo id / tier alias as
+   * `defaultModel` and the chain budget are installed as file facts here.
+   */
+  function useDiskSystemone(name: string, systemoneYaml: string): void {
+    seedSandboxEnv(name, baseYaml + systemoneYaml);
+    process.env.OCR_ENV = name;
+    __resetEnvResolutionForTests();
+    process.chdir(sandboxDefault);
+  }
+
+  const ANSWERS = JSON.stringify({
+    answers: { department: { choice: 'billing' }, escalate: { noul: 0.5 }, severity: { score: 1 } },
+  });
+
+  /** A vendor body as the wire carries it: `model` plus whatever else was sent. */
+  type DialedBody = { model?: string; [key: string]: unknown };
+
+  /** Chat upstream that 502s for every `upstreamModel` in `broken` and never
+   *  answers for one in `hang` (the deadline's own test subject). */
+  function fakePool(broken: string[], hang: string[] = []) {
+    const dialed: string[] = [];
+    const bodies: DialedBody[] = [];
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as DialedBody;
+        const target = typeof body.model === 'string' ? body.model : '';
+        dialed.push(target);
+        bodies.push(body);
+        if (hang.includes(target)) return new Promise<Response>(() => {});
+        if (broken.includes(target)) {
+          return new Response(JSON.stringify({ error: { message: 'dead upstream' } }), {
+            status: 502,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return Response.json(fakeChat(ANSWERS));
+      },
+    });
+    return { upstream, dialed, bodies };
+  }
+
+  /** Fixture shorthand for a key: the store fields are filled in below. */
+  type FixtureKey = { name: string; key: string; modelAccess?: ApiKeyConfig['modelAccess'] };
+
+  /** Two plus-tier members behind one combo: `chain/a` is always the head. */
+  function chainConfig(
+    port: number,
+    opts: { apiKeys?: FixtureKey[]; firstContextWindow?: number } = {}
+  ): RouterConfig {
+    const config = makeConfig(
+      [
+        {
+          name: 'chain-test',
+          type: 'openai-chat',
+          baseUrl: `http://localhost:${port}`,
+          apiKey: 'sk-test',
+          timeoutMs: 5000,
+        },
+      ],
+      [
+        {
+          id: 'chain/a',
+          provider: 'chain-test',
+          upstreamModel: 'a',
+          tier: 'plus',
+          ...(opts.firstContextWindow ? { contextWindow: opts.firstContextWindow } : {}),
+          pricing: { input: 0, output: 0, cacheRead: 0 },
+        },
+        {
+          id: 'chain/b',
+          provider: 'chain-test',
+          upstreamModel: 'b',
+          tier: 'plus',
+          pricing: { input: 0, output: 0, cacheRead: 0 },
+        },
+      ]
+    );
+    config.combos = [{ id: 'chainpool', models: ['chain/a', 'chain/b'] }];
+    config.apiKeys = (opts.apiKeys ?? []).map((k, index): ApiKeyConfig => ({
+      id: `key-${index}`,
+      name: k.name,
+      key: k.key,
+      enabled: true,
+      createdAt: new Date(0).toISOString(),
+      ...(k.modelAccess ? { modelAccess: k.modelAccess } : {}),
+    }));
+    return config;
+  }
+
+  test('a dead tier head hands the decision to the next member instead of failing', async () => {
+    useSandbox('plain');
+    const { upstream, dialed } = fakePool(['a']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ, model: 'plus' } });
+      expect(res.statusCode).toBe(200);
+      // The client asked for a tier; the answer names the model that served it.
+      expect(res.headers['x-ocr-model']).toBe('chain/b');
+      expect(res.json().model).toBe('chain/b');
+      expect(dialed).toEqual(['a', 'b']);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('combo as systemone.defaultModel walks its members in config order', async () => {
+    useDiskSystemone('disk-combo', 'protocol:\n  systemone:\n    defaultModel: "chainpool"\n');
+    const { upstream, dialed } = fakePool(['a']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ } });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['x-ocr-model']).toBe('chain/b');
+      expect(dialed).toEqual(['a', 'b']);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('a named physical model is served by THAT model: no substitution', async () => {
+    useSandbox('plain');
+    const { upstream, dialed } = fakePool(['a']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ, model: 'chain/a' } });
+      // The old single-candidate error mapping stays verbatim: the upstream's own
+      // status, not a chain 503, and the successor is never dialled.
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error.code).toBe('upstream_error');
+      expect(dialed).toEqual(['a']);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('failover:true opts a named model into the chain, and the flag never reaches the vendor', async () => {
+    useSandbox('plain');
+    const { upstream, dialed, bodies } = fakePool(['a']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/systemone',
+        payload: { ...REQ, model: 'chain/a', failover: true },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['x-ocr-model']).toBe('chain/b');
+      expect(dialed).toEqual(['a', 'b']);
+      // `failover` is the gateway's own routing opt-in: the outbound prompt is
+      // {state, questions} only, so it must not leak into the vendor body.
+      expect(JSON.stringify(bodies)).not.toContain('failover');
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('every candidate dead → 503 no_healthy_model naming the tried chain', async () => {
+    useDiskSystemone('disk-combo-all-dead', 'protocol:\n  systemone:\n    defaultModel: "chainpool"\n');
+    const { upstream, dialed } = fakePool(['a', 'b']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ } });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe('no_healthy_model');
+      expect(res.json().error.message).toContain('tried: chain/a → chain/b');
+      expect(dialed).toEqual(['a', 'b']);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('a chain never dials a model the calling key may not use', async () => {
+    useSandbox('plain');
+    const { upstream, dialed } = fakePool(['a']);
+    try {
+      const { app } = bootServer(
+        chainConfig(upstream.port, {
+          apiKeys: [{ name: 'no-b', key: 'sk-no-b', modelAccess: { mode: 'deny', models: ['chain/b'] } }],
+        })
+      );
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/systemone',
+        headers: { authorization: 'Bearer sk-no-b' },
+        payload: { ...REQ, model: 'plus' },
+      });
+      // chain/b is denied, so it cannot be reached through chain/a's failure.
+      expect(dialed).toEqual(['a']);
+      expect(res.statusCode).toBe(502);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('a name whose whole chain the key may not dial is a 403, never a 404', async () => {
+    // ADR-0008 §7: the combo resolves (both members exist), but the key may dial
+    // none of them — a policy verdict. Falling through to `Model 'chainpool'
+    // not found.` would send the operator chasing a catalog entry that is fine.
+    useDiskSystemone('disk-combo-denied-all', 'protocol:\n  systemone:\n    defaultModel: "chainpool"\n');
+    const { upstream, dialed } = fakePool([]);
+    try {
+      const { app } = bootServer(
+        chainConfig(upstream.port, {
+          apiKeys: [
+            { name: 'no-chain', key: 'sk-no-chain', modelAccess: { mode: 'deny', models: ['chain/a', 'chain/b'] } },
+          ],
+        })
+      );
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/systemone',
+        headers: { authorization: 'Bearer sk-no-chain' },
+        payload: { ...REQ },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe('model_not_allowed');
+      expect(dialed).toEqual([]);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('the chain budget stops the walk instead of hanging the caller', async () => {
+    useDiskSystemone('disk-budget', 'protocol:\n  systemone:\n    defaultModel: "chainpool"\n    timeoutMs: 250\n');
+    const { upstream, dialed } = fakePool([], ['a']);
+    try {
+      const { app } = bootServer(chainConfig(upstream.port));
+      const started = Date.now();
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ } });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe('no_healthy_model');
+      expect(res.json().error.message).toContain('chain budget 250ms exhausted');
+      // The budget is the WHOLE chain's: a successor never starts once it is spent,
+      // so a hung head cannot turn into a hang multiplied by pool size.
+      expect(dialed).toEqual(['a']);
+      expect(Date.now() - started).toBeLessThan(4000);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('an IR refusal is not laundered through the rest of the chain', async () => {
+    useSandbox('plain');
+    const { upstream, dialed } = fakePool([]);
+    try {
+      // chain/a cannot carry the prompt (context 1000), chain/b could: walking on
+      // would silently answer a request this wire has to refuse.
+      const { app } = bootServer(chainConfig(upstream.port, { firstContextWindow: 1000 }));
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/systemone',
+        payload: { ...REQ, model: 'plus', state: 'x'.repeat(20_000) },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('context_length_exceeded');
+      expect(dialed).toEqual([]);
     } finally {
       upstream.stop(true);
     }

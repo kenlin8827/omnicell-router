@@ -24,7 +24,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, FlaskConical, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, CRITERIA_PROFILES, type ApiKeyItem, type CriteriaProfile } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
@@ -887,7 +887,7 @@ const JsonBlock: React.FC<{
             <>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => void copy()}
                 title={t('chat.jsonCopy')}
                 aria-label={t('chat.jsonCopy')}
@@ -896,7 +896,7 @@ const JsonBlock: React.FC<{
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => setFull((f) => !f)}
                 title={t('chat.jsonExpand')}
                 aria-label={t('chat.jsonExpand')}
@@ -1544,7 +1544,7 @@ const TurnBubble: React.FC<{
             // text elsewhere. Same slot as the JSON well's own dialog.
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-secondary btn-icon-md"
               onClick={() => void copyMessage()}
               title={t('chat.copyMessageText')}
               aria-label={t('chat.copyMessageText')}
@@ -1849,6 +1849,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     () => (scopedModels === null ? catalog : mergeScopedModels(scopedModels, catalog)),
     [scopedModels, catalog],
   );
+  /** The shared catalog's id set as ONE comparable string: the scoped read
+   *  below re-runs when it changes, because a provider or model disabled
+   *  while this page stayed mounted only shows up as ids leaving the catalog
+   *  (the /v1/models membership would otherwise stay the pre-disable one). */
+  const catalogIdKey = useMemo(() => catalog.map((r) => r.id).join('\n'), [catalog]);
   /** Gateway ids (`local/<name>`) of live local models → their run status, for
    *  the picker's micro-badge. A local model is registered even while stopped,
    *  so this is the only fact that separates "callable now" from "start it
@@ -2588,7 +2593,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     return () => {
       alive = false;
     };
-  }, [activeKey, activationSeq]);
+  }, [activeKey, activationSeq, catalogIdKey]);
 
   // Live local runs → the picker's "Running" micro-badge. `/v1/models` keeps
   // every registered local model, stopped ones included, so the run list is
@@ -3924,7 +3929,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         >
           <div className="card-header" style={{ flexShrink: 0 }}>
             <div className="card-title">
-              <MessagesSquare size={ICON_SIZE['lg']} color="var(--accent)" />
+              {/* Bench glyph: this card is the setup/decision form for BOTH modes
+                (key, model, wire, params, tools), so a chat bubble mislabels it —
+                and is outright wrong on the decision tab. The transcript card below keeps
+                the bubble, because that row names the conversation. */}
+              <FlaskConical size={ICON_SIZE['lg']} color="var(--accent)" />
               <span>{mode === 'chat' ? t('chat.title') : t('decision.title')}</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -4855,7 +4864,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 chrome button already serves it; no duplicate. */}
               {chatExpanded && (
                 <button
-                  className="btn btn-xs"
+                  className="btn btn-sm btn-icon"
                   onClick={toggleChatWide}
                   title={t(chatWide ? 'chat.narrow' : 'chat.wide')}
                   aria-label={t(chatWide ? 'chat.narrow' : 'chat.wide')}
@@ -4864,7 +4873,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 </button>
               )}
               <button
-                className="btn btn-xs"
+                className="btn btn-sm btn-icon"
                 onClick={() => setChatExpanded(v => !v)}
                 title={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
                 aria-label={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
@@ -5095,7 +5104,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   style={{ flex: 1, fontSize: 'var(--text-sm)' }}
                   autoFocus
                 />
-                <button className="btn btn-primary btn-sm" onClick={savePreset}>
+                <button className="btn btn-primary" onClick={savePreset}>
                   <Save size={ICON_SIZE['sm']} />
                   <span>{t('common.save')}</span>
                 </button>

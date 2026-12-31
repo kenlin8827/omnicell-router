@@ -8,6 +8,7 @@ import { caCertPath } from '../../ingress-proxy/ca.js';
 import { liveIngressListenPorts } from '../../ingress-proxy/ports.js';
 import type { RouterConfig } from '../../config/types.js';
 import { probePathDirs, runCommand } from '../../utils/run-command.js';
+import { resolveRuntimeCliCommand } from '../../runtime/metadata.js';
 import { getOcrHomeDir } from '../paths.js';
 import type { ClientLaunchVerb } from './launcher.js';
 /** Last-resort fallback URL when config is unreadable; mirrors the config default. */
@@ -192,7 +193,8 @@ export type CoreWarningCode =
   | 'ca_trust_unknown'
   | 'proxy_not_running'
   | 'ide_running'
-  | 'ide_truststore_readonly';
+  | 'ide_truststore_readonly'
+  | 'exclusive_teardown';
 
 export interface ClientActionWarning {
   /** A `CoreWarningCode`, or a code the owning plugin declared in `warningLabels`. */
@@ -237,11 +239,12 @@ export interface ClientAdapter {
    */
   icon?: string;
   /**
-   * Hook ids this hook MUTUALLY EXCLUDES: setting this hook up tears the
-   * sibling down first, and the registry tears this hook down when one of the
-   * listed ids is set up (both directions need only ONE side to declare).
-   * Only ids that can actually be installed are legal; the pairing is
-   * consulted by the generic `setupClient` logic — never hardcoded per id.
+   * Hook ids this hook MUTUALLY EXCLUDES: setting this hook up tears any
+   * hooked sibling down once this hook's own setup succeeds (rolling this hook
+   * back if that teardown fails), and the registry applies the same rule when
+   * one of the listed ids is set up (both directions need only ONE side to
+   * declare). Only ids that can actually be installed are legal; the pairing
+   * is consulted by the generic `setupClient` logic — never hardcoded per id.
    */
   exclusiveWith?: readonly string[];
   /**
@@ -313,6 +316,18 @@ export interface ClientAdapter {
    */
   launchVerbs?(): ClientLaunchVerb[];
   /**
+   * Set false when this config hook writes no per-model catalog metadata, so a
+   * pool-rebuild metadata refresh would be a no-op or disruptive (BrowserKitten's
+   * bridge state requires an extension reload). Default: true for config hooks.
+   */
+  modelMetadataSync?: boolean;
+  /**
+   * Extra model ids this hook materializes or derives metadata from beyond the
+   * console's recorded selection (e.g. appended official catalog rows,
+   * untouched config slot envs). Unioned into the auto-sync metadata fingerprint.
+   */
+  modelMetadataIds?(): Promise<string[]> | string[];
+  /**
    * Plugin id that owns this client's MODEL SURFACE, when that surface is not
    * the hook's own config (a `client-gateway` package's catalog editor).
    * Declared by the adapter, so the console never carries a client→plugin
@@ -361,8 +376,16 @@ function runVersionProbe(cmd: string[]): Promise<ClientVersionProbe> {
     // POSIX probe PATH: a gateway launched by the desktop shell or a daemon
     // inherits a minimal GUI PATH, so the CLI dirs (`~/.local/bin`, Homebrew,
     // nvm…) the operator's CLIs actually live in are searched explicitly.
-    const { ok, stdout, notFound } = await runCommand(cmd[0], cmd.slice(1), 5000, { pathDirs: probePathDirs() });
-    const version = ok ? stdout.match(/\d+(?:\.\d+)+/)?.[0] ?? null : null;
+    // The shared runtime table resolves a bare command to its installed executable
+    // (PATH, package-manager/installer homes, desktop-bundled launchers) so a CLI that
+    // lives off PATH is probed instead of answered `missing`.
+    const executable = resolveRuntimeCliCommand(cmd[0]) ?? cmd[0];
+    const { ok, stdout, notFound } = await runCommand(executable, cmd.slice(1), 5000, { pathDirs: probePathDirs() });
+    // Keep a prerelease/build suffix (`1.0.0-preview.1`) — dropping it turns a distinct
+    // preview install into a fabricated release version.
+    const version = ok
+      ? stdout.match(/\d+(?:\.\d+)+(?:[-+][0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?/)?.[0] ?? null
+      : null;
     // A command that is simply not there is the ONLY thing that may be called
     // "not installed"; a broken install (a shim whose package is gone), a
     // deadline or a non-zero exit all leave the question open.

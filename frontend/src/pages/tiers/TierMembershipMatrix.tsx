@@ -4,6 +4,8 @@ import { Combobox } from '../../components/Combobox';
 import { ScrollTable } from '../../components/ScrollTable';
 import { useI18n } from '../../i18n/I18nContext';
 import { TierModelMark } from './TierModelMark';
+import { ProviderChip } from '../../components/ProviderChip';
+import { modelRefParts } from '../../lib/model-options';
 import {
   BOARD_TIERS,
   matrixRows,
@@ -25,6 +27,11 @@ export const TierMembershipMatrix: React.FC<{
   /** Catalog fetch finished. Until then an empty id list is "still loading". */
   catalogReady?: boolean;
   logoMap?: Record<string, string>;
+  /** Full id → catalog name for rows where the name adds a fact beyond the
+   *  id (built with modelDisplayName in TiersPage). When present a cell leads
+   *  with the name and the id rides the hover title — the same rule the model
+   *  pickers follow. Absent (or no entry) → id inline, unchanged. */
+  modelNames?: Record<string, string>;
   /** Drawer chrome already carries the title and the standing hint. */
   embedded?: boolean;
   initialFilter?: MatrixFilter;
@@ -40,6 +47,7 @@ export const TierMembershipMatrix: React.FC<{
   onJoin,
   catalogReady = true,
   logoMap = {},
+  modelNames = {},
   embedded = false,
   initialFilter = 'all',
   focusIds,
@@ -64,16 +72,20 @@ export const TierMembershipMatrix: React.FC<{
     const q = query.trim().toLowerCase();
     return rows.filter((row) => {
       if (focusSet && !focusSet.has(row.id)) return false;
-      if (q && !row.id.toLowerCase().includes(q)) return false;
+      // Search matches either spelling — the row shows a name but the id is
+      // still what a user pastes from a log.
+      if (q && !row.id.toLowerCase().includes(q) && !(modelNames[row.id] ?? '').toLowerCase().includes(q)) return false;
       if (filter === 'overlap') return row.tiers.length > 1;
       return true;
     });
-  }, [rows, query, filter, focusSet]);
+  }, [rows, query, filter, focusSet, modelNames]);
 
   const unpooledVisible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? unpooled.filter((id) => id.toLowerCase().includes(q)) : unpooled;
-  }, [unpooled, query]);
+    return q
+      ? unpooled.filter((id) => id.toLowerCase().includes(q) || (modelNames[id] ?? '').toLowerCase().includes(q))
+      : unpooled;
+  }, [unpooled, query, modelNames]);
 
   const joinTarget = (manualTiers.includes(joinTier as BoardTier) ? joinTier : manualTiers[0]) as
     | BoardTier
@@ -162,12 +174,16 @@ export const TierMembershipMatrix: React.FC<{
             empty={emptyText}
             columns={columns}
           >
-            {visible.map((row) => (
+            {visible.map((row) => {
+              const dn = modelNames[row.id];
+              const parts = modelRefParts(row.id);
+              return (
               <tr key={row.id}>
                 <td>
                   <div className="tiers-matrix-id" data-tip={row.id}>
-                    <TierModelMark id={row.id} logoMap={logoMap} size={18} />
-                    <span>{row.id}</span>
+                    <TierModelMark id={row.id} name={dn} logoMap={logoMap} size={18} />
+                    <span>{dn ?? parts.model}</span>
+                    {parts.provider && <ProviderChip ns={parts.provider} />}
                   </div>
                 </td>
                 {BOARD_TIERS.map((tier) => (
@@ -176,7 +192,8 @@ export const TierMembershipMatrix: React.FC<{
                   </td>
                 ))}
               </tr>
-            ))}
+              );
+            })}
           </ScrollTable>
         </div>
       )}
@@ -214,10 +231,14 @@ export const TierMembershipMatrix: React.FC<{
           ) : unpooledVisible.length === 0 ? (
             <div className="tiers-unpooled-empty">{t('tierPolicy.matrixEmpty')}</div>
           ) : (
-            unpooledVisible.map((id) => (
+            unpooledVisible.map((id) => {
+              const dn = modelNames[id];
+              const parts = modelRefParts(id);
+              return (
               <div key={id} className="tiers-unpooled-row">
-                <TierModelMark id={id} logoMap={logoMap} size={18} />
-                <span className="tiers-unpooled-id" data-tip={id}>{id}</span>
+                <TierModelMark id={id} name={dn} logoMap={logoMap} size={18} />
+                <span className="tiers-unpooled-id" data-tip={id}>{dn ?? parts.model}</span>
+                {parts.provider && <ProviderChip ns={parts.provider} />}
                 {manualTiers.length > 0 && joinTarget && (
                   <button
                     type="button"
@@ -232,7 +253,8 @@ export const TierMembershipMatrix: React.FC<{
                   </button>
                 )}
               </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

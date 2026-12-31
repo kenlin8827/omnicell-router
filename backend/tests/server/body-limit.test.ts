@@ -139,9 +139,11 @@ describe('native-transport request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
 
   it('mounts Gemini client inference routes', async () => {
     const body = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'gateway contract' }] }] });
-    for (const operation of ['generateContent', 'streamGenerateContent?alt=sse']) {
-      const result = await post('/v1beta/models/gemini-test:' + operation, body);
-      assert.equal(result.status, 200);
+    for (const model of ['gemini-test', 'workbuddy-cn/step-5']) {
+      for (const operation of ['generateContent', 'streamGenerateContent?alt=sse']) {
+        const result = await post('/v1beta/models/' + model + ':' + operation, body);
+        assert.equal(result.status, 200);
+      }
     }
   });
 

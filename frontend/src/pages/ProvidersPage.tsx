@@ -24,6 +24,7 @@ import {
   type CredentialQuotaView,
   type QuotaWindow,
   type ProtocolVocabularyEntry,
+  COOLDOWN_ONLY_RULE,
   type ProtocolPresenceMap,
   type PluginAuthType,
 } from '../lib/api';
@@ -36,6 +37,7 @@ import {
   compileLimitDrafts,
   draftFromRule,
   ruleLabel,
+  ruleText,
   type LimitDraft,
 } from '../components/RateLimitEditor';
 import { ProviderModelsDialog } from '../components/ProviderModelsDialog';
@@ -63,7 +65,7 @@ import { failureCaption } from '../lib/quotaFailure';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
-import { credentialDisplayName } from '../lib/credential-name';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 import { ICON_SIZE } from '../lib/icon-size';
 /** Shared provider display sort: localized display name A→Z (case-insensitive),
  *  falling back to the id when a row carries no display name (def-only
@@ -559,8 +561,8 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   if (quota.badge === 'stale' && quota.lastFailureAt) {
     lines.push(t('op.quotaStaleSince', { when: formatCountdown(Math.max(0, now - quota.lastFailureAt)) }));
   }
-  // The recorded verdict (upstream status + its own words) — a covered pair
-  // whose credential was rejected or whose plan is inactive must not read as
+  // The recorded verdict (upstream status + its own words) — a covered credential
+  // that was rejected or whose plan is inactive must not read as
   // "waiting for the first sync".
   const failed = failureCaption(quota, t);
   if (failed) lines.push(failed);
@@ -646,11 +648,14 @@ function useCountdownClock(untilMax: number): number {
 
 /**
  * Local binding of the shared resolver (`lib/credential-name`). OCR never invents a
- * name, and the placeholder carries no fingerprint either — unlabeled rows are
- * already distinguished by their masked key, which is what the console shows.
+ * name: unlabeled rows name themselves by the masked key, then `#prefix`, and only
+ * a credential with neither falls through to the localized unnamed placeholder.
  */
 function credentialName(a: CredentialMeta, unnamed: string, machineLogin?: string): string {
-  return credentialDisplayName(a, { unnamed, ...(machineLogin ? { machineLogin } : {}) });
+  return credentialDisplayName(a, {
+    unnamed: credentialFallbackName(a, unnamed),
+    ...(machineLogin ? { machineLogin } : {}),
+  });
 }
 
 type CredentialZoomRowProps = {
@@ -744,7 +749,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {remaining > 0 && (
         <span
           style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
-          title={t('op.credentialOpenPairs', { n: credential.openPairs })}
+          title={t('op.credentialOpenModelBreakers', { n: credential.openModelBreakers })}
         >
           <Clock size={ICON_SIZE['2xs']} />
           {formatCountdown(remaining)}
@@ -755,7 +760,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {(credential.limits ?? []).length > 0 && (
         <span
           style={{ ...badgeStyle('var(--accent)', 'color-mix(in srgb, var(--accent) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
-          title={(credential.limits ?? []).map(ruleLabel).join('\n')}
+          title={(credential.limits ?? []).map((r) => ruleLabel(r, t)).join('\n')}
         >
           <Gauge size={ICON_SIZE['2xs']} />
           {(credential.limits ?? []).length}
@@ -764,7 +769,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {/* Quota tracking badge: present only when the provider is COVERED —
           absence != the `unverified` state. Display-only, never gates routing.
           The machine-login row has NO quota of its own: the addressable account is the
-          provider's `cli-login` pair (same budget, one row), so a badge here would sit
+          provider's `cli-login` credential (same budget, one row), so a badge here would sit
           on "waiting for the first probe" forever. Say not-applicable instead. */}
       {credential.quota && !credential.machineLogin && <QuotaBadge quota={credential.quota} />}
       {credential.machineLogin && (
@@ -1173,10 +1178,10 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
       width={400}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy || !password} onClick={onConfirm}>
+          <button className="btn btn-primary" disabled={busy || !password} onClick={onConfirm}>
             <Copy size={ICON_SIZE['xs']} />
             <span>{busy ? t('op.copyKeyCopying') : t('op.copyKeyConfirm')}</span>
           </button>
@@ -1226,10 +1231,10 @@ const CredentialLimitsDialog: React.FC<{
       width={460}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy} onClick={onSave}>
+          <button className="btn btn-primary" disabled={busy} onClick={onSave}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -1244,25 +1249,35 @@ const CredentialLimitsDialog: React.FC<{
               {t('op.credentialLimitsWindows')}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {windows.map((w) => (
-                <div
-                  key={w.rule}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    fontSize: 'var(--text-sm)',
-                    fontFamily: FONT_MONO,
-                    color: w.retryAfterMs > 0 ? 'var(--accent-amber)' : 'var(--text-dim)',
-                  }}
-                >
-                  <span>{w.rule}</span>
-                  <span>
-                    {w.used} / {w.limit}
-                    {w.retryAfterMs > 0 ? ` · ${t('op.credentialLimitsRetryIn', { s: Math.ceil(w.retryAfterMs / 1000) })}` : ''}
-                  </span>
-                </div>
-              ))}
+              {windows.map((w) => {
+                const scopedModel = w.subject.includes('#') ? w.subject.slice(w.subject.indexOf('#') + 1) : undefined;
+                const cooling = w.rule === COOLDOWN_ONLY_RULE;
+                const hasCooldown = (w.cooldownMs ?? 0) > 0;
+                return (
+                  <div
+                    key={`${w.subject}|${w.rule}`}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      fontSize: 'var(--text-sm)',
+                      fontFamily: FONT_MONO,
+                      color: w.retryAfterMs > 0 || cooling || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)',
+                    }}
+                  >
+                    <span>{cooling ? scopedModel ?? t('guardrails.scopeProviderCredential') : ruleText(w.rule, t)}</span>
+                    <span>
+                      {cooling
+                        ? t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })
+                        : `${w.used} / ${w.limit}${
+                            hasCooldown
+                              ? ` · ${t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })}`
+                              : ''
+                          }${w.retryAfterMs > 0 ? ` · ${t('op.credentialLimitsRetryIn', { s: Math.ceil(w.retryAfterMs / 1000) })}` : ''}`}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -1300,12 +1315,12 @@ const CredentialLabelDialog: React.FC<{
       width={420}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
           {/* An emptied draft is the CLEAR gesture — the title says so. */}
           <button
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary"
             disabled={busy || next === current}
             title={next ? t('op.credentialRename') : t('op.credentialClearLabel')}
             onClick={submit}
@@ -1364,10 +1379,10 @@ const CredentialWeightDialog: React.FC<{
       width={420}
       footerRight={
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={busy || next === current} onClick={submit}>
+          <button className="btn btn-primary" disabled={busy || next === current} onClick={submit}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -1482,17 +1497,17 @@ const ProviderPriorityDialog: React.FC<{
       width={460}
       maxSize={{ width: 'min(460px, 92vw)' }}
       footerLeft={(
-        <button className="btn btn-sm" disabled={atDefault} onClick={() => setDraft([])}>
+        <button className="btn" disabled={atDefault} onClick={() => setDraft([])}>
           <RotateCcw size={ICON_SIZE['xs']} />
           <span>{t('op.providerPriorityReset')}</span>
         </button>
       )}
       footerRight={(
         <>
-          <button className="btn btn-sm" onClick={onCancel}>
+          <button className="btn" onClick={onCancel}>
             <span>{t('common.cancel')}</span>
           </button>
-          <button className="btn btn-sm btn-primary" disabled={!dirty} onClick={commit}>
+          <button className="btn btn-primary" disabled={!dirty} onClick={commit}>
             <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
@@ -2369,7 +2384,13 @@ export const ProvidersPage: React.FC = () => {
     try {
       const snap = await api.getRateLimitWindows();
       const subject = `credential:${providerId}:${a.keyHashPrefix}`;
-      setLimitsWindows(snap.windows.filter((w) => w.subject === subject));
+      // The credential's own window rows plus the `#<model>` subject rows a
+      // plain upstream 429 cools — a cooled model is skipped with no local rule
+      // to explain it, so the model-subject row is the only place the operator
+      // can see why.
+      setLimitsWindows(
+        snap.windows.filter((w) => w.subject === subject || w.subject.startsWith(`${subject}#`))
+      );
     } catch (err) {
       console.warn('[ratelimit] live window snapshot fetch failed', err);
       setLimitsWindows([]);
@@ -4321,7 +4342,7 @@ export const ProvidersPage: React.FC = () => {
               maxSize={{ width: 'min(860px, 94vw)' }}
               footerLeft={
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   disabled={!canWriteCredential(p.id)}
                   title={
                     !canWriteCredential(p.id)
@@ -4341,7 +4362,7 @@ export const ProvidersPage: React.FC = () => {
                 </button>
               }
               footerRight={
-                <button className="btn btn-sm" onClick={() => setZoomProviderId(null)}>
+                <button className="btn" onClick={() => setZoomProviderId(null)}>
                   <span>{t('common.close')}</span>
                 </button>
               }
@@ -4407,7 +4428,7 @@ export const ProvidersPage: React.FC = () => {
             width={720}
             footerLeft={
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={async () => {
                   if (await copyToClipboard(probeDetail.error)) toast.success(t('op.probeDetailCopied'));
                   else toast.error(t('op.copyFailed'));
@@ -4418,7 +4439,7 @@ export const ProvidersPage: React.FC = () => {
               </button>
             }
             footerRight={
-              <button className="btn btn-sm" onClick={() => setProbeDetail(null)}>
+              <button className="btn" onClick={() => setProbeDetail(null)}>
                 <span>{t('common.close')}</span>
               </button>
             }
@@ -4455,8 +4476,8 @@ export const ProvidersPage: React.FC = () => {
             width={560}
             footerRight={
               <>
-                <button className="btn btn-sm" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
-                <button className="btn btn-primary btn-sm" disabled={savingDef} onClick={saveDefEdit}>
+                <button className="btn" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
+                <button className="btn btn-primary" disabled={savingDef} onClick={saveDefEdit}>
                   <Check size={ICON_SIZE['xs']} />
                   <span>{savingDef ? t('op.savingDef') : t('op.saveDef')}</span>
                 </button>
@@ -4515,7 +4536,7 @@ export const ProvidersPage: React.FC = () => {
                     addEditCustomProtocol();
                   }}
                 />
-                <button type="button" className="btn btn-sm" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
+                <button type="button" className="btn btn-secondary btn-icon-md" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
                   +
                 </button>
                 {/* The ONE trigger: asking the first time and asking again are the same
@@ -4525,13 +4546,13 @@ export const ProvidersPage: React.FC = () => {
                     key is only ever paired with the URL the def already holds. */}
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn"
                   style={{ flex: 'none' }}
                   disabled={savingDef || editUrlDirty || !!editDetect?.running}
                   title={editUrlDirty ? t('op.detectEditSaveFirst') : undefined}
                   onClick={runEditDetect}
                 >
-                  <RefreshCw size={ICON_SIZE['xs']} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <RefreshCw size={ICON_SIZE['sm']} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                   <span>{editDetect && !editDetect.running ? t('op.detectRetry') : t('op.detectEditAction')}</span>
                 </button>
               </div>

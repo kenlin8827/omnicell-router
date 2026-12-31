@@ -640,6 +640,8 @@ export class BrowserKittenClientAdapter implements ClientAdapter {
   name = 'browserkitten' as const;
   displayName = 'BrowserKitten';
   hookKind = 'config' as const;
+  /** Bridge files carry models + key only — no catalog metadata to refresh. */
+  modelMetadataSync = false as const;
   icon = 'browserkitten';
 
   getConfigPath(): string {

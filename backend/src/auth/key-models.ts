@@ -80,7 +80,10 @@ export function buildKeyModelsView(
     provider: 'omnicell-router',
     tier: '',
     virtual: false,
-    allowed: registry.resolveCombo(c.id).every((mem) => isModelAllowed(mem.id, policy, mem.tier)),
+    allowed: (() => {
+      const members = registry.resolveCombo(c.id);
+      return members.length > 0 && members.every((mem) => isModelAllowed(mem.id, policy, mem.tier));
+    })(),
   }));
   // Variant rows (mirrors /v1/models): `base-variant` ids resolve to the
   // base model with a pinned reasoning effort; the policy verdict inherits

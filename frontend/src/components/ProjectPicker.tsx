@@ -56,10 +56,18 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
       projects.map((p) => ({
         value: p.id,
         label: p.name || p.path,
-        meta: p.path,
+        // The path rides its own line under the name: inline `meta` would sit
+        // beside the name and widen the row, and `tip` equal to the sublabel
+        // would collapse the row to one line with the path on a hover bubble.
+        sublabel: p.path,
       })),
     [projects]
   );
+  const selected = projects.find((p) => p.id === value);
+  // The closed trigger shows the name, so hover carries the hidden path; the
+  // trigger drops it while the panel is open (Combobox emits an empty data-tip
+  // there). A nameless project already shows its path — nothing to bubble.
+  const triggerTip = selected?.name ? selected.path : undefined;
 
   const openManage = () => {
     if (onManage) {
@@ -72,10 +80,10 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
   return (
     <>
       {projects.length === 0 ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: buttonHeight ?? 30, ...rootStyle }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: buttonHeight ?? 'var(--control-h-md)', ...rootStyle }}>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn"
             onClick={openManage}
             style={{
               ...(buttonHeight ? { height: buttonHeight } : {}),
@@ -90,20 +98,19 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
           <InfoTip text={t('harness.noProjectsAvailable')} variant="warning" />
         </div>
       ) : (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', ...rootStyle }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', ...rootStyle }} data-tip={triggerTip}>
           <div style={comboboxContainerStyle ?? { flex: 1, minWidth: 0 }}>
             <Combobox
               value={value}
               onChange={onChange}
               options={options}
               placeholder={placeholder ?? t('harness.selectProjectPlaceholder')}
-              hideMetaInTrigger
               panelMinWidth={280}
             />
           </div>
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
+            className="btn btn-ghost"
             onClick={openManage}
             data-tip={t('harness.manageProjects')}
             aria-label={t('harness.manageProjects')}

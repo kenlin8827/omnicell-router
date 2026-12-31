@@ -17,17 +17,17 @@ vi.mock('../lib/useQuotaRefresh', () => ({
 
 import { QuotaPeek } from './QuotaPeek';
 import { I18nProvider } from '../i18n/testing';
-import type { CredentialQuotaView, QuotaOverview, QuotaPairRow, QuotaWindow } from '../lib/api';
+import type { CredentialQuotaView, QuotaOverview, ProviderCredentialQuotaRow, QuotaWindow } from '../lib/api';
 
 function windowWith(nameCode: string, remainingPct: number | null, resetAt: number | null, extra: Partial<QuotaWindow> = {}): QuotaWindow {
   return { name: nameCode, nameCode, remainingPct, used: null, total: null, resetAt, unlimited: false, ...extra };
 }
 
-function pairRow(
+function credentialRow(
   providerId: string,
   windows: QuotaWindow[],
   extra: { badge?: CredentialQuotaView['badge']; lastFailure?: CredentialQuotaView['lastFailure']; label?: string } = {}
-): QuotaPairRow {
+): ProviderCredentialQuotaRow {
   return {
     providerId,
     keyHashPrefix: `${providerId}-abcd`,
@@ -37,13 +37,13 @@ function pairRow(
   };
 }
 
-function renderPeek(pairs: QuotaPairRow[]) {
+function renderPeek(credentials: ProviderCredentialQuotaRow[]) {
   const overview: QuotaOverview = {
     status: 'ok',
     enabled: true,
     coverage: [],
     rejected: [],
-    pairs,
+    credentials,
     events: [],
   };
   mocks.overview.mockReturnValue({ data: overview, error: null, refresh: mocks.refresh });
@@ -65,8 +65,8 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('labels the chip as remaining quota and names owner, window and reset', () => {
     renderPeek([
-      pairRow('alpha', [windowWith('weekly', 12, Date.now() + 60_000)], { label: 'Primary key' }),
-      pairRow('beta', [windowWith('weekly', 0, Date.now() + 300_000)], { label: 'Backup key' }),
+      credentialRow('alpha', [windowWith('weekly', 12, Date.now() + 60_000)], { label: 'Primary key' }),
+      credentialRow('beta', [windowWith('weekly', 0, Date.now() + 300_000)], { label: 'Backup key' }),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — alpha · Primary key/ });
     expect(chip).toHaveProperty('textContent', '12% left');
@@ -77,10 +77,10 @@ describe('QuotaPeek — sidebar footer chip', () => {
     expect(chip.getAttribute('aria-label')).not.toContain('beta');
   });
 
-  it('does not let an exhausted pair pin the chip while another pair has quota', () => {
+  it('does not let an exhausted credential pin the chip while another has quota', () => {
     renderPeek([
-      pairRow('alpha', [windowWith('weekly', 0, null)], { label: 'Exhausted key' }),
-      pairRow('beta', [windowWith('weekly', 40, null)], { label: 'Usable key' }),
+      credentialRow('alpha', [windowWith('weekly', 0, null)], { label: 'Exhausted key' }),
+      credentialRow('beta', [windowWith('weekly', 40, null)], { label: 'Usable key' }),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — beta · Usable key/ });
     expect(chip.textContent).toBe('40% left');
@@ -90,8 +90,8 @@ describe('QuotaPeek — sidebar footer chip', () => {
   it('keeps the chip independent of the panel status filter', () => {
     const failure = { reason: 'auth' as const, at: 1 };
     renderPeek([
-      pairRow('healthy', [windowWith('weekly', 40, null)]),
-      pairRow('broken', [windowWith('weekly', 0, null)], { badge: 'unverified', lastFailure: failure }),
+      credentialRow('healthy', [windowWith('weekly', 40, null)]),
+      credentialRow('broken', [windowWith('weekly', 0, null)], { badge: 'unverified', lastFailure: failure }),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — healthy/ });
     expect(chip.textContent).toBe('40% left');
@@ -108,8 +108,8 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('names an empty cash balance when no usable quota remains', () => {
     renderPeek([
-      pairRow('cash', [windowWith('balance', 100, null, { used: 10, total: 10 })]),
-      pairRow('credited', [windowWith('weekly', 0, null)]),
+      credentialRow('cash', [windowWith('balance', 100, null, { used: 10, total: 10 })]),
+      credentialRow('credited', [windowWith('weekly', 0, null)]),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — cash/ });
     expect(chip.textContent).toBe('Balance empty');
@@ -118,8 +118,8 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('reports a funded cash balance when no percentage window is usable', () => {
     renderPeek([
-      pairRow('cash', [windowWith('balance', 100, null, { used: 2, total: 12, nameArg: 'USD' })]),
-      pairRow('credited', [windowWith('weekly', 0, null)]),
+      credentialRow('cash', [windowWith('balance', 100, null, { used: 2, total: 12, nameArg: 'USD' })]),
+      credentialRow('credited', [windowWith('weekly', 0, null)]),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — cash/ });
     // The chip is wallet icon + amount + unit (no leading "Balance" word);
@@ -132,7 +132,7 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('localizes the credits unit in zh-CN and keeps the balance word in the title only', () => {
     localStorage.setItem('ocr_lang', 'zh');
-    renderPeek([pairRow('cash', [windowWith('balance', 100, null, { used: 0, total: 505.05, nameArg: 'credits' })])]);
+    renderPeek([credentialRow('cash', [windowWith('balance', 100, null, { used: 0, total: 505.05, nameArg: 'credits' })])]);
     const chip = screen.getByRole('button', { name: /额度/ });
     expect(chip.textContent).toBe('505.05 积分');
     expect(chip.getAttribute('title')).toContain('余额：505.05 积分');
@@ -140,41 +140,41 @@ describe('QuotaPeek — sidebar footer chip', () => {
   });
 
   it('passes an unknown upstream unit through verbatim', () => {
-    renderPeek([pairRow('cash', [windowWith('balance', 100, null, { used: 0, total: 42, nameArg: 'GLM' })])]);
+    renderPeek([credentialRow('cash', [windowWith('balance', 100, null, { used: 0, total: 42, nameArg: 'GLM' })])]);
     const chip = screen.getByRole('button', { name: /Quota — cash/ });
     expect(chip.textContent).toBe('42 GLM');
   });
 
-  it('falls back to the panel name without any covered pairs', () => {
+  it('falls back to the panel name without any covered credentials', () => {
     renderPeek([]);
     const chip = screen.getByRole('button', { name: 'Quota' });
     expect(chip.textContent).toBe('Quota');
   });
 
   it('labels the panel row counts as used beside the remaining-percent headline', () => {
-    renderPeek([pairRow('alpha', [windowWith('weekly', 9, null, { used: 91, total: 100 })])]);
+    renderPeek([credentialRow('alpha', [windowWith('weekly', 9, null, { used: 91, total: 100 })])]);
     const chip = screen.getByRole('button', { name: /Quota — alpha/ });
     fireEvent.mouseEnter(chip.parentElement as HTMLElement);
     expect(screen.getAllByText('9% left')).toHaveLength(2); // chip + row headline
     expect(screen.getByText('Weekly · used 91 / 100')).toBeTruthy();
   });
 
-  it('keeps the covered-pairs pill on coverage across status segments', () => {
+  it('keeps the covered-credentials pill on coverage across status segments', () => {
     const failure = { reason: 'auth' as const, at: 1 };
     renderPeek([
-      pairRow('healthy', [windowWith('weekly', 40, null)]),
-      pairRow('broken', [windowWith('weekly', 0, null)], { badge: 'unverified', lastFailure: failure }),
+      credentialRow('healthy', [windowWith('weekly', 40, null)]),
+      credentialRow('broken', [windowWith('weekly', 0, null)], { badge: 'unverified', lastFailure: failure }),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — healthy/ });
     fireEvent.mouseEnter(chip.parentElement as HTMLElement);
-    expect(screen.getByText('2 covered pairs')).toBeTruthy();
+    expect(screen.getByText('2 covered credentials')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Sync failed' }));
-    expect(screen.getByText('2 covered pairs')).toBeTruthy();
+    expect(screen.getByText('2 covered credentials')).toBeTruthy();
   });
 
   it('lets an exhausted weekly cap block a full session window on chip and row', () => {
     renderPeek([
-      pairRow('minimax-cn-coding-plan', [
+      credentialRow('minimax-cn-coding-plan', [
         windowWith('modelSession', 100, null, { name: 'M-series (5h)', nameArg: 'M-series', used: 0, total: 100 }),
         windowWith('modelWeekly', 0, null, { name: 'M-series (7d)', nameArg: 'M-series', used: 100, total: 100 }),
       ]),
@@ -190,7 +190,7 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('reports the tightest usable pool, not an exhausted base pool, when credit pools are mixed', () => {
     renderPeek([
-      pairRow('workbuddy-cn', [
+      credentialRow('workbuddy-cn', [
         windowWith('planBase', 0, null, { used: 4000, total: 4000 }),
         windowWith('planBonus', 0, null, { used: 5000, total: 5000 }),
         windowWith('benefitCredits', 8, null, { used: 5462.95, total: 5968 }),

@@ -28,8 +28,6 @@ import type { PluginSpec, SkillsSpec } from './types.js';
 export class CodexAdapter extends BaseHostAdapter {
   readonly id = 'codex' as const;
   readonly extensionDir = '.codex-plugin';
-  readonly presence = { command: 'codex', dir: path.join(home(), '.codex') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: UNIVERSAL_SKILLS.global,
     project: path.join('.codex', 'skills'),

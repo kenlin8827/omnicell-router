@@ -25,6 +25,18 @@
   --accent-amber: #fbbf24;
   --accent-rose: #fb7185;
   --accent-violet: #a78bfa;
+  /* Session-list state tokens (table row, card, rail node). Dark scheme keeps
+     the full accent for the bar/title/flash ring; the wash lifts off
+     --bg-elev so the row reads at hover brightness instead of a deeper teal
+     slab. The light scheme overrides every one of these with a softer mix
+     (its accent is a deep #0f766e that is abrupt at full strength on white). */
+  --session-selected-tint: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
+  --session-selected-bar: var(--accent);
+  --session-selected-border: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+  --session-selected-title: var(--accent);
+  --session-flash-bg: color-mix(in srgb, var(--accent) 28%, var(--card-bg));
+  --session-flash-ring: var(--accent);
+  --session-branch-rail: color-mix(in srgb, var(--accent-violet) 42%, transparent);
   --text-main: #eef2f6;
   --text-muted: #9aa8b7;
   --text-dim: #8293a3;
@@ -75,6 +87,19 @@
   --accent-amber: #a16207;
   --accent-rose: #be123c;
   --accent-violet: #6d28d9;
+  /* Light scheme softens every session-list accent surface: 8% wash, a
+     half-strength bar, a faint border, a text-main selected title (no deep
+     teal text wall), a quiet locate flash and lighter branch guides. The wash
+     mixes with OPAQUE white (`--card-bg` is 96%-alpha): a translucent tint let
+     the sticky action cell composite it twice and read darker than the rest of
+     the row. */
+  --session-selected-tint: color-mix(in srgb, var(--accent) 8%, #ffffff);
+  --session-selected-bar: color-mix(in srgb, var(--accent) 45%, transparent);
+  --session-selected-border: color-mix(in srgb, var(--accent) 30%, var(--card-border));
+  --session-selected-title: var(--text-main);
+  --session-flash-bg: color-mix(in srgb, var(--accent) 12%, var(--card-bg));
+  --session-flash-ring: color-mix(in srgb, var(--accent) 35%, transparent);
+  --session-branch-rail: color-mix(in srgb, var(--accent-violet) 26%, transparent);
   --text-main: #172a32;
   --text-muted: #49616a;
   --text-dim: #596f77;
@@ -195,6 +220,38 @@
   --heat-4: #115e59;
 }
 
+/* Failure-cause palette (Failures page, ADR-0013). Derived from the theme's
+   own hues but leveled into one band so the data axis reads as a system
+   instead of the loudest Tailwind token winning by accident:
+     - chroma is normalised to ~52-62 for the five vivid causes (the theme's
+       --accent-violet is C=101, --accent-amber L*=81 — far outside each other),
+       and pulled down to ~22-28 for request-side CLIENT_ERROR, which should
+       read calm next to the accent's info teal it sits beside;
+     - lightness is ordered by severity inside each family (warm = your
+       credential/limit: quota deep -> auth -> rate light; cool = transport:
+       service deep -> timeout -> client light), which is also the only channel
+       deuteranopes/protanopes keep — the warm trio and the cool pair collapse
+       in hue under simulated CVD (violet/blue ΔE ~1), and the lightness steps
+       lift every pair back to ΔE >= 10;
+     - light inks stay >= 4.5:1 AA on --bg-elev, dark inks >= 5.2:1.
+   Neutral MANUAL/UNKNOWN reuse --text-muted / --text-dim. */
+:root {
+  --fail-quota: #fc7589;
+  --fail-auth: #fd8954;
+  --fail-rate: #eab64c;
+  --fail-service: #9d81dc;
+  --fail-timeout: #6cb4ff;
+  --fail-client: #6bbcaf;
+}
+[data-theme="light"] {
+  --fail-quota: #a40f38;
+  --fail-auth: #a52f1a;
+  --fail-rate: #966600;
+  --fail-service: #633a9a;
+  --fail-timeout: #2366c6;
+  --fail-client: #2a6861;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -249,9 +306,9 @@ td, th {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom Scrollbars */
+/* Custom Scrollbars — one global rail: 4px wide, 6px tall track geometry. */
 ::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
@@ -436,17 +493,40 @@ td, th {
      the window's (the sidebar takes a third of a narrow window). */
   container-type: inline-size;
 }
-/* Hover lifts the card surface one step so the pointed card separates from
-   the wall of neighbours by FILL, not only by the faint border swap. */
+/* Hover signals only through the border swap: no surface fill change (the
+   card keeps its ground) and no title recolor — the quieter cue also keeps
+   light theme from flashing deep teal text across a card wall. */
 .session-card:hover {
   border-color: var(--card-border-hover);
-  background: var(--bg-elev);
 }
-/* While the pointer is on a card, its title takes the accent so the hovered
-   card is told apart from its neighbours at a glance (the border lift alone
-   is too faint across a wall of stacked cards). */
-.session-card:hover .session-card-title {
-  color: var(--accent);
+/* Bidirectional session selection (chronology rail ↔ paged list): the
+   selected row/card keeps a quiet accent wash after the transient locate flash
+   ends. `--session-selected-bg` is also read by the sticky action cell, whose
+   inline style otherwise paints an opaque card background over the row tint. */
+.scroll-table-body tr[data-selected='true'],
+.session-card[data-selected='true'] {
+  --session-selected-bg: var(--session-selected-tint);
+  background: var(--session-selected-bg);
+}
+.scroll-table-body tr[data-selected='true'] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--session-selected-bar);
+}
+/* Selection outranks the global row-hover wash (shell.css `tbody tr:hover`):
+   equal specificity there let hover repaint the selected row with `--well-bg`
+   while the sticky action cell kept the selected tint, so only the action
+   column looked selected until the pointer left the row. `--row-wash` drives
+   the sticky action cell's wash layer (ScrollTable `stickyBodyCell`) and must
+   follow the same precedence. */
+.scroll-table-body tr[data-selected='true'],
+.scroll-table-body tr[data-selected='true']:hover {
+  --row-wash: var(--session-selected-bg);
+  background: var(--session-selected-bg);
+}
+.session-card[data-selected='true'] {
+  border-color: var(--session-selected-border);
+}
+.session-card[data-selected='true'] .session-card-title {
+  color: var(--session-selected-title);
 }
 /* Chronology-rail locate: the target row/card briefly gets a soft accent halo
    so the operator's eye lands on it after a cross-page jump. Applied by
@@ -457,8 +537,8 @@ td, th {
 }
 @keyframes session-highlight-flash {
   0% {
-    background: color-mix(in srgb, var(--accent) 28%, var(--card-bg));
-    box-shadow: 0 0 0 2px var(--accent);
+    background: var(--session-flash-bg);
+    box-shadow: 0 0 0 2px var(--session-flash-ring);
   }
   100% {
     background: var(--card-bg);
@@ -484,13 +564,9 @@ td, th {
   bottom: 2px;
   width: 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  background: var(--session-branch-rail);
   pointer-events: none;
 }
-.session-card-children > .session-card {
-  background: var(--bg-elev);
-}
-
 /* Table view tree: every row's first cell hosts vertical guide rails (one per
    ancestor depth) that span the full cell height — padding and row rule
    included — so adjacent sibling rows join into one continuous branch line. */
@@ -503,7 +579,7 @@ td, th {
   bottom: -1px;
   width: 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  background: var(--session-branch-rail);
   pointer-events: none;
 }
 .session-card-header {
@@ -645,7 +721,7 @@ td, th {
   border-radius: 4px;
 }
 .session-card-title:hover {
-  color: var(--accent);
+  color: var(--session-selected-title);
 }
 .session-card-title:focus-visible {
   outline: none;
@@ -672,6 +748,66 @@ td, th {
 .session-row-action-danger:hover,
 .session-row-action-danger:focus-visible {
   color: var(--accent-rose);
+}
+/* Rail quick-action menu rows (SessionActionMenu): mirrors the action-bar
+   semantics — dim-to-accent hover, rose for the destructive delete. */
+.session-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: var(--text-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-menu-item:hover,
+.session-menu-item:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+.session-menu-item-danger {
+  color: var(--accent-rose);
+}
+.session-menu-item-danger:hover,
+.session-menu-item-danger:focus-visible {
+  background: color-mix(in srgb, var(--accent-rose) 12%, transparent);
+}
+/* Console-wide right-click menu rows (GlobalContextMenu): same row geometry
+   as the rail action menu. A disabled row (Back with no previous entry) keeps
+   the resting surface and reads dimmed. */
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: var(--text-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+.context-menu-item:disabled {
+  color: var(--text-dim);
+  opacity: 0.5;
+  cursor: default;
+}
+.context-menu-item:disabled:hover {
+  background: transparent;
 }
 /* Switch-count affordance (opens the model-switch trail): same text-button
    treatment in both views, underline on hover. Colour is set inline (accent
@@ -3770,7 +3906,7 @@ tbody tr.is-current,
 .quota-peek-row:hover {
   background: var(--chip-bg);
 }
-/* Per-pair refresh: revealed on row hover (opacity only — the slot keeps its
+/* Per-credential refresh: revealed on row hover (opacity only — the slot keeps its
    space, so revealing it never shifts the headline percentage). Focus-visible
    keeps it reachable by keyboard. */
 .quota-peek-refresh {
@@ -3846,9 +3982,14 @@ tbody tr.is-current,
    content column, while `.harness-rail-inner` carries the sticky behaviour for the picker. */
 .harness-frame {
   display: flex;
-  gap: 16px;
+  /* The splitter owns the gutter between the rail and the body: 5px strip + 5px left + 6px
+     right = the old 16px gap, so the rail keeps its distance while the grab strip sits in it. */
+  gap: 0;
   height: 100%;
   flex-wrap: wrap;
+}
+.harness-frame > .splitter-resizable {
+  margin: 0 6px 0 5px;
 }
 .harness-body {
   flex: 1 1 0;
@@ -3858,11 +3999,13 @@ tbody tr.is-current,
   flex-direction: column;
   gap: 16px;
 }
-/* 200px: sized to the plugin-capable labels the catalog actually ships today
-   (OpenCode / Claude Code / Gemini CLI) at 14px, without stealing width from the
-   content column. Longer names still ellipsize rather than push the frame. */
+/* 264px default (drag-resizable between 200 and 480, persisted in localStorage):
+   sized so the runtime labels the catalog actually ships today (Claude Code,
+   DeepSeek Harness, MiniMax Code) breathe without stealing width from the content
+   column. Longer names still ellipsize rather than push the frame. */
 .harness-rail {
-  flex: 0 0 200px;
+  flex: 0 0 var(--harness-rail-width);
+  width: var(--harness-rail-width);
   /* The card must never outgrow the frame, or its border would overshoot the content
      column's bottom edge (the row list can be taller than the whole page). A definite
      `height` also makes the percentage cap on `.harness-rail-inner` resolvable — a
@@ -3894,13 +4037,15 @@ tbody tr.is-current,
      flex column from shrinking them instead of scrolling. */
   max-height: min(100%, 100dvh);
   overflow-y: auto;
-  scrollbar-width: thin;
+  /* No `scrollbar-width: thin`: in Chromium it disables the app's global
+     ::-webkit-scrollbar rules and falls back to the thicker native OS rail. */
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-/* Market row name = the detail dialog's opener. Styled as a link, sized as the cell's text so the
-   table's ellipsis rules still apply to the button itself. */
+/* Harness item name = the detail dialog's opener. Wraps instead of ellipsizing: the name is the
+   row's identity, so a narrow column shows the whole string rather than a few characters and a
+   tooltip. */
 .harness-detail-link {
   max-width: 100%;
   padding: 0;
@@ -3911,13 +4056,150 @@ tbody tr.is-current,
   color: var(--text-main);
   text-align: left;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   cursor: pointer;
 }
 .harness-detail-link:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+/* Harness list layouts (installed + market): CSS grids, not tables. The first column carries
+   name + description stacked (name identity line, description beneath) and takes the remaining
+   width; the other columns stay fixed or content-sized. Rows and their meta group stay
+   `display: contents` so every cell is a direct grid item; the grid passes its column template
+   in a custom property because the optional stars/state columns change the track count per page. */
+.harness-list-scroll {
+  container-type: inline-size;
+  container-name: harness-list;
+}
+.harness-list {
+  display: grid;
+  grid-template-columns: var(--harness-list-cols-wide);
+  width: 100%;
+  align-items: stretch;
+  font-size: var(--text-md);
+}
+.harness-list-head,
+.harness-list-row,
+.harness-list-meta {
+  display: contents;
+}
+.harness-list-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--divider);
+}
+.harness-list-cell--head {
+  padding: 6px 10px;
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+  color: var(--text-dim);
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label);
+  line-height: var(--leading-16);
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.harness-list-cell--center {
+  justify-content: center;
+  text-align: center;
+}
+.harness-list-cell--name {
+  overflow: hidden;
+}
+/* Name + description share the first column in both layouts: the name is the identity line and
+   the description sits directly under it, so a wide row does not trade identity width for a
+   second prose column. */
+.harness-list-name-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  width: 100%;
+}
+/* Narrow container: every row is two columns — one CONTENT column (name, description, source,
+   host, stars, state stacked) and one ACTION column. The column header goes away because there
+   is no longer a column to label. */
+@container harness-list (max-width: 1000px) {
+  .harness-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .harness-list-head {
+    display: none;
+  }
+  .harness-list-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    column-gap: 8px;
+    border-bottom: 1px solid var(--divider);
+  }
+  .harness-list-row > .harness-list-cell {
+    border-bottom: none;
+  }
+  .harness-list-cell--name {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 10px 10px 2px;
+  }
+  .harness-list-meta {
+    grid-column: 1;
+    grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    min-width: 0;
+    padding: 2px 10px 10px;
+  }
+  .harness-list-meta > .harness-list-cell {
+    padding: 0;
+    border-bottom: none;
+  }
+  .harness-list-actions {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-items: center;
+    align-self: stretch;
+    justify-content: flex-end;
+    padding: 10px 10px 10px 0;
+  }
+  .harness-list-actions > div {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
+/* Grid tile in the Harness installed/market card layouts. Uses the shared
+   nested-card level (--bg-elev) like .sub-card: --chip-bg read as a neutral
+   gray well on the page card, and an accent-tinted fill drifted green in both
+   themes. */
+.harness-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font-size: var(--text-md);
+  transition: border-color 0.15s ease;
+}
+.harness-card:hover {
+  border-color: var(--card-border-hover);
+}
+/* Light scheme: --bg-elev equals --bg (#f4f7f8), so the tile wall painted the
+   page ground as gray cut-outs into the white panel. The light panel's
+   elevated surface is --card-bg (white); the border carries the separation,
+   matching .session-card and .model-card. */
+[data-theme="light"] .harness-card {
+  background: var(--card-bg);
 }
 /* Reuses the sidebar's active treatment (surface-hover fill + card-border edge
    + accent text) so "where am I" reads the same in both nav surfaces. */
@@ -3996,6 +4278,31 @@ tbody tr.is-current,
   text-transform: uppercase;
   color: var(--text-dim);
 }
+/* Two fixed sections — installed above the hairline, not installed below — instead of one list
+   ranked by presence alone. A section with no visible rows is not rendered. */
+.harness-rail-sections {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.harness-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.harness-rail-section + .harness-rail-section {
+  padding-top: 8px;
+  border-top: 1px solid var(--card-border);
+}
+.harness-rail-section-title {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
 /* The rail's filter: a name box, not a search form — it narrows the catalog to the one runtime
    the operator has in mind (shown whenever there is more than one host). Card tokens only. */
 .harness-rail-filter {
@@ -4063,6 +4370,10 @@ tbody tr.is-current,
   .harness-frame {
     flex-direction: column;
     flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .harness-frame > .splitter-resizable {
+    display: none;
   }
   .harness-rail {
     flex: 0 0 auto;
@@ -4084,6 +4395,20 @@ tbody tr.is-current,
   }
   .harness-rail-title {
     flex: 0 0 auto;
+    padding: 0 4px;
+  }
+  /* Chip-row layout: the two sections stack, each wrapping its own rows, with the same hairline
+     divider between them. */
+  .harness-rail-sections {
+    flex: 1 1 100%;
+  }
+  .harness-rail-section {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .harness-rail-section-title {
     padding: 0 4px;
   }
   /* Row layout: the filter keeps its own width instead of stretching the chip row it shares. */
@@ -4266,8 +4591,8 @@ tbody tr.is-current,
   }
 }
 
-/* ── Failures page — (model × credential) pair cards ───────────────────────
-   One card per failed pair in the overview. A real grid (not a wrapping flex
+/* ── Failures page — (model × credential) cards ────────────────────────────
+   One card per failed (model × credential) in the overview. A real grid (not a wrapping flex
    strip with a max-width) keeps every card the same width and closes the
    ragged trailing gaps; each card is a <button> on the nested-card surface
    (--bg-elev) instead of .btn's button chrome, because it is a container of
@@ -4277,81 +4602,85 @@ tbody tr.is-current,
    metric row cannot wrap per-card and cards stay on a common baseline.
    Color budget (agreed after the gray→pastel→neutral oscillation): the card
    surface stays theme neutral (--bg-elev / --divider, hover/focus in --accent),
-   and semantic hue lives ONLY on the data axis — the 22px alert tile, the 4px
-   distribution bar, and the cause tags (12% soft-fill pills: rose / amber /
-   --accent teal for request-side 4xx / --text-dim). The failure total is a
-   large neutral figure: color encodes cause, not rank. */
-.failure-pair-grid {
+   and semantic hue lives ONLY on the data axis — the 24px alert tile, the 5px
+   distribution bar, and the cause tags. Every cause class has its OWN hue
+   (the --fail-* tokens in this file, wired through CLASS_COLORS in
+   FailuresPage.tsx), so two causes on one card never share a bar segment
+   colour; role/×N/time stay neutral — color encodes cause, never provenance
+   or rank. Pills are outline (transparent fill, hue border), the shared
+   `.badge-*` language, instead of tinted blocks. */
+.failure-target-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   grid-auto-rows: 1fr;
   gap: 10px;
   align-content: start;
   padding: 2px;
 }
-.failure-pair-card {
+.failure-target-card {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  padding: 11px 13px 12px;
+  padding: 13px 15px 14px;
   text-align: start;
   font: inherit;
   color: inherit;
   background: var(--bg-elev);
   border: 1px solid var(--divider);
-  border-radius: 10px;
+  border-radius: 11px;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
-.failure-pair-card:hover {
+.failure-target-card:hover {
   border-color: var(--card-border-hover);
   background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
   box-shadow: var(--card-shadow-hover);
 }
-.failure-pair-card:focus-visible {
+.failure-target-card:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
-.failure-pair-card:active {
+.failure-target-card:active {
   transform: scale(0.995);
 }
-.failure-pair-head {
+.failure-target-head {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.failure-pair-model {
+.failure-target-model {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-md);
+  line-height: var(--leading-20);
   font-weight: var(--font-semibold);
   color: var(--text-main);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.failure-pair-arrow {
+.failure-target-arrow {
   flex-shrink: 0;
   color: var(--text-dim);
   transition: transform 0.15s ease, color 0.15s ease;
 }
-.failure-pair-card:hover .failure-pair-arrow,
-.failure-pair-card:focus-visible .failure-pair-arrow {
+.failure-target-card:hover .failure-target-arrow,
+.failure-target-card:focus-visible .failure-target-arrow {
   color: var(--accent);
   transform: translateX(2px);
 }
-.failure-pair-meta {
+.failure-target-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }
-.failure-pair-cred {
+.failure-target-cred {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -4362,19 +4691,19 @@ tbody tr.is-current,
   color: var(--text-dim);
   white-space: nowrap;
 }
-.failure-pair-cred > svg {
+.failure-target-cred > svg {
   flex-shrink: 0;
   opacity: 0.8;
 }
-.failure-pair-cred > span {
+.failure-target-cred > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-cred.is-unattributed {
+.failure-target-cred.is-unattributed {
   font-family: inherit;
   opacity: 0.85;
 }
-.failure-pair-metric {
+.failure-target-metric {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4383,7 +4712,7 @@ tbody tr.is-current,
   padding-top: 8px;
   border-top: 1px solid var(--divider);
 }
-.failure-pair-total {
+.failure-target-total {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -4394,24 +4723,24 @@ tbody tr.is-current,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.failure-pair-total-text {
+.failure-target-total-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-icon {
+.failure-target-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  border-radius: 6px;
-  color: var(--pair-color, var(--accent));
+  border-radius: 7px;
+  color: var(--target-color, var(--accent));
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--pair-color, var(--accent)) 35%, transparent);
+  border: 1px solid color-mix(in srgb, var(--target-color, var(--accent)) 35%, transparent);
 }
-.failure-pair-last {
+.failure-target-last {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4422,49 +4751,49 @@ tbody tr.is-current,
   color: var(--text-dim);
   white-space: nowrap;
 }
-.failure-pair-last > svg {
+.failure-target-last > svg {
   flex-shrink: 0;
   opacity: 0.8;
 }
-.failure-pair-bar {
+.failure-target-bar {
   display: flex;
   gap: 2px;
-  height: 4px;
+  height: 5px;
   margin-top: 1px;
 }
-.failure-pair-bar > span {
+.failure-target-bar > span {
   min-width: 3px;
   border-radius: 999px;
   transition: width 0.2s ease;
 }
-.failure-pair-causes {
+.failure-target-causes {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 6px;
   margin-top: 2px;
   min-width: 0;
 }
-.failure-pair-cause {
+.failure-target-cause {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 100%;
   min-width: 0;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--cause-color, var(--text-dim)) 28%, transparent);
-  background: color-mix(in srgb, var(--cause-color, var(--text-dim)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cause-color, var(--text-dim)) 45%, transparent);
+  background: transparent;
   font-size: var(--text-xs);
-  line-height: var(--leading-14);
+  line-height: var(--leading-16);
   color: var(--cause-color, var(--text-dim));
   white-space: nowrap;
 }
-.failure-pair-cause > span:first-child {
+.failure-target-cause > span:first-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-cause-n {
+.failure-target-cause-n {
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-weight: var(--font-semibold);
@@ -4475,7 +4804,7 @@ tbody tr.is-current,
    each segment is a real target (min width + larger type) instead of a tight
    chip. The active state tints from the theme accent (--accent-bg) rather
    than a second boxed surface. */
-.failure-tab {
+.page-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4492,14 +4821,16 @@ tbody tr.is-current,
   cursor: pointer;
   transition: color 0.15s ease, background 0.15s ease;
 }
-.failure-tab:hover {
+.page-tab:hover {
   color: var(--text-main);
 }
-.failure-tab[aria-selected='true'] {
+.page-tab[aria-selected='true'] {
   color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
   font-weight: var(--font-semibold);
 }
-.failure-tab svg {
+.page-tab svg {
   flex-shrink: 0;
 }
 

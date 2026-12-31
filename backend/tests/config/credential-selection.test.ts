@@ -72,19 +72,19 @@ const session = (id: string, over: Partial<ConversationSession> = {}): Conversat
   ...over,
 });
 
-/** Trip one pair of the model (manual trip = OPEN with cooldown). */
+/** Trip one model-credential of the model (manual trip = OPEN with cooldown). */
 function trip(cb: CircuitBreakerManager, prefix: string): void {
-  cb.tripPair(MODEL.id, prefix, { cooldownMs: 600000 }, PROVIDER);
+  cb.tripModelCredential(MODEL.id, prefix, { cooldownMs: 600000 }, PROVIDER);
 }
 
-describe('chain degeneracy (byte-identical legacy path)', () => {
-  it('single-credential chain -> undefined + reason, never a prefix', () => {
+describe('chain degeneracy', () => {
+  it('single-credential chain -> real credential, no new bind', () => {
     const cb = makeManager();
     const sel = selectCredential(session('s1', { boundKeyHashPrefix: chain[0].keyHashPrefix }), MODEL, chain.slice(0, 1), cb, {
       sessionId: 's1',
     });
-    expect(sel.credential).toBeUndefined();
-    expect(sel.reason).toBe('single-credential');
+    expect(sel.credential).toBe(chain[0]);
+    expect(sel.reason).toBeUndefined();
     expect(sel.bind).toBeUndefined();
   });
 
@@ -130,7 +130,7 @@ describe('keep-when-healthy / no rebalancing', () => {
 });
 
 describe('FORCED failover (bound credential is out)', () => {
-  it('OPEN bound pair breaker -> first healthy in chain order, forced rebind, forcedMove', () => {
+  it('OPEN bound model-credential breaker -> first healthy in chain order, forced rebind, forcedMove', () => {
     const cb = makeManager();
     trip(cb, chain[1].keyHashPrefix);
     const sel = selectCredential(session('s1', { boundKeyHashPrefix: chain[1].keyHashPrefix }), MODEL, chain, cb, {
@@ -311,5 +311,15 @@ describe('weighted new-session spread', () => {
     );
     expect(sel.credential?.keyHashPrefix).toBe(heavyBad[0].keyHashPrefix);
     expect(sel.forcedMove).toBe(true);
+  });
+
+  it('request-id seed spreads deterministically over real prefixes with no session', () => {
+    const cb = makeManager();
+    const a = selectCredential(undefined, MODEL, chain, cb, { sessionId: 'req_7f3a' });
+    const b = selectCredential(undefined, MODEL, chain, cb, { sessionId: 'req_7f3a' });
+    expect(a.credential?.keyHashPrefix).toBe(chain[credentialSpreadIndex('req_7f3a', chain.length)].keyHashPrefix);
+    expect(chain.some((c) => c.keyHashPrefix === a.credential?.keyHashPrefix)).toBe(true);
+    expect(b.credential).toBe(a.credential);
+    expect(cb.getModelCredentialBreaker(MODEL.id, a.credential!.keyHashPrefix)).toBeUndefined();
   });
 });

@@ -11,7 +11,7 @@ import {
   defaultGatewayPort,
 } from './base.js';
 import { ClientHookStatus, ClientModelSlot, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, piThinkingLevelMap, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, piThinkingLevelMap, resolveClientModelMeta } from './model-meta.js';
 
 /**
  * Provider key written into pi's `~/.pi/agent/models.json` — the key name
@@ -129,7 +129,8 @@ const PI_ALIAS_META: Record<string, { name: string }> = {
 export async function buildModelEntries(ids: string[], contextWindow?: number): Promise<Record<string, unknown>[]> {
   // Alias ids participate in meta resolution too — the aggregated tier-member
   // envelope (contextWindow/maxTokens/cost/modalities) layers ON TOP of the
-  // static alias base below; the ladder stays the permissive full map.
+  // static alias base below; non-empty refs keep the permissive full ladder,
+  // while an empty live alias states no reasoning and keeps only its window.
   const meta = await resolveClientModelMeta(ids);
   return ids.map((id) => {
     if (VIRTUAL_AUTO_IDS.has(id)) {
@@ -144,15 +145,16 @@ export async function buildModelEntries(ids: string[], contextWindow?: number): 
         ...(m?.maxTokens ? { maxTokens: m.maxTokens } : {}),
         ...(m?.input ? { input: m.input } : {}),
         ...(m?.cost ? { cost: m.cost } : {}),
-        reasoning: true,
-        thinkingLevelMap: piThinkingLevelMap(),
+        ...(m?.reasoning === false
+          ? { reasoning: false }
+          : { reasoning: true, thinkingLevelMap: m?.thinkingLevelMap ?? piThinkingLevelMap() }),
       };
     }
     const m = meta[id];
     if (!m) return { id, ...(contextWindow ? { contextWindow } : {}) };
     return {
       id,
-      name: m.name ?? id,
+      name: hookDisplayName(id, m),
       ...(m.contextWindow ? { contextWindow: m.contextWindow } : contextWindow ? { contextWindow } : {}),
       ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
       ...(m.reasoning ? { reasoning: true, thinkingLevelMap: m.thinkingLevelMap ?? piThinkingLevelMap() } : { reasoning: false }),

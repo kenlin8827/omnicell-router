@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CloudDownload, Plus, RefreshCw, Trash2, Lock, LockOpen, Globe, Eye, EyeOff, ChevronDown, ChevronRight, Database, Braces, Copy, Pencil, Check, Loader2 } from 'lucide-react';
+import { CloudDownload, Plus, RefreshCw, Trash2, Lock, LockOpen, Globe, Eye, EyeOff, ChevronDown, ChevronRight, Database, Braces, Copy, Pencil, Check, Loader2, X } from 'lucide-react';
 import { InfoTip } from '../components/InfoTip';
 import { ProviderLogo } from '../components/ProviderLogo';
 import {
@@ -427,18 +427,21 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <button
-              className="btn btn-xs"
+              className="btn"
               onClick={() => setShowJson((v) => !v)}
               style={{ ...(showJson ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}
             >
-              <Braces size={ICON_SIZE['xs']} />
+              <Braces size={ICON_SIZE['sm']} />
               <span>{showJson ? t('catalogPage.viewStructured') : t('catalogPage.viewJson')}</span>
             </button>
             <button
+              type="button"
+              className="btn btn-secondary btn-icon-md"
               onClick={onClose}
-              style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 'var(--text-2xl)', cursor: 'pointer' }}
+              title={t('common.close')}
+              aria-label={t('common.close')}
             >
-              ✕
+              <X size={ICON_SIZE['sm']} />
             </button>
           </div>
         </div>
@@ -531,8 +534,8 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                   {jsonText.fullLength > 0 ? t('catalogPage.jsonTruncated', { size: fmtSize(jsonText.fullLength) }) : ''}
                 </div>
-                <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void copyJson()}>
-                  <Copy size={ICON_SIZE['xs']} />
+                <button className="btn" style={{ flexShrink: 0 }} onClick={() => void copyJson()}>
+                  <Copy size={ICON_SIZE['sm']} />
                   <span>{t('catalogPage.copyJson')}</span>
                 </button>
               </div>
@@ -1117,7 +1120,7 @@ const OcrEditModal: React.FC<{
       }
       footerLeft={
         hasOverride ? (
-          <button type="button" className="btn btn-danger btn-sm" onClick={() => void restore()}>
+          <button type="button" className="btn btn-danger" onClick={() => void restore()}>
             {t('catalogPage.ocrEditRestore')}
           </button>
         ) : undefined
@@ -1370,10 +1373,13 @@ const AddSourceModal: React.FC<{
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>{t('catalogPage.addTitle')}</h3>
           <button
+            type="button"
+            className="btn btn-secondary btn-icon-md"
             onClick={onClose}
-            style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 'var(--text-2xl)', cursor: 'pointer' }}
+            title={t('common.close')}
+            aria-label={t('common.close')}
           >
-            ✕
+            <X size={ICON_SIZE['sm']} />
           </button>
         </div>
 

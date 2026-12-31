@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertOctagon, Search, Inbox, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
-import { api, type FailureEvent, type FailureErrorClass, type FailureEventRole } from '../lib/api';
+import {
+  api,
+  type FailureEvent,
+  type FailureErrorClass,
+  type FailureEventRole,
+  type FailureScopeBasis,
+  type BreakerTripScope,
+} from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
@@ -10,18 +17,21 @@ import { SegGroup } from '../components/SegGroup';
 import { ScrollTable, stickyBodyCell } from '../components/ScrollTable';
 import { Drawer } from '../components/Drawer';
 import { RefreshControl } from '../components/RefreshControl';
+import { modelIdentityMark } from '../lib/model-options';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { ICON_SIZE } from '../lib/icon-size';
+import { credentialDisplayName, credentialFallbackName } from '../lib/credential-name';
 /**
- * Model-call failure observability — the "which (model × credential) pair
+ * Model-call failure observability — the "which model × credential
  * failed, and why" plane. Two sections over the same failure_events ledger
- * (backend observability/failure-events.ts): a per-PAIR aggregation strip
- * (total failed calls, cause breakdown, last seen) and the coalesced event
- * list itself. The pair is the attribution unit the breaker tuples and the
- * quota ledger already use, so a dead credential inside a healthy pool stays
- * a distinct row instead of reading as "the model failed". The ledger records
+ * (backend observability/failure-events.ts): a per-model-credential aggregation
+ * strip (total failed calls, cause breakdown, last seen) and the coalesced
+ * event list itself. The model × credential tuple is the attribution unit the
+ * breaker tuples and the quota ledger already use, so a dead credential inside
+ * a healthy pool stays a distinct row instead of reading as "the model failed".
+ * The ledger records
  * every failed upstream model call from the serving pool and the judge decision
  * layer; it is a bounded ring durably mirrored in traces.db, so it survives
  * restarts.
@@ -32,21 +42,49 @@ const REFRESH_MS = 3000;
 // paused across reloads (same convention as the captures tail toggle).
 const AUTO_REFRESH_KEY = 'ocr.failures.autoRefresh';
 
+/** One hue per diagnosed cause, so two causes that co-occur on one card never
+ *  paint the distribution bar and the cause pills the same colour. The six
+ *  causes read the `--fail-*` tokens (index.css): theme hues leveled into one
+ *  chroma/lightness band with severity-ordered lightness, so the palette sits
+ *  inside the console's teal/slate world, critical classes carry the weight,
+ *  and the distribution bar still separates under CVD. MANUAL/UNKNOWN stay
+ *  neutral — they are the absence of a diagnosis, not a cause. */
 const CLASS_COLORS: Record<FailureErrorClass, string> = {
-  QUOTA_EXHAUSTED: 'var(--accent-rose)',
-  AUTHENTICATION_ERROR: 'var(--accent-rose)',
-  RATE_LIMITED: 'var(--accent-amber)',
-  SERVICE_UNAVAILABLE: 'var(--accent-amber)',
-  CLIENT_ERROR: 'var(--accent)',
-  MANUAL: 'var(--text-dim)',
+  QUOTA_EXHAUSTED: 'var(--fail-quota)',
+  AUTHENTICATION_ERROR: 'var(--fail-auth)',
+  RATE_LIMITED: 'var(--fail-rate)',
+  SERVICE_UNAVAILABLE: 'var(--fail-service)',
+  CLIENT_ERROR: 'var(--fail-client)',
+  MANUAL: 'var(--text-muted)',
   UNKNOWN: 'var(--text-dim)',
-  TIMEOUT: 'var(--accent-amber)',
+  TIMEOUT: 'var(--fail-timeout)',
 };
 
-const ROLE_COLORS: Record<FailureEventRole, string> = {
-  serving: 'var(--accent)',
-  'judge': 'var(--accent-violet)',
-  probe: 'var(--text-dim)',
+/** Blast radius the breaker applied (mirrors backend `TripScope`) — reuses the
+ *  guardrails scope labels so both pages word the same radius the same way. */
+const TRIP_SCOPE_KEY: Record<BreakerTripScope, string> = {
+  model: 'guardrails.scopeModel',
+  model_credential: 'guardrails.scopeModelCredential',
+  provider_credential: 'guardrails.scopeProviderCredential',
+  provider: 'guardrails.scopeProvider',
+};
+
+/** What resolved that radius: the classifier's diagnosis, a breaker rule
+ *  override, or a multi-model 429 escalation (`trip.rateLimit.escalate`). */
+const TRIP_BASIS_KEY: Record<FailureScopeBasis, string> = {
+  classifier: 'failuresPage.tripBasisClassifier',
+  rule: 'failuresPage.tripBasisRule',
+  escalation: 'failuresPage.tripBasisEscalation',
+};
+
+/** Role is provenance (which layer emitted the row), not cause: it carries no
+ *  hue, so the cause palette owns every colour on the page and a `serving` pill
+ *  can no longer read as a `CLIENT_ERROR` pill (both used to be --accent). */
+const ROLE_BADGE_STYLE: React.CSSProperties = {
+  background: 'transparent',
+  color: 'var(--text-muted)',
+  border: '1px solid var(--divider)',
+  maxWidth: '100%',
 };
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO, fontSize: 'var(--text-sm)' };
@@ -62,7 +100,7 @@ const COL_W = {
   time: 168,
   role: 96,
   model: 200,
-  credential: 112,
+  credential: 150,
   errorClass: 128,
   status: 78,
   actions: 114,
@@ -77,10 +115,14 @@ const TD: React.CSSProperties = {
   whiteSpace: 'nowrap',
 };
 
+/** Same cell box, content centered — the at-a-glance columns (time, role,
+ *  model, credential, cause, status) read as a centered ledger grid. */
+const CENTER_TD: React.CSSProperties = { ...TD, textAlign: 'center' };
+
 /** The drawer's main info is ONE bordered descriptions table (label / value
  *  cells), not a stack of label-over-value blocks: every value lives in a real
  *  cell, so a long model id or a `#prefix` wraps inside its own column instead
- *  of knocking the neighbouring pair out of alignment, and the whole panel
+ *  of knocking the neighbouring cell out of alignment, and the whole panel
  *  reads as a single record rather than a loose grid. */
 const DESC_CELL: React.CSSProperties = {
   padding: '6px 10px',
@@ -142,7 +184,7 @@ const DescTable: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 
 /** The ledger stores the REGISTERED model id: some providers namespace it as
  *  `<provider>/<model>` (qoder → `qoder/dfmodel`), others do not. The drawer
- *  names the PAIR, so it always renders the qualified id — `qoder` alone is not
+ *  names the model × credential, so it always renders the qualified id — `qoder` alone is not
  *  a model, and a bare `dfmodel` without its provider is not one either. The
  *  list keeps exactly what the ledger recorded.
  */
@@ -180,16 +222,17 @@ const TIME_RANGES: Record<string, number> = {
 
 type FailureTab = 'overview' | 'events';
 const FAILURE_TABS = ['overview', 'events'] as const;
-type FailurePair = Pick<FailureEvent, 'model' | 'provider' | 'keyHashPrefix'>;
+type CredentialRef = Pick<FailureEvent, 'keyHashPrefix' | 'credentialLabel' | 'credentialMaskedKey' | 'credentialMachineLogin'>;
+type FailureTarget = Pick<FailureEvent, 'model' | 'provider'> & CredentialRef;
 
-interface PairAgg extends FailurePair {
+interface FailureTargetAgg extends FailureTarget {
   key: string;
   total: number;
   classes: Partial<Record<FailureErrorClass, number>>;
   lastTs: number;
 }
 
-function pairKey({ provider, model, keyHashPrefix }: FailurePair): string {
+function failureTargetKey({ provider, model, keyHashPrefix }: FailureTarget): string {
   return JSON.stringify([provider, model, keyHashPrefix ?? '']);
 }
 
@@ -199,7 +242,7 @@ export const FailuresPage: React.FC = () => {
   const confirmDialog = useConfirm();
   const [events, setEvents] = useState<FailureEvent[]>([]);
   const [activeTab, setActiveTab] = useState<FailureTab>('overview');
-  const [eventPair, setEventPair] = useState<FailurePair | null>(null);
+  const [eventTarget, setEventTarget] = useState<FailureTarget | null>(null);
   const [role, setRole] = useState('');
   const [errorClass, setErrorClass] = useState('');
   const [timeRange, setTimeRange] = useState('');
@@ -279,13 +322,47 @@ export const FailuresPage: React.FC = () => {
     return () => clearInterval(timer);
   }, [autoRefresh, tabVisible, loadData]);
 
-  // Credential identity of the failed call: the display-safe `#prefix` the
-  // rate-limit and quota surfaces use (ADR-0006 key-hash identity). An absent
-  // prefix means no credential could be attributed (chain-less provider, or
-  // the call failed before selection) — the row is model-scope.
+  // Credential identity of the failed call: the operator's label (joined from
+  // the provider's live chain by the GET route, like session rows), the fixed
+  // machine-login name, else the masked key the operator pasted, else the
+  // display-safe `#prefix` fingerprint. An absent prefix means no credential
+  // could be attributed (chain-less provider, or the call failed before
+  // selection) — the row is model-scope.
   const credentialCell = useCallback(
-    (e: { keyHashPrefix?: string }): string => (e.keyHashPrefix ? `#${e.keyHashPrefix}` : '—'),
-    []
+    (e: CredentialRef): string => {
+      if (!e.keyHashPrefix) return '—';
+      return credentialDisplayName(
+        { label: e.credentialLabel, machineLogin: e.credentialMachineLogin },
+        {
+          unnamed: credentialFallbackName(
+            { maskedKey: e.credentialMaskedKey, keyHashPrefix: e.keyHashPrefix },
+            t('op.credentialUnnamed'),
+          ),
+          machineLogin: t('op.credentialMachineLogin'),
+        },
+      );
+    },
+    [t]
+  );
+
+  // Hover identity: the name (when labeled / machine login), the display-safe
+  // masked key and the `#prefix` the ledger and rate-limit/quota surfaces key
+  // on. The unnamed placeholder is omitted from the tooltip — the masked key
+  // and prefix answer "which credential" on their own.
+  const credentialTitle = useCallback(
+    (e: CredentialRef): string => {
+      if (!e.keyHashPrefix) return t('failuresPage.credentialUnattributed');
+      const parts: string[] = [];
+      const name = credentialDisplayName(
+        { label: e.credentialLabel, machineLogin: e.credentialMachineLogin },
+        { unnamed: t('op.credentialUnnamed'), machineLogin: t('op.credentialMachineLogin') },
+      );
+      if (name !== t('op.credentialUnnamed')) parts.push(name);
+      if (e.credentialMaskedKey && !e.credentialMachineLogin) parts.push(e.credentialMaskedKey);
+      parts.push(`#${e.keyHashPrefix}`);
+      return parts.join(' · ');
+    },
+    [t]
   );
 
   const handleClear = useCallback(async () => {
@@ -336,47 +413,50 @@ export const FailuresPage: React.FC = () => {
         if (span && Date.now() - e.lastTs > span) return false;
       }
       if (q) {
-        const hay = `${e.model} ${e.provider} ${e.keyHashPrefix ?? ''} ${e.message} ${e.sessionId ?? ''} ${e.status ?? ''}`.toLowerCase();
+        const hay = `${e.model} ${e.provider} ${e.keyHashPrefix ?? ''} ${credentialCell(e)} ${e.message} ${e.sessionId ?? ''} ${e.status ?? ''}`.toLowerCase();
         if (!hay.includes(q.toLowerCase())) return false;
       }
       return true;
     },
-    [role, errorClass, timeRange, q]
+    [role, errorClass, timeRange, q, credentialCell]
   );
 
   const filteredEvents = useMemo(() => events.filter(matches), [events, matches]);
 
   const tableEvents = useMemo(() => {
-    if (!eventPair) return filteredEvents;
-    const selectedKey = pairKey(eventPair);
-    return filteredEvents.filter((e) => pairKey(e) === selectedKey);
-  }, [eventPair, filteredEvents]);
+    if (!eventTarget) return filteredEvents;
+    const selectedKey = failureTargetKey(eventTarget);
+    return filteredEvents.filter((e) => failureTargetKey(e) === selectedKey);
+  }, [eventTarget, filteredEvents]);
 
   // Both panels use the shared filters. The drill-down only narrows the ledger
-  // so the overview remains a way to discover and select other pairs.
+  // so the overview remains a way to discover and select other targets.
   // Sort by total desc, then recency.
-  const pairAggs = useMemo(() => {
-    const byPair = new Map<string, PairAgg>();
+  const targetAggs = useMemo(() => {
+    const byTarget = new Map<string, FailureTargetAgg>();
     for (const e of filteredEvents) {
-      const key = pairKey(e);
-      let agg = byPair.get(key);
+      const key = failureTargetKey(e);
+      let agg = byTarget.get(key);
       if (!agg) {
         agg = {
           key,
           model: e.model,
           provider: e.provider,
           keyHashPrefix: e.keyHashPrefix,
+          credentialLabel: e.credentialLabel,
+          credentialMaskedKey: e.credentialMaskedKey,
+          credentialMachineLogin: e.credentialMachineLogin,
           total: 0,
           classes: {},
           lastTs: 0,
         };
-        byPair.set(key, agg);
+        byTarget.set(key, agg);
       }
       agg.total += e.count;
       agg.classes[e.errorClass] = (agg.classes[e.errorClass] ?? 0) + e.count;
       if (e.lastTs > agg.lastTs) agg.lastTs = e.lastTs;
     }
-    return [...byPair.values()].sort((a, b) => b.total - a.total || b.lastTs - a.lastTs);
+    return [...byTarget.values()].sort((a, b) => b.total - a.total || b.lastTs - a.lastTs);
   }, [filteredEvents]);
 
   const classLabel = (c: FailureErrorClass): string => {
@@ -412,14 +492,17 @@ export const FailuresPage: React.FC = () => {
     return [...set];
   }, [events]);
 
+  // Outline pill (the shared `.badge-*` language): transparent fill, border
+  // derived from the text hue — a tinted block beside every other page's
+  // outline badges read as a noise patch in a dense table.
   const classBadge = (c: FailureErrorClass) => (
     <span
       className="badge"
       title={classLabel(c)}
       style={{
-        background: `color-mix(in srgb, ${CLASS_COLORS[c]} 13%, transparent)`,
+        background: 'transparent',
         color: CLASS_COLORS[c],
-        border: `1px solid color-mix(in srgb, ${CLASS_COLORS[c]} 40%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${CLASS_COLORS[c]} 45%, transparent)`,
         maxWidth: '100%',
       }}
     >
@@ -432,16 +515,7 @@ export const FailuresPage: React.FC = () => {
   );
 
   const roleBadge = (r: FailureEventRole) => (
-    <span
-      className="badge"
-      title={roleLabel(r)}
-      style={{
-        background: `color-mix(in srgb, ${ROLE_COLORS[r]} 13%, transparent)`,
-        color: ROLE_COLORS[r],
-        border: `1px solid color-mix(in srgb, ${ROLE_COLORS[r]} 40%, transparent)`,
-        maxWidth: '100%',
-      }}
-    >
+    <span className="badge" title={roleLabel(r)} style={ROLE_BADGE_STYLE}>
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{roleLabel(r)}</span>
     </span>
   );
@@ -496,7 +570,7 @@ export const FailuresPage: React.FC = () => {
             aria-selected={activeTab === tab}
             aria-controls={`failures-panel-${tab}`}
             tabIndex={activeTab === tab ? 0 : -1}
-            className="failure-tab"
+            className="page-tab"
             onClick={() => setActiveTab(tab)}
           >
             {tab === 'overview' ? <LayoutGrid size={ICON_SIZE['sm']} aria-hidden="true" /> : <ListFilter size={ICON_SIZE['sm']} aria-hidden="true" />}
@@ -567,15 +641,15 @@ export const FailuresPage: React.FC = () => {
         style={{ flex: '1 1 0', minHeight: 0, overflow: 'auto' }}
       >
         {activeTab === 'overview' && <>
-          <div className="card-header"><div className="card-title">{t('failuresPage.byPairTitle')}</div></div>
-          {pairAggs.length === 0 ? (
+          <div className="card-header"><div className="card-title">{t('failuresPage.byModelCredentialTitle')}</div></div>
+          {targetAggs.length === 0 ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '18px' }}>
               <Inbox size={ICON_SIZE['xl']} />
               <span>{events.length === 0 ? t('failuresPage.eventsEmpty') : t('failuresPage.filterEmpty')}</span>
             </div>
           ) : (
-            <div className="failure-pair-grid">
-              {pairAggs.map((agg) => {
+            <div className="failure-target-grid">
+              {targetAggs.map((agg) => {
                 const allCauses = (Object.entries(agg.classes) as Array<[FailureErrorClass, number]>)
                   .sort(([, a], [, b]) => b - a);
                 const causes = allCauses.slice(0, 3);
@@ -584,53 +658,54 @@ export const FailuresPage: React.FC = () => {
                   <button
                     key={agg.key}
                     type="button"
-                    className="failure-pair-card"
-                    style={{ '--pair-color': dominantColor } as React.CSSProperties}
+                    className="failure-target-card"
+                    style={{ '--target-color': dominantColor } as React.CSSProperties}
                     onClick={() => {
-                      setEventPair(agg);
+                      setEventTarget(agg);
                       setActiveTab('events');
                       document.getElementById('failures-tab-events')?.focus();
                     }}
                   >
-                    <span className="failure-pair-head">
-                      <span className="failure-pair-model" title={agg.model}>{agg.model}</span>
-                      <ArrowRight size={ICON_SIZE['sm']} aria-hidden="true" className="failure-pair-arrow" />
+                    <span className="failure-target-head">
+                      {modelIdentityMark(agg.model, agg.provider, 18)}
+                      <span className="failure-target-model" title={agg.model}>{agg.model}</span>
+                      <ArrowRight size={ICON_SIZE['sm']} aria-hidden="true" className="failure-target-arrow" />
                     </span>
-                    <span className="failure-pair-meta">
+                    <span className="failure-target-meta">
                       <span
-                        className={`failure-pair-cred${agg.keyHashPrefix ? '' : ' is-unattributed'}`}
-                        title={agg.keyHashPrefix ? `#${agg.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                        className={`failure-target-cred${agg.keyHashPrefix ? '' : ' is-unattributed'}`}
+                        title={credentialTitle(agg)}
                       >
                         <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" />
                         <span>{agg.keyHashPrefix ? credentialCell(agg) : t('failuresPage.credentialUnattributed')}</span>
                       </span>{' '}
-                      <span className="failure-pair-last" title={fmtFullTime(agg.lastTs)}>
+                      <span className="failure-target-last" title={fmtFullTime(agg.lastTs)}>
                         <Clock size={ICON_SIZE['xs']} aria-hidden="true" />
                         <span>{t('failuresPage.cardLastSeen', { time: fmtTime(agg.lastTs) })}</span>
                       </span>
                     </span>
-                    <span className="failure-pair-metric">
-                      <span className="failure-pair-total" title={t('failuresPage.cardTotal', { n: agg.total })}>
-                        <span className="failure-pair-icon">
+                    <span className="failure-target-metric">
+                      <span className="failure-target-total" title={t('failuresPage.cardTotal', { n: agg.total })}>
+                        <span className="failure-target-icon">
                           <AlertCircle size={ICON_SIZE['sm']} aria-hidden="true" />
                         </span>
-                        <span className="failure-pair-total-text">{t('failuresPage.cardTotal', { n: agg.total })}</span>
+                        <span className="failure-target-total-text">{t('failuresPage.cardTotal', { n: agg.total })}</span>
                       </span>
                     </span>
-                    <span className="failure-pair-bar" aria-hidden="true">
+                    <span className="failure-target-bar" aria-hidden="true">
                       {allCauses.map(([c, n]) => (
                         <span key={c} style={{ width: `${(n / agg.total) * 100}%`, background: CLASS_COLORS[c] }} />
                       ))}
                     </span>
-                    <span className="failure-pair-causes">
+                    <span className="failure-target-causes">
                       {causes.map(([c, n]) => (
                         <span
                           key={c}
-                          className="failure-pair-cause"
+                          className="failure-target-cause"
                           style={{ '--cause-color': CLASS_COLORS[c] } as React.CSSProperties}
                         >
                           <span>{classLabel(c)}</span>
-                          <span className="failure-pair-cause-n">×{n}</span>
+                          <span className="failure-target-cause-n">×{n}</span>
                         </span>
                       ))}
                     </span>
@@ -651,21 +726,21 @@ export const FailuresPage: React.FC = () => {
         style={{ display: activeTab === 'events' ? 'flex' : 'none', flexDirection: 'column', flex: '1 1 0', minHeight: 0 }}
       >
         {activeTab === 'events' && <>
-        {eventPair && (
+        {eventTarget && (
           <div style={{ marginBottom: '12px' }}>
             <button
               type="button"
               className="btn btn-sm"
-              aria-label={`${t('usage.clearFilter')}: ${eventPair.model} ${eventPair.keyHashPrefix ? credentialCell(eventPair) : t('failuresPage.credentialUnattributed')}`}
+              aria-label={`${t('usage.clearFilter')}: ${eventTarget.model} ${eventTarget.keyHashPrefix ? credentialCell(eventTarget) : t('failuresPage.credentialUnattributed')}`}
               title={t('usage.clearFilter')}
               onClick={() => {
-                setEventPair(null);
+                setEventTarget(null);
                 document.getElementById('failures-panel-events')?.focus();
               }}
               style={{ ...MONO, maxWidth: '100%' }}
             >
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {eventPair.model} · {eventPair.keyHashPrefix ? credentialCell(eventPair) : t('failuresPage.credentialUnattributed')}
+                {eventTarget.model} · {eventTarget.keyHashPrefix ? credentialCell(eventTarget) : t('failuresPage.credentialUnattributed')}
               </span>
               <X size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0 }} />
             </button>
@@ -675,11 +750,11 @@ export const FailuresPage: React.FC = () => {
           fill
           columns={[
             { key: 'time', label: t('failuresPage.colTime'), width: COL_W.time },
-            { key: 'role', label: t('failuresPage.colRole'), width: COL_W.role },
-            { key: 'model', label: t('failuresPage.colModel'), width: COL_W.model },
-            { key: 'credential', label: t('failuresPage.colCredential'), width: COL_W.credential },
-            { key: 'class', label: t('failuresPage.colClass'), width: COL_W.errorClass },
-            { key: 'status', label: t('failuresPage.colStatus'), width: COL_W.status },
+            { key: 'role', label: t('failuresPage.colRole'), width: COL_W.role, align: 'center' },
+            { key: 'model', label: t('failuresPage.colModel'), width: COL_W.model, align: 'center' },
+            { key: 'credential', label: t('failuresPage.colCredential'), width: COL_W.credential, align: 'center' },
+            { key: 'class', label: t('failuresPage.colClass'), width: COL_W.errorClass, align: 'center' },
+            { key: 'status', label: t('failuresPage.colStatus'), width: COL_W.status, align: 'center' },
             { key: 'message', label: t('failuresPage.colMessage') },
             {
               key: 'actions',
@@ -714,22 +789,27 @@ export const FailuresPage: React.FC = () => {
                     {fmtTime(e.lastTs)}
                   </span>
                   {e.count > 1 && (
-                    <span style={{ flex: '0 0 auto', color: 'var(--accent-amber)' }}>×{e.count}</span>
+                    <span style={{ flex: '0 0 auto', color: 'var(--text-muted)' }}>×{e.count}</span>
                   )}
                 </span>
               </td>
-              <td style={{ ...TD, overflow: 'hidden' }}>{roleBadge(e.role)}</td>
-              <td style={{ ...TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis' }} title={e.model}>
-                {e.model}
+              <td style={{ ...CENTER_TD, overflow: 'hidden' }}>{roleBadge(e.role)}</td>
+              <td style={{ ...CENTER_TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis' }} title={e.model}>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', minWidth: 0 }}>
+                  {modelIdentityMark(e.model, e.provider)}
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {e.model}
+                  </span>
+                </span>
               </td>
               <td
-                style={{ ...TD, ...MONO, color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
-                title={e.keyHashPrefix ? `#${e.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                style={{ ...CENTER_TD, ...MONO, overflow: 'hidden', textOverflow: 'ellipsis', color: e.keyHashPrefix ? undefined : 'var(--text-dim)' }}
+                title={credentialTitle(e)}
               >
                 {credentialCell(e)}
               </td>
-              <td style={{ ...TD, overflow: 'hidden' }}>{classBadge(e.errorClass)}</td>
-              <td style={{ ...TD, ...MONO }}>{e.status ?? '—'}</td>
+              <td style={{ ...CENTER_TD, overflow: 'hidden' }}>{classBadge(e.errorClass)}</td>
+              <td style={{ ...CENTER_TD, ...MONO }}>{e.status ?? '—'}</td>
               {/* Session is NOT a column: nine columns already squeezed the
                   message out of the window, and the session id is a detail-lens
                   field (the drawer shows it, the search box still matches it). */}
@@ -812,9 +892,13 @@ export const FailuresPage: React.FC = () => {
             </>
           }
           subtitle={
-            <span style={{ ...MONO, color: 'var(--text-dim)' }}>
-              {qualifiedModel(detailEvent.model, detailEvent.provider)}{' '}
-              {credentialCell(detailEvent)}
+            <span style={{ ...MONO, color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: '6px', maxWidth: '100%', minWidth: 0 }}>
+              {modelIdentityMark(qualifiedModel(detailEvent.model, detailEvent.provider), detailEvent.provider)}
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {qualifiedModel(detailEvent.model, detailEvent.provider)}
+              </span>
+              {' '}
+              <span style={{ flexShrink: 0 }}>{credentialCell(detailEvent)}</span>
             </span>
           }
           onClose={() => setDetailId(null)}
@@ -822,12 +906,12 @@ export const FailuresPage: React.FC = () => {
           width="min(660px, 94vw)"
           footer={
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button className="btn btn-sm" onClick={() => void copyDetailJson()}>
+              <button className="btn" onClick={() => void copyDetailJson()}>
                 <Copy size={ICON_SIZE['xs']} />
                 <span>{t('failuresPage.detailCopyJson')}</span>
               </button>
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => {
                   const id = detailEvent.id;
                   setDetailId(null);
@@ -860,8 +944,8 @@ export const FailuresPage: React.FC = () => {
                 [t('failuresPage.detailProvider'), <span style={MONO}>{detailEvent.provider}</span>],
                 [
                   t('failuresPage.colCredential'),
-                  <span style={MONO}>
-                    {detailEvent.keyHashPrefix ? `#${detailEvent.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                  <span style={MONO} title={credentialTitle(detailEvent)}>
+                    {detailEvent.keyHashPrefix ? credentialCell(detailEvent) : t('failuresPage.credentialUnattributed')}
                   </span>,
                 ],
               ]}
@@ -873,6 +957,27 @@ export const FailuresPage: React.FC = () => {
               ]}
             />
             <DescRow cells={[[t('failuresPage.colSession'), <span style={MONO}>{detailEvent.sessionId ?? '—'}</span>]]} />
+            {/* Blast radius + why (ADR-0004): the ledger carries the breaker's
+                verdict so an operator can tell a single-model cooldown from a
+                provider-credential-wide one, and a classifier verdict from a rule
+                override or a multi-model 429 escalation. Absent when the
+                attempt never reached the breaker. */}
+            {detailEvent.tripScope && (
+              <DescRow
+                cells={[
+                  [
+                    t('failuresPage.detailBreakerVerdict'),
+                    <span style={MONO}>{t(TRIP_SCOPE_KEY[detailEvent.tripScope])}</span>,
+                  ],
+                  [
+                    t('failuresPage.detailBreakerWhy'),
+                    <span style={MONO}>
+                      {detailEvent.tripBasis ? t(TRIP_BASIS_KEY[detailEvent.tripBasis]) : '—'}
+                    </span>,
+                  ],
+                ]}
+              />
+            )}
             {/* The message is the payload the ledger exists to keep (complete
                 redacted upstream error, up to 16 KiB) and the one thing the
                 table must truncate — so it is a full-width row of the SAME

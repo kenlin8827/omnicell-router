@@ -46,8 +46,9 @@
   （`reasoningDegraded` 诚实降级，ADR-0012）。是翻译，不是判定。
 - **模型 `defaultEffort`**——按模型自身声明的默认级别服务（ADR-0012 `effortSource: 'default'`）
   是模型规格，不是对请求的推断。
-- **梯队内故障转移**——熔断驱动的候选遍历永不离开梯队池；尝试上限按模式（auto：配置预算；
-  explicit/combo：链长）。
+- **梯队内故障转移**——熔断驱动的候选遍历永不离开梯队池；链走边界按模式（auto：共享的
+  failover 窗口 `retry.failover.windowMs`，默认 180 s；combo：链长；explicit：链长恒为 1——指定
+  模型永不被替换，`router_options.failover` 是唯一按请求开启的选项）。
 
 ## 理由
 

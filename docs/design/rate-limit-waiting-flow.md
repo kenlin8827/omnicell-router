@@ -1,13 +1,14 @@
 # Rate-Limit Waiting — Complete Control Flow
 
 Companion diagrams for [ADR-0023](../adr/0023-rate-limit-waiting-and-reentrant-admission.md)
-(§1 re-entrant admission, §2 budgets, §2.1 timeout exit, §3 the 429 ladder, §4 hard
+(§1 re-entrant admission, §2 budgets, §2.1 timeout exit, §3 the throttle ladder, §4 hard
 constraints). The ADR keeps a condensed overview in §1.1; **this file is the
 archival home of the full diagrams**.
 
 > Status: **Proposed**, mirroring ADR-0023. The FLOWCHARTS describe the target
-> state; the prose notes quoting `parseInt`, `evaluate()` or `penalize()`
-> describe today's baseline, as ADR-0023's Context does. A zh-CN mirror lives at
+> state; the prose notes quoting `evaluate()` or `penalize()` describe today's
+> baseline, as ADR-0023's Context does (`Retry-After` parsing is already unified
+> in `utils/retry-after.ts`). A zh-CN mirror lives at
 > [`zh-CN/rate-limit-waiting-flow.md`](./zh-CN/rate-limit-waiting-flow.md):
 > node IDs and edge topology are identical; only labels and prose are localized.
 > This file is authoritative for structure. Where a diagram and an ADR table
@@ -41,10 +42,10 @@ flowchart TD
     P5{"upstream result"}
     P6["success terminal"]
   end
-  subgraph R["upstream 429 ladder — by cache cost"]
+  subgraph R["upstream throttle ladder — by cache cost"]
     R0{"Retry-After declared?"}
     R1{"RA at most 30s?"}
-    R2["in-place sleep on locked pair"]
+    R2["in-place sleep on locked model-credential"]
     R3{"RA under 2min?"}
     R4["429 + upstream Retry-After"]
     R5{"switch legal: breaker + candidate?"}
@@ -118,20 +119,20 @@ flowchart TD
 ```
 
 Two arrows carry the whole decision: `P2 --> A4` is the replacement for today's
-`forced` dispatch (an at-cap keep-bound pair **waits** instead of hitting a full
+`forced` dispatch (an at-cap keep-bound tuple **waits** instead of hitting a full
 window), and `C0 --> A1` is the only re-entry out of a failed call. Both are
 gated on `!relay.committed`; `C0 --> C1` is the terminal that forbids a second
 copy of a partly consumed stream.
 
-## 2. Upstream 429 ladder — zoom
+## 2. Upstream throttle ladder — zoom
 
 ```mermaid
 flowchart TD
-  S0["upstream 429"] --> S1{"Retry-After parse: Number + isFinite"}
-  S1 -->|"HTTP-date or NaN: treat as no RA"| S9["no Retry-After branch"]
-  S1 -->|"value in ms"| S2{"at most maxRateLimitWaitMs (30s)?"}
-  S2 -->|"yes"| S3["RATE_LIMIT_BURST: in-place sleep, locked pair"]
-  S3 --> S4["re-dispatch the same pair locally"]
+  S0["upstream throttle: 429"] --> S1{"parseRetryAfterSeconds: delay-seconds or HTTP-date"}
+  S1 -->|"neither a number nor a date"| S9["no Retry-After branch"]
+  S1 -->|"seconds (delay-seconds or HTTP-date)"| S2{"at most maxRateLimitWaitMs (30s)?"}
+  S2 -->|"yes"| S3["RATE_LIMIT_BURST: in-place sleep, locked tuple"]
+  S3 --> S4["re-dispatch the same tuple locally"]
   S2 -->|"no"| S5{"under failoverThresholdMs (2min)?"}
   S5 -->|"yes"| S6["429 + Retry-After = upstream RA"]
   S5 -->|"no"| S7{"canExecuteScoped + pool has candidate?"}
@@ -145,16 +146,51 @@ flowchart TD
   S10 --> S15
 ```
 
-`parseInt` at the four provider call sites AND in the classifier itself
-(`error-classifier.ts`, which also requires `parsed > 0`) turns
-`Retry-After: 0.5` into `0` and an HTTP-date into `NaN`; both are discarded today
-and misrouted to the "no declaration" branch. Replacing only the provider sites
-would leave `S1` dishonest. `RATE_LIMIT_BURST` here is the `networkCause` /
-retriable cause, not the classifier's `ErrorCategory` (`RATE_LIMITED`).
+`S1` is ONE shared parser, `parseRetryAfterSeconds` in
+`backend/src/utils/retry-after.ts`, used by `error-classifier.ts`,
+`providers/executors/http-json.ts`, `providers/executors/http-stream.ts`,
+`protocols/systemone/native.ts`, `quota/engine.ts`, `local/hf.ts`, and
+`harness/net.ts` (landed 2026-12-29). It reads delay-seconds with `Number`, never
+`parseInt`, so `Retry-After: 0.5` stays `0.5` instead of collapsing to `0` and
+being misrouted to the "no declaration" branch, and it parses all three RFC 9110
+§5.6.7 HTTP-date formats strictly in UTC (never lenient `Date.parse`). A stated
+`0` — or a date already in the past — means "retry now" and is a different fact
+from "no wait named", so callers test `!== undefined`. `RATE_LIMIT_BURST` here
+is the `networkCause` / retriable cause, not the classifier's `ErrorCategory`
+(`RATE_LIMITED`).
 A no-RA 429 must not write a shaping cooldown: `evaluate()` consults
 `cooldowns` before window math, so a 60s `penalize()` would make every probe
 inside a 30s budget report roughly 60s-to-available and the re-entry would be
-mathematically guaranteed to time out.
+mathematically guaranteed to time out. When a shaping cooldown IS written, plain
+model-credential-scoped 429s penalize the model-credential subject while breaker-escalated or
+rule-overridden `provider_credential`-scope 429s penalize the credential subject.
+Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
+tracked waits never emit a stale `Retry-After`.
+
+The entry node is a THROTTLE, and a declared 5xx is NOT one. A transport-declared
+5xx status is never folded into `RATE_LIMITED`, whatever its message or body says
+(`RetryLater` / `throttling` / `server busy`): a 503 is an endpoint that is
+unavailable (RFC 9110 §15.6.4), its radius is the model rather than one
+credential, and it stays governed by `counting.serverErrors` while keeping its
+`gateway_error` in-place retry. A stated wait on such an answer acts as the
+COOLDOWN FLOOR for the outage, not as a throttle verdict; only an answer with no
+declared status may be classified from its text. A 408 / 425 keeps the network
+class (its radius is the endpoint, not one credential) but carries its stated
+wait on the diagnosis, so the in-place sleep takes the larger of the local
+backoff and that wait.
+
+The wait leaves WITH the refusal. Every JSON error terminal — the shared chat
+execution terminal serving chat / responses / anthropic-messages /
+google-gemini, and the decision chain's two exhaustion exits (503
+`no_healthy_model` once the whole chain has been tried, and the single-candidate
+rethrow) — hands `Retry-After: max(1, ceil(statedSeconds))` to the client when the
+upstream error carried a parsed `retryAfterSeconds` (falling back to
+`err.headers['retry-after']` — `/v1/systemone` never runs `ErrorClassifier`) and
+the status is 429 or 503 (`surfaces/retry-after-headers.ts`). A 503 terminal is an outage verdict, not a
+throttled credential; RFC 9110 §15.6.4 and §10.2.3 make `Retry-After` its carrier.
+`RateLimit-*` never rides there — it describes the caller's own key contract and
+belongs to the inbound refusal. A stream that has committed bytes can no longer
+set a header; the in-band error frame is that path's only carrier.
 
 ## 3. Timeout exit and backoff handoff — zoom
 
@@ -195,7 +231,7 @@ and target defaults are in ADR-0023 §5.
 
 | Nodes | ADR-0023 section | Governing statement |
 | :--- | :--- | :--- |
-| `A0`–`A9` | §1, §2 | one `admitRequest()`, cumulative budget, pair locked while waiting |
+| `A0`–`A9` | §1, §2 | one `admitRequest()`, cumulative budget, tuple locked while waiting |
 | `P1`–`P6` | §1, consequences | `executeCandidatePool` stays the single funnel; denials are not counted |
 | `R0`–`R8` | §3 | the ladder ordered by cache cost; local caps never license a switch |
 | `E0`–`E8` | §2.1 | budget exhaustion still returns a usable backoff instant |

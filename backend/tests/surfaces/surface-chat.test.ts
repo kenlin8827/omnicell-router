@@ -525,6 +525,7 @@ describe('surface table (step 4 contents)', () => {
     assert.equal(detectSurface('/v1/responses'), responsesSurface, 'responses joined in step 3b');
     assert.equal(detectSurface('/v1beta/models/gemini-2.5-pro:generateContent'), geminiSurface, 'Gemini path-addressed surface');
     assert.equal(detectSurface('/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse'), geminiSurface);
+    assert.equal(detectSurface('/v1beta/models/workbuddy-cn/step-5:generateContent'), geminiSurface, 'multi-segment provider/model id');
     assert.equal(detectSurface('/v1/systemone'), systemoneSurface, 'decision surface joined in step 4');
     assert.equal(detectSurface('/systemone'), systemoneSurface, 'the wide suffix claims native upstream paths');
   });

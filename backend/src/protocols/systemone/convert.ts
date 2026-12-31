@@ -169,7 +169,7 @@ export function buildDecisionRequest(
   };
 }
 
-type SystemoneSynthesis =
+export type SystemoneSynthesis =
   | { ok: true; response: SystemoneResponse }
   | { ok: false; reason: string };
 

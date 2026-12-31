@@ -23,7 +23,7 @@ import { JsonStore } from '../kv/json-store.js';
  * `verifiedAt`, never by the store expiring a key.
  */
 
-export function quotaPairId(providerId: string, keyHashPrefix: string): string {
+export function providerCredentialKey(providerId: string, keyHashPrefix: string): string {
   return `${providerId}#${keyHashPrefix}`;
 }
 
@@ -31,7 +31,7 @@ interface QuotaFile {
   version: 1;
   snapshots: Record<string, QuotaSnapshot>;
   /** Failure records, keyed like snapshots — additive, absent in older files
-   *  (a pair that never succeeded has no snapshot to hang one on). */
+   *  (a credential that never succeeded has no snapshot to hang one on). */
   failures?: Record<string, QuotaProbeFailure>;
 }
 
@@ -47,7 +47,7 @@ export class QuotaSnapshotStore {
   private loaded = false;
   private snapshots = new Map<string, QuotaSnapshot>();
   /** Why the last attempt produced nothing — kept OUTSIDE the snapshot so a
-   *  pair that never succeeded still carries its verdict (a snapshot is a
+   *  credential that never succeeded still carries its verdict (a snapshot is a
    *  value; a failure is not a value with windows). */
   private failures = new Map<string, QuotaProbeFailure>();
 
@@ -71,16 +71,16 @@ export class QuotaSnapshotStore {
 
   private readonly lastHttp = new Map<string, LastProbeCapture>();
 
-  /** Record the latest raw exchange for a pair (ring of one). NEVER
+  /** Record the latest raw exchange for a provider credential (ring of one). NEVER
    *  serialized — the snapshot file stays a cold-boot badge seed. */
-  public recordHttp(pairId: string, http: LastProbeCapture): void {
-    this.lastHttp.set(pairId, http);
+  public recordHttp(credentialKey: string, http: LastProbeCapture): void {
+    this.lastHttp.set(credentialKey, http);
   }
 
-  /** The last raw exchange for a pair, or undefined (memory-only: a fresh
+  /** The last raw exchange for a provider credential, or undefined (memory-only: a fresh
    *  process has none until its next probe). */
-  public getLastHttp(pairId: string): LastProbeCapture | undefined {
-    return this.lastHttp.get(pairId);
+  public getLastHttp(credentialKey: string): LastProbeCapture | undefined {
+    return this.lastHttp.get(credentialKey);
   }
 
   /** Load-once; a missing or malformed file is an empty set (never fatal). */
@@ -118,7 +118,7 @@ export class QuotaSnapshotStore {
 
   public get(providerId: string, keyHashPrefix: string): QuotaSnapshot | undefined {
     this.ensureLoaded();
-    return this.snapshots.get(quotaPairId(providerId, keyHashPrefix));
+    return this.snapshots.get(providerCredentialKey(providerId, keyHashPrefix));
   }
 
   /** All snapshots (console coverage view, tests). */
@@ -127,10 +127,10 @@ export class QuotaSnapshotStore {
     return [...this.snapshots.values()];
   }
 
-  /** Replace the snapshot for a pair and schedule the durable write. */
+  /** Replace the snapshot for a provider credential and schedule the durable write. */
   public put(snapshot: QuotaSnapshot): void {
     this.ensureLoaded();
-    this.snapshots.set(quotaPairId(snapshot.providerId, snapshot.keyHashPrefix), snapshot);
+    this.snapshots.set(providerCredentialKey(snapshot.providerId, snapshot.keyHashPrefix), snapshot);
     this.scheduleSave();
   }
 
@@ -143,7 +143,7 @@ export class QuotaSnapshotStore {
    */
   public putMeasured(snapshot: QuotaSnapshot): boolean {
     this.ensureLoaded();
-    const id = quotaPairId(snapshot.providerId, snapshot.keyHashPrefix);
+    const id = providerCredentialKey(snapshot.providerId, snapshot.keyHashPrefix);
     const existing = this.snapshots.get(id);
     if (existing && existing.source !== 'measured') return false;
     this.snapshots.set(id, snapshot);
@@ -154,11 +154,11 @@ export class QuotaSnapshotStore {
   /**
    * Record a failed attempt: probe failure is not a quota failure — old values
    * are KEPT, only `lastFailureAt` moves (which flips the badge to `stale`).
-   * The verdict itself goes into the failure table, so a pair that NEVER
+   * The verdict itself goes into the failure table, so a credential that NEVER
    * succeeded still shows WHY it is empty instead of an eternal `unverified`.
    */
   public markFailure(providerId: string, keyHashPrefix: string, detail?: Omit<QuotaProbeFailure, 'at'>): void {
-    const id = quotaPairId(providerId, keyHashPrefix);
+    const id = providerCredentialKey(providerId, keyHashPrefix);
     const at = this.nowFn();
     this.ensureLoaded();
     this.failures.set(id, { reason: 'status', ...(detail ?? {}), at });
@@ -174,25 +174,25 @@ export class QuotaSnapshotStore {
    *  the last attempt succeeded — success clears the record). */
   public getFailure(providerId: string, keyHashPrefix: string): QuotaProbeFailure | undefined {
     this.ensureLoaded();
-    return this.failures.get(quotaPairId(providerId, keyHashPrefix));
+    return this.failures.get(providerCredentialKey(providerId, keyHashPrefix));
   }
 
   /** A success invalidates the failure verdict (a stale reason must never
    *  outlive the evidence it described). */
   public clearFailure(providerId: string, keyHashPrefix: string): void {
     this.ensureLoaded();
-    if (this.failures.delete(quotaPairId(providerId, keyHashPrefix))) this.scheduleSave();
+    if (this.failures.delete(providerCredentialKey(providerId, keyHashPrefix))) this.scheduleSave();
   }
 
   public clear(providerId: string, keyHashPrefix: string): void {
     this.ensureLoaded();
-    this.snapshots.delete(quotaPairId(providerId, keyHashPrefix));
-    this.failures.delete(quotaPairId(providerId, keyHashPrefix));
+    this.snapshots.delete(providerCredentialKey(providerId, keyHashPrefix));
+    this.failures.delete(providerCredentialKey(providerId, keyHashPrefix));
     this.scheduleSave();
   }
 
   /**
-   * The badge state for a covered pair:
+   * The badge state for a covered provider credential:
    *  - no snapshot + no attempt    -> unverified
      *  - declared-source snapshot     -> declared
    *  - snapshot inside its cache window (fresh probe after last failure) -> probed

@@ -30,4 +30,45 @@ describe('buildKeyModelsView', () => {
       expect(listApiKeys(false).find((k) => k.id === id)).toBeUndefined();
     }
   });
+
+  it('allows a combo only when live members resolve and the key policy admits every member', () => {
+    const created = createApiKey({
+      name: 'key-combo-test',
+      modelAccess: { mode: 'allow', models: ['m1'] },
+    });
+    expect(created.success).toBe(true);
+    const id = created.data!.id;
+    try {
+      const fakeRegistry = {
+        getAllModels: () => [{ id: 'm1', provider: 'p', tier: 'lite' }],
+        tiersOf: () => ['lite'],
+        getCombos: () => [
+          { id: 'live-combo' },
+          { id: 'mixed-combo' },
+          { id: 'dead-combo' },
+        ],
+        resolveCombo: (comboId: string) => {
+          if (comboId === 'live-combo') return [{ id: 'm1', provider: 'p', tier: 'lite' }];
+          if (comboId === 'mixed-combo') {
+            return [
+              { id: 'm1', provider: 'p', tier: 'lite' },
+              { id: 'm2', provider: 'p', tier: 'lite' },
+            ];
+          }
+          return [];
+        },
+        getVariantExposures: () => [],
+      } as unknown as ProviderRegistry;
+      const view = buildKeyModelsView(id, fakeRegistry);
+      expect(view.status).toBe('ok');
+      if (view.status !== 'ok') return;
+      const allowedOf = (comboId: string) =>
+        view.models.find((m) => m.id === comboId)?.allowed;
+      expect(allowedOf('live-combo')).toBe(true);
+      expect(allowedOf('mixed-combo')).toBe(false);
+      expect(allowedOf('dead-combo')).toBe(false);
+    } finally {
+      deleteApiKey(id);
+    }
+  });
 });

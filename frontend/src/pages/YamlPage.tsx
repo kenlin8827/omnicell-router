@@ -662,7 +662,7 @@ export const YamlPage: React.FC = () => {
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
               />
-              <nav style={{ overflowY: 'auto', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '2px', scrollbarWidth: 'thin' }}>
+              <nav style={{ overflowY: 'auto', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
                 {visibleSections.map((s) => renderNode(s, filtering ? 1 : 0))}
               </nav>
               </aside>
@@ -746,7 +746,6 @@ export const YamlPage: React.FC = () => {
                 fontSize: 'var(--text-sm)',
                 color: 'var(--text-muted)',
                 lineHeight: 'var(--leading-normal)',
-                scrollbarWidth: 'thin',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>

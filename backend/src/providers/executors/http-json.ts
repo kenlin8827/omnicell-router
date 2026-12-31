@@ -2,6 +2,7 @@ import type { ModelRegistration } from '../../config/types.js';
 import { DEFAULT_MAX_BODY_BYTES } from '../../config/defaults.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import { proxiedFetch, resolveProxyUrl } from '../../utils/proxy.js';
+import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
 import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 import { readBoundedBodyText, STREAM_CAPTURE_CAP } from './http-stream.js';
 
@@ -114,8 +115,6 @@ export async function postProviderJson(options: {
       throw err;
     }
     if (!res.ok) {
-      const retryAfterHeader = res.headers.get('retry-after');
-      const parsedRetryAfter = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : Number.NaN;
       // Security: upstreams echo Authorization / api keys in 4xx bodies —
       // never forward the raw body to clients, logs, capture or the ledger.
       const safe = redactUpstreamBody(rawBody, { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS });
@@ -134,7 +133,7 @@ export async function postProviderJson(options: {
         errorBody: safe,
         provider,
         modelId: model.id,
-        retryAfterSeconds: Number.isNaN(parsedRetryAfter) ? undefined : parsedRetryAfter,
+        retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('retry-after')),
       });
     }
     let parsed: unknown;

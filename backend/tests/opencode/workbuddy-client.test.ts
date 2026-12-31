@@ -59,7 +59,11 @@ describe('WorkBuddy client adapter — config hook', () => {
     expect(cfg.models[0].vendor).toBe('OmniCellRouter');
     expect(cfg.models[0].useCustomProtocol).toBe(false);
     expect(cfg.models[0].supportsToolCall).toBe(true);
-    expect(cfg.models[0].maxInputTokens).toBe(128000);
+    // Virtual aliases keep their declared windows; the caller override covers
+    // only the concrete extra whose metadata is unknown.
+    expect(cfg.models[0].maxInputTokens).toBe(200000);
+    expect(cfg.models.find((m: any) => m.id === 'lite').maxInputTokens).toBe(128000);
+    expect(cfg.models.find((m: any) => m.id === 'prov/thinker').maxInputTokens).toBe(128000);
     // main + the five virtual tiers + the concrete extra, deduped.
     expect(cfg.models.map((m: any) => m.id)).toEqual([
       'auto', 'lite', 'plus', 'pro', 'ultra', 'prov/thinker',

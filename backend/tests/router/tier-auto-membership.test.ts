@@ -189,6 +189,11 @@ describe('auto tier membership commit', () => {
     expect((saved?.plus?.members ?? []).map((m) => m.pattern).sort()).toEqual(['acme/a', 'acme/b']);
     expect(saved?.plus?.members?.every((m) => !m.pattern.includes('*'))).toBe(true);
 
+    // The route rebuilds the live pool from provider defs; this fixture seeds
+    // models in memory instead of the defs book, so re-seed them after the
+    // post-save refresh before asserting the frozen/manual + auto split.
+    registry.registerModel(chat('acme/a'), false);
+    registry.registerModel(chat('acme/b'), false);
     registry.registerModel(chat('acme/c'), false);
     registry.applyTierConfigNow();
     expect(registry.getCandidateModelsForTier('plus', false).map((m) => m.id).sort()).toEqual(['acme/a', 'acme/b']);

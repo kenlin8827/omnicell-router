@@ -8,6 +8,10 @@
 - Amended: 2026-12-10 — version probes search the well-known POSIX CLI
   install dirs on top of the inherited PATH, so a GUI-launched gateway no
   longer reports installed clients as `missing` (§5).
+- Amended: 2026-12-31 — the core `antigravity` config hook joins the package
+  proxy hook: both declare `agy --version`, the runtime metadata row carries the
+  same probe and the hook's real config file (`~/.gemini/config/config.json`),
+  and a desktop-app/IDE-only install reports `unknown`, never `missing` (§1, §3).
 
 ## Context
 
@@ -176,6 +180,12 @@ can never shadow a resolution that already worked.
   install layout names it: `workbuddy` reads `versions/<app-version>` and only
   counts a build whose completion marker exists, so a half-staged update is
   never reported as installed.
+- A multi-form product is not called "not installed" by a CLI-only probe:
+  `antigravity` ships as the desktop app, the IDE and the `agy` CLI, and the core
+  config hook and the package proxy hook both declare the same `agy --version`
+  probe. When no `agy` answers but the runtime table detects a desktop/IDE
+  install, the row reports `unknown` (version unknown) instead of `missing`; a
+  machine with no install form at all still gets `missing`.
 - Update checks cover exactly the hooks that declare a source: the eight
   npm-backed core clients, `opencode-gateway` (the same OpenCode channel read
   through the proxy transport), `grok` (xAI's installer probe), `cursor` (the

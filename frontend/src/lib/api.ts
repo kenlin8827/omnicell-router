@@ -104,6 +104,23 @@ export interface GatewayModelRow {
   comboHint?: { id: string; label: string; family: string; match: 'canonical' | 'id' | 'name' };
 }
 
+/** One candidate the judge walks, in attempt order — the chain a decider name
+ *  expands to (`providers/decider-candidates.ts`), so a combo or a tier alias
+ *  never reads as a single blind choice. `available` is the health read that
+ *  ORDERS the chain: an unavailable candidate is tried last, never dropped. */
+export interface DeciderCandidate {
+  id: string;
+  available: boolean;
+}
+
+/** `GET /api/admin/decider/resolve` — who a decider name actually answers with. */
+export interface DeciderResolution {
+  model: string;
+  /** Head of the chain: the model a single-shot console call uses. */
+  resolved: string;
+  candidates: DeciderCandidate[];
+}
+
 /** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
 export interface ClientModelOption {
   id: string;
@@ -117,6 +134,11 @@ export interface ClientModelOption {
 export interface ClientStatus {
   name: string;
   displayName: string;
+  /** Metadata-only roster row: shown from the global runtime metadata table
+   *  with no setup/teardown hook (backend `ClientHookStatus.metadataOnly`). */
+  metadataOnly?: boolean;
+  /** Hook summary or read-only reason (backend `ClientHookStatus.details`). */
+  details?: string;
   /** Where the hook lands (backend `ClientAdapter.hookKind`). */
   hookKind: ClientHookKind;
   /** Package that PROVIDES this hook — absent for a hook the build ships.
@@ -308,8 +330,8 @@ export interface BreakerInfo {
   provider: string;
   tier?: string;
   state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'pair' | 'provider'. */
-  scope?: 'model' | 'credential' | 'pair' | 'provider';
+  /** Blast radius of the last trip delivered to this breaker: 'model_credential' | 'provider_credential' | 'model' | 'provider'. */
+  scope?: 'model_credential' | 'provider_credential' | 'model' | 'provider';
   reason?: string;
   /** Machine-readable trip reason (backend BreakerReasonCode): trigger code on
    *  wrapped/manual trips, cause code on a hard trip. Absent = pre-code trip. */
@@ -332,7 +354,7 @@ export interface BreakerInfo {
   /** When this HALF_OPEN episode began (0 = not in one); recovery.halfOpen.maxWaitMs expires from here. */
   halfOpenEnteredAt?: number;
   /**
-   * Present only on pair breakers (model × credential). Model
+   * Present on model-credential breakers (model × credential). Model
    * rows never carry it — readers split the two layers on `undefined`.
    */
   keyHashPrefix?: string;
@@ -345,7 +367,7 @@ export interface BreakerInfo {
  * are materialized by the backend sanitizer on config load. */
 
 /** Blast-radius override for one trip rule ('auto' = keep the diagnosed scope). */
-export type BreakerScopeOverride = 'auto' | 'pair' | 'credential' | 'model' | 'provider';
+export type BreakerScopeOverride = 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider';
 
 /** HALF_OPEN re-trip policy (spec rule #9). */
 export type OnCanaryFailureMode = 'backoff' | 'initial' | 'close';
@@ -359,7 +381,7 @@ export interface BreakerCountingClassRule {
 export interface BreakerCountingConfig {
   serverErrors?: BreakerCountingClassRule;
   unknownErrors?: BreakerCountingClassRule;
-  /** Countedness of 429 has NO toggle (the classifier always counts it); this owns only the no-Retry-After floor. */
+  /** Countedness of a throttle (HTTP 429) has NO toggle; this owns only the no-Retry-After floor. */
   rateLimitErrors?: { minCooldownMs?: number };
   /** Request-fault 4xx (by status, not wording): default OFF = non-penalizing CLIENT_ERROR. No cooldown param — the tripping rule's ladder applies. */
   clientErrors?: { enabled?: boolean };
@@ -378,11 +400,19 @@ export interface BreakerAuthTripRule {
   scope?: BreakerScopeOverride;
 }
 
+export interface BreakerRateLimitEscalationRule {
+  enabled?: boolean; // OFF = a plain 429 stays model_credential-scoped forever
+  distinctModels?: number; // distinct models of ONE credential throttled inside the window; default 3
+  windowMs?: number; // observation window for the distinct-model count; default 120000
+  cooldownMs?: number; // escalated provider-credential cooldown; default 60000, clamped to [1s, maxCooldownMs]
+}
+
 export interface BreakerRateLimitTripRule {
-  enabled?: boolean; // OFF = long-Retry-After 429 downgrades to a counted statistical failure (NOT ignored)
+  enabled?: boolean; // OFF = a long-Retry-After throttle downgrades to a counted statistical failure (NOT ignored)
   hardTripAboveMs?: number; // hard/counted boundary; default: retry.inplace.maxRateLimitWaitMs
   minCooldownMs?: number; // floor of the Retry-After-derived cooldown; default today's hardcoded 1000
   scope?: BreakerScopeOverride;
+  escalate?: BreakerRateLimitEscalationRule;
 }
 
 export interface BreakerConsecutiveFailuresTripRule {
@@ -423,10 +453,15 @@ export interface BreakerRecoveryConfig {
   halfOpen?: BreakerHalfOpenRecoveryConfig;
 }
 
-export interface BreakerRulesConfig {
+export interface BreakerProviderRulesConfig {
   counting?: BreakerCountingConfig;
   trip?: BreakerTripConfig;
   recovery?: BreakerRecoveryConfig;
+}
+
+export interface BreakerRulesConfig extends BreakerProviderRulesConfig {
+  /** Sparse per-provider overrides; absent fields fall back to global rules/knobs. */
+  byProvider?: Record<string, BreakerProviderRulesConfig>;
 }
 
 /** Fully-resolved effective ruleset (resolved at startup + on every hot-apply, spec invariant 5): every parameter carries a concrete value. */
@@ -441,7 +476,13 @@ export interface ResolvedBreakerRules {
   trip: {
     quota: { enabled: boolean; cooldownMs: number; scope: BreakerScopeOverride };
     auth: { enabled: boolean; cooldownMs: number; markSuspect: boolean; scope: BreakerScopeOverride };
-    rateLimit: { enabled: boolean; hardTripAboveMs: number; minCooldownMs: number; scope: BreakerScopeOverride };
+    rateLimit: {
+      enabled: boolean;
+      hardTripAboveMs: number;
+      minCooldownMs: number;
+      scope: BreakerScopeOverride;
+      escalate: { enabled: boolean; distinctModels: number; windowMs: number; cooldownMs: number };
+    };
     consecutiveFailures: {
       enabled: boolean;
       threshold: number;
@@ -474,6 +515,8 @@ export interface BreakerRulesStatus {
   automatic: AutomaticTrippingStatus;
   shadow: boolean;
   rules: ResolvedBreakerRules;
+  /** Effective rulesets for providers carrying a `rules.byProvider` entry. */
+  byProvider?: Record<string, ResolvedBreakerRules>;
 }
 
 /** The classifier's intrinsic, PRE-OVERRIDE disposition for a class (backend
@@ -496,9 +539,11 @@ export interface ClassifierTaxonomyEntry {
   countingToggle: boolean;
   governedBy: string;
   hostScope?: BreakerTripScope;
-  credentialScope?: BreakerTripScope;
+  providerCredentialScope?: BreakerTripScope;
   conditionalHardTrip?: boolean;
   marksSuspect?: boolean;
+  /** HTTP statuses classified UNKNOWN with model scope (404/410). */
+  modelScopeStatuses?: number[];
 }
 
 export interface CircuitBreakerPersistenceConfig {
@@ -533,11 +578,11 @@ export interface CircuitBreakerConfig {
 
 /**
  * Manual trip/reset granularity — mirrors backend TripScope.
- * 'model' is the legacy whole-model breaker; 'credential' is one credential across the
- * models it can reach; 'pair' is one (model, credential) pair; 'provider' is every
- * tuple of every model of the provider (host-level takedown).
+ * 'model' is the default whole-model breaker; 'model_credential' is one (model, credential)
+ * tuple; 'provider_credential' is one provider credential across its provider's models;
+ * 'provider' is every tuple of every model of the provider (host-level takedown).
  */
-export type BreakerTripScope = 'model' | 'credential' | 'pair' | 'provider';
+export type BreakerTripScope = 'model' | 'model_credential' | 'provider_credential' | 'provider';
 
 export interface BreakerScopeResponse {
   status: string;
@@ -622,11 +667,11 @@ export interface GatewayStatusResponse {
     halfOpen: number;
     breakers: BreakerInfo[];
     /**
-     * Pair-only summary (model × credential).
+     * Model × credential breaker summary.
      * Additive: older gateways omit it; the model counts above never include
-     * pair breakers.
+     * model-credential breakers.
      */
-    pairs?: {
+    modelCredentials?: {
       total: number;
       healthy: number;
       tripped: number;
@@ -1889,8 +1934,75 @@ export interface SessionMessageTree {
   media: Record<string, { sha256: string; ext: string; mediaType: string; bytes: number }>;
 }
 
+/** Structural sections of ONE stored request's context (mirrors backend
+ *  `ContextCategoryKey`, backend/src/snapshot/context-breakdown.ts). */
+export type ContextCategoryKey =
+  | 'system'
+  | 'userMessages'
+  | 'assistantMessages'
+  | 'thinking'
+  | 'toolCalls'
+  | 'toolResults'
+  | 'tools'
+  | 'other';
+
+export interface ContextBreakdownRow {
+  /** Category key, tool name (toolResults children) or ToolDef.type (tools children). */
+  key: string;
+  bytes: number;
+  /** Estimated from UTF-8 bytes (≈ PROMPT_BYTES_PER_TOKEN), never a real tokenizer. */
+  tokens: number;
+  items: number;
+}
+
+export interface ContextBreakdownCategory extends ContextBreakdownRow {
+  key: ContextCategoryKey;
+  children?: ContextBreakdownRow[];
+}
+
+/** Session-level gateway compression counts over the trace ring. */
+export interface SessionCompressionStats {
+  /** Requests compressed by at least one gateway stage. */
+  compressedTurns: number;
+  rtkTurns: number;
+  headroomTurns: number;
+  cavemanTurns: number;
+  /** Requests where the optional headroom stage failed open. */
+  skippedTurns: number;
+}
+
+/** One stored request's context breakdown (`GET /api/admin/sessions/:id/context`). */
+export interface SessionContextBreakdown {
+  object: 'session_context';
+  sessionId: string;
+  requestId: string;
+  turnIndex: number | null;
+  timestamp: number;
+  model: string;
+  /** Provider-reported prompt tokens of this request (post-gateway-compression). */
+  usedTokens: number | null;
+  /** Served model's declared context window; null when unknown. */
+  windowTokens: number | null;
+  usedPercent: number | null;
+  freeTokens: number | null;
+  estimatedTokens: number;
+  mediaParts: number;
+  compressed: boolean;
+  /**
+   * Client context compactions observed in the session's traces: requests whose
+   * turn decision is `compaction_handover` or `ambiguous_compaction`.
+   */
+  compactionCount: number;
+  /** Gateway compression counts over the session's traces. */
+  gatewayCompression: SessionCompressionStats;
+  categories: ContextBreakdownCategory[];
+}
+
 /** Clients a stored session can be migrated into (ADR-0039). */
-export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode';
+export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode' | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
+
+/** Targets downloadable as a session JSONL (opencode falls back to pi). */
+export type SessionHandoffExportTarget = 'pi' | 'omp' | 'claude' | 'codex' | 'gemini-cli' | 'qwen-code';
 
 /**
  * Migration modes (ADR-0039 §8): `fork` = full verbatim branch; `compact` =
@@ -2038,10 +2150,16 @@ export interface SessionRecord {
   boundAt?: number;
   /**
    * Operator label of the bound credential, resolved server-side from the
-   * live registry chain. Absent = unnamed or the credential left the chain —
-   * render `boundKeyHashPrefix` instead.
+   * live registry chain. Absent = unlabeled or the credential left the chain —
+   * render `boundCredentialMaskedKey`, else `boundKeyHashPrefix`.
    */
   boundCredentialLabel?: string;
+  /**
+   * Display-safe masked form of the bound credential's key, resolved
+   * server-side from the live registry chain. Shown when `boundCredentialLabel`
+   * is absent (before falling back to `boundKeyHashPrefix`).
+   */
+  boundCredentialMaskedKey?: string;
   /**
    * True when the bound credential is this machine's own CLI login: its name is fixed
    * and it has no stored label, so `boundCredentialLabel` is absent for it and the
@@ -2618,14 +2736,22 @@ async function throwEnvFor(res: Response): Promise<never> {
 }
 
 /** Shared POST for the P3 scope-aware trip/reset routes (both 400 with {message}). */
-async function postBreakerScope(path: string, body: Record<string, unknown>): Promise<BreakerScopeResponse> {
+async function postBreakerScope(
+  path: string,
+  body: Record<string, unknown>,
+  opts: { allowNotFound?: boolean } = {}
+): Promise<BreakerScopeResponse> {
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const json: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+  // Scoped reset answers 404 when nothing matched; the console's
+  // "no breakers to reset" branch reads `resetCount: 0` from that body.
+  if (!res.ok && !(opts.allowNotFound === true && res.status === 404)) {
+    throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+  }
   return json;
 }
 
@@ -3394,12 +3520,20 @@ export interface HarnessMarketDetail {
 export interface HarnessHostView {
   id: string;
   label: string;
+  /** True for the 23 client runtimes in the global metadata table. The Skills rail lists every
+   *  client runtime, including read-only metadata-only rows without a skills adapter. */
+  clientRuntime?: boolean;
+  /** Read-only host row synthesized from runtime metadata (no harness adapter yet). */
+  metadataOnly?: boolean;
   /** Popularity order shared with the Clients page (1 = most popular). The rail sorts by it;
    *  `universal` is unranked here and pinned first by id. */
   rank: number;
-  /** Present on this machine (executable on PATH, config dir, or an existing skills root). The
-   *  console rail sorts detected hosts ahead of undetected ones. */
+  /** Present on this machine through any installed program form (cli, desktop, or ide; program
+   *  existence only — a config dir or skills tree never counts). The console rail sorts detected
+   *  hosts ahead of undetected ones. */
   detected: boolean;
+  /** Which program forms were found on this machine. */
+  installed: { cli: boolean; desktop: boolean; ide: boolean };
   hasSkills: boolean;
   /** Plugin-capable host: a verified package-manager landing exists for it. */
   hasExt: boolean;
@@ -6499,15 +6633,26 @@ export const api = {
     return res.json();
   },
 
-  /** Which PHYSICAL model a decider pick actually answers with — the console's
-   *  decision-model cascade (tier alias → healthy decision-surface pool head,
-   *  `auto` → systemone.defaultModel). Costs nothing; the picker uses it to show
-   *  the resolution instead of making the operator guess. */
-  async resolveDecider(model: string): Promise<{ model: string; resolved: string } | null> {
+  /** Which PHYSICAL model a decider pick actually answers with, plus the WHOLE
+   *  ordered candidate chain a decision call walks (registered id / combo members
+   *  in config order / tier alias → decision-surface pool / `auto` →
+   *  systemone.defaultModel, which may itself name a combo or a tier). Costs nothing
+   *  (never advances a combo rotation
+   *  slot); the picker uses it to show the resolution instead of making the
+   *  operator guess. `available` is the breaker read that ORDERS the chain — a
+   *  false candidate is tried last, never dropped. */
+  async resolveDecider(model: string): Promise<DeciderResolution | null> {
     const res = await fetch(`/api/admin/decider/resolve?model=${encodeURIComponent(model)}`);
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
-    return json?.resolved ? { model: json.model, resolved: json.resolved } : null;
+    if (!json?.resolved) return null;
+    const candidates: DeciderCandidate[] = Array.isArray(json.candidates)
+      ? json.candidates.map((c: { id?: string; available?: boolean }) => ({
+          id: String(c?.id ?? ''),
+          available: c?.available !== false,
+        }))
+      : [{ id: json.resolved, available: true }];
+    return { model: json.model, resolved: json.resolved, candidates };
   },
 
   /** All models the gateway can route to: virtual (auto/lite/plus/pro/ultra), combos,
@@ -6550,13 +6695,20 @@ export const api = {
     });
   },
 
-  async resetBreakers(model?: string): Promise<{ status: string; message?: string }> {
+  async resetBreakers(model?: string): Promise<{ status: string; message?: string; resetCount?: number }> {
     const res = await fetch('/api/admin/health/circuit-breakers/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(model ? { model } : {}),
     });
-    return res.json();
+    const json: any = await res.json().catch(() => ({}));
+    // A model-scope reset with zero matching tuples answers 404 (same contract
+    // as the scoped route); surface `resetCount: 0` instead of throwing so the
+    // caller keeps its "nothing to reset" branch.
+    if (!res.ok && res.status !== 404) {
+      throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    }
+    return json;
   },
 
   async tripBreaker(
@@ -6572,7 +6724,7 @@ export const api = {
   },
 
   /**
-   * Scope-aware trip for 'credential' / 'pair' / 'provider'. Deliberately NOT
+   * Scope-aware trip for 'model_credential' / 'provider_credential' / 'provider'. Deliberately NOT
    * routed through tripBreaker(): the legacy 'model' scope keeps its exact
    * body and its legacy non-throwing reply handling. Unlike the model scope,
    * a scoped trip with nothing to take down answers 400 — thrown here
@@ -6586,14 +6738,14 @@ export const api = {
   },
 
   /**
-   * Credential/pair/provider reset. Resetting a credential never lifts its
-   * SUSPECT flag (administrative state — see clearSuspectCredential below).
+   * Provider-credential/model_credential/provider reset. Resetting a provider credential
+   * never lifts its SUSPECT flag (administrative state — see clearSuspectCredential below).
    */
   async resetBreakersScoped(
     scope: Exclude<BreakerTripScope, 'model'>,
     target: { model?: string; credential?: string; provider?: string }
   ): Promise<BreakerScopeResponse> {
-    return postBreakerScope('/api/admin/health/circuit-breakers/reset', { scope, ...target });
+    return postBreakerScope('/api/admin/health/circuit-breakers/reset', { scope, ...target }, { allowNotFound: true });
   },
 
   /**
@@ -6861,6 +7013,29 @@ export const api = {
     return (await res.json()) as SessionMessageTree;
   },
 
+  /**
+   * Context breakdown of one stored request (`requestId` picks one; omitted =
+   * the session's latest stored request). `null` means the session has no
+   * snapshot transcript (404) — a NORMAL state when the plane is off or the
+   * session predates it. Other failures are rethrown.
+   */
+  async getSessionContext(sessionId: string, requestId?: string): Promise<SessionContextBreakdown | null> {
+    const qs = requestId ? `?requestId=${encodeURIComponent(requestId)}` : '';
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/context${qs}`);
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { error?: { message?: string } };
+        if (body?.error?.message) detail = body.error.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as SessionContextBreakdown;
+  },
+
   /** Preview a conversation handoff to another client (ADR-0039). */
   async previewSessionHandoff(
     sessionId: string,
@@ -6890,10 +7065,10 @@ export const api = {
     return json as SessionHandoffResult;
   },
 
-  /** Download URL of a session transcript as a pi/omp session JSONL (ADR-0039). */
+  /** Download URL of a session transcript as a client session JSONL (ADR-0039). */
   sessionJsonlExportUrl(
     sessionId: string,
-    target: 'pi' | 'omp',
+    target: SessionHandoffExportTarget,
     workingDir: string,
     mode: SessionHandoffMode = 'fork',
     model?: string
@@ -7874,7 +8049,9 @@ export const api = {
 
   /** Fire the real /v1/systemone fallback path — the System One picker's "test" button, testing
    *  the PICKER'S PENDING value (test before save; empty = unset). A real surface request:
-   *  captured like one, one upstream call per explicit click. */
+   *  captured like one, and a pick naming a combo or a tier walks the same candidate chain a
+   *  client request would, so one click can cost several upstream calls (the returned `model`
+   *  names whoever ANSWERED, not necessarily the first candidate). */
   async systemoneProbe(model?: string): Promise<{
     ok: boolean;
     configured: string;
@@ -8121,8 +8298,8 @@ export const api = {
 
   /**
    * Quota tracking overview (GET /api/admin/quota): the connected
-   * pair directory with per-pair quota views + served usage, the release
-   * coverage plan, rejected quotaProbes entries, and the burn-event ledger.
+   * credential directory with per-credential quota views + served usage, the
+   * release coverage plan, rejected quotaProbes entries, and the burn-event ledger.
    */
   async getQuotaOverview(signal?: AbortSignal): Promise<QuotaOverview> {
     const res = await fetch('/api/admin/quota', { signal });
@@ -8130,7 +8307,7 @@ export const api = {
     return res.json();
   },
 
-  /** Last raw HTTP exchange for one pair (GET /api/admin/quota/last-probe):
+  /** Last raw HTTP exchange for one credential (GET /api/admin/quota/last-probe):
    *  the quota endpoint's own response, memory-only on the backend. */
   async getLastProbe(providerId: string, keyHashPrefix: string): Promise<{ status: string; http: LastProbeCapture | null }> {
     const qs = `providerId=${encodeURIComponent(providerId)}&keyHashPrefix=${encodeURIComponent(keyHashPrefix)}`;
@@ -8139,7 +8316,7 @@ export const api = {
     return res.json();
   },
 
-  /** Manual refresh (POST /api/admin/quota/refresh): one pair, or the whole
+  /** Manual refresh (POST /api/admin/quota/refresh): one credential, or the whole
    *  schedule when no identity given. The backend invalidates and then runs
    *  ONE bounded probe cycle inside the request — resolving means the next
    *  GET already carries fresh numbers, unless an active 429 gate stopped it
@@ -10249,6 +10426,16 @@ export interface OpenCodeModelView {
   source: string;
 }
 
+/** Where a maintained model id is still referenced by config (mirrors
+ *  backend opencode/model-references.ts). Advisory delete-confirm warning. */
+export type ModelReference =
+  | { kind: 'tier'; tier: string; pattern: string }
+  | { kind: 'combo'; comboId: string }
+  | { kind: 'apiKey'; keyId: string; keyName: string; mode: 'allow' | 'deny' }
+  | { kind: 'judge' }
+  | { kind: 'defaultModel'; field: string }
+  | { kind: 'systemone' };
+
 // -- Bound credential store — mirrors backend credentials/types.ts + factory.ts.
 // Backend serves machine-readable codes ONLY; all user-visible copy lives in i18n.
 
@@ -10334,9 +10521,9 @@ export type CredentialHealth = CredentialMeta & {
   disabled: boolean;
   /** The operator's note attached at takedown time — present only when disabled. */
   disabledReason?: string;
-  /** This credential's pair breakers currently OPEN (any model). */
-  openPairs: number;
-  /** Latest OPEN pair breaker's cooldown end (epoch ms) — only present when openPairs > 0. */
+  /** This credential's model-credential breakers currently OPEN (any model). */
+  openModelBreakers: number;
+  /** Latest OPEN breaker's cooldown end (epoch ms) — only present when openModelBreakers > 0. */
   cooldownUntilMs?: number;
   /** Outbound rate-limit rules active for THIS credential (config `credentials:` overlay). */
   limits?: RateLimitRule[];
@@ -10371,7 +10558,7 @@ export interface QuotaWindow {
   unlimited: boolean;
 }
 
-/** Raw last HTTP exchange for a quota pair — mirrors backend
+/** Raw last HTTP exchange for a quota credential — mirrors backend
  *  `LastProbeCapture`. Memory-only server-side (starts empty on restart). */
 export interface LastProbeCapture {
   url: string;
@@ -10424,8 +10611,8 @@ export interface CredentialQuotaView {
   windows: QuotaWindow[];
   verifiedAt?: number;
   lastFailureAt?: number;
-  /** Recorded verdict of the last failed attempt (present even when the pair
-   *  never produced a snapshot — that is the point). */
+  /** Recorded verdict of the last failed attempt (present even when the
+   *  credential never produced a snapshot — that is the point). */
   lastFailure?: QuotaProbeFailure;
   /** Built-in id / `adapter:<id>` / config `override:<id>` — provenance label. */
   entryId?: string;
@@ -10433,24 +10620,24 @@ export interface CredentialQuotaView {
   ttlMs?: number;
 }
 
-/** Attributed per-pair served usage (trace ring GROUP BY provider×prefix) —
- *  mirrors backend `QuotaPairRow.usage`. */
-export interface QuotaPairUsage {
+/** Attributed per-credential served usage (trace ring GROUP BY provider×prefix) —
+ *  mirrors backend `ProviderCredentialQuotaRow.usage`. */
+export interface ProviderCredentialQuotaUsage {
   requests: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
   /** Cost of the requests that could be priced; see {@link unpricedRequests}. */
   costUsd: number;
-  /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
+  /** Turns of this credential whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
 
-/** One connected (provider × credential) pair directory row — mirrors
- *  backend `QuotaPairRow` (GET /api/admin/quota). `covered` = live-plan
+/** One connected (provider × credential) directory row — mirrors
+ *  backend `ProviderCredentialQuotaRow` (GET /api/admin/quota). `covered` = live-plan
  *  coverage; `quota` present only when covered (or persisted by a previous
  *  lifetime); `usage` present only once turns have been attributed. */
-export interface QuotaPairRow {
+export interface ProviderCredentialQuotaRow {
   providerId: string;
   openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   keyHashPrefix: string;
@@ -10459,12 +10646,12 @@ export interface QuotaPairRow {
   label?: string;
   /** `maskSecret()` output — the readable identity when no label is set. */
   maskedKey?: string;
-  /** This pair IS the provider's own CLI login (`cli-login`): no stored row, no
+  /** This row IS the provider's own CLI login (`cli-login`): no stored row, no
    *  operator-set name, so the console renders its fixed localized name. */
   machineLogin?: boolean;
   covered: boolean;
   quota?: CredentialQuotaView;
-  usage?: QuotaPairUsage;
+  usage?: ProviderCredentialQuotaUsage;
 }
 
 /** A provider the release covers — mirrors backend coverage rows. */
@@ -10498,18 +10685,20 @@ export interface QuotaOverview {
   enabled: boolean;
   coverage: QuotaCoverageRow[];
   rejected: QuotaRejectedRow[];
-  pairs: QuotaPairRow[];
+  credentials: ProviderCredentialQuotaRow[];
   events: QuotaEventRow[];
 }
 
 /**
  * One live sliding-window constraint — mirrors backend `RateLimitSnapshotEntry`
  * (GET /api/admin/ratelimit). `subject` is the engine identity:
- * `apikey:<id>` or `credential:<provider>:<keyHashPrefix>`.
+ * `apikey:<id>`, `credential:<provider>:<keyHashPrefix>`, or
+ * `credential:<provider>:<keyHashPrefix>#<modelId>` for a credential × model
+ * subject (which carries a cooldown and no window math).
  */
 export interface RateLimitSnapshotEntry {
   subject: string;
-  /** "1m/requests" style label echoing the YAML rule. */
+  /** "1m/requests" style label echoing the YAML rule, or COOLDOWN_ONLY_RULE for a cooldown-only row. */
   rule: string;
   windowMs: number;
   countable: 'requests' | 'tokens' | 'costUsd';
@@ -10517,9 +10706,30 @@ export interface RateLimitSnapshotEntry {
   used: number;
   /** ms until this constraint has slack (0 when below the cap). */
   retryAfterMs: number;
-  /** Remaining ms of the subject's upstream-429 shaping cooldown (0 = none). Mirrors backend optional field. */
+  /** Remaining ms of the subject's upstream throttle shaping cooldown (0 = none). Mirrors backend optional field. */
   cooldownMs?: number;
+  /** Route-only display projection (never persisted): client key name for an
+   *  inbound `apikey:<id>` subject, joined from the active auth keys at read
+   *  time. Mirrors backend `RateLimitSnapshotEntry`. */
+  apiKeyName?: string;
+  /** Route-only display projection (never persisted): operator-set label of the
+   *  credential an outbound `subject` names, joined from the provider's LIVE
+   *  credential chain at read time — a rename shows on the next read. Absent =
+   *  unlabeled or no longer in that chain (the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`). Mirrors backend
+   *  `RateLimitSnapshotEntry`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched credential's key — shown when the credential has no operator label
+   *  (fallback before `#prefix`) and included in the hover tooltip. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when the credential is this machine's
+   *  own CLI login (fixed name, no operator label). */
+  credentialMachineLogin?: boolean;
 }
+
+/** Mirrors backend `COOLDOWN_ONLY_RULE`: a row with no local rule, cooled by upstream evidence. */
+export const COOLDOWN_ONLY_RULE = 'cooldown';
 
 /**
  * One TRIGGERED rate-limit decision — mirrors backend `RateLimitEvent`
@@ -10553,11 +10763,31 @@ export interface RateLimitEvent {
   subject: string;
   rule: string;
   limitedBy: 'requests' | 'tokens' | 'costUsd';
+  /** Cap of the binding constraint at trigger time — the threshold the
+   *  denying check compared against. Absent on events mirrored before
+   *  thresholds were recorded (the console renders `—`). */
+  limit?: number;
+  /** Window usage of the binding constraint at trigger time, reservations
+   *  included — the figure the denying check tested. Absent on older rows. */
+  used?: number;
   retryAfterMs: number;
   apiKeyName?: string;
   provider?: string;
   keyHashPrefix?: string;
   model?: string;
+  /** Route-only display projection (never persisted): operator-set label of the
+   *  credential an outbound `subject` names, joined from the provider's LIVE
+   *  credential chain at read time (same join as failure events). Absent =
+   *  unlabeled or no longer in that chain (the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`). Mirrors backend `RateLimitEvent`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched credential's key — shown when the credential has no operator label
+   *  (fallback before `#prefix`) and included in the hover tooltip. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when the credential is this machine's
+   *  own CLI login (fixed name, no operator label). */
+  credentialMachineLogin?: boolean;
   note?: string;
   noteCode?: RateLimitNoteCode;
   noteParams?: { ms?: number };
@@ -10567,7 +10797,8 @@ export interface RateLimitEvent {
  * One failed upstream MODEL CALL — mirrors backend `FailureEvent`
  * (GET /api/admin/failure-events). `role` splits serving-pool attempts from
  * decision wire calls; `keyHashPrefix` names the credential that served the
- * failed call (the pair axis — absent = no attributable credential). Repeats
+ * failed call (the model × credential axis — absent = no attributable
+ * credential). Repeats
  * of the same model+provider+credential+errorClass+role fold into one entry
  * (`count`, `lastTs`) within the 10s coalescing window.
  */
@@ -10585,6 +10816,10 @@ export type FailureErrorClass =
   | 'UNKNOWN'
   | 'TIMEOUT';
 
+/** Mirrors backend `FailureScopeBasis`: what resolved the blast radius a
+ *  failure's breaker verdict applied. */
+export type FailureScopeBasis = 'classifier' | 'rule' | 'escalation';
+
 export interface FailureEvent {
   /** Stable row key (the durable mirror's UPSERT target) — display ignores it. */
   id: string;
@@ -10595,11 +10830,31 @@ export interface FailureEvent {
   provider: string;
   /** Display-safe credential prefix, ADR-0006 key-hash identity. */
   keyHashPrefix?: string;
+  /** Operator-set label of `keyHashPrefix`, joined from the provider's LIVE
+   *  credential chain by the GET route at read time (backend
+   *  `FailureEvent.credentialLabel`). Absent = unlabeled, or the credential is
+   *  no longer in that provider's chain — the console falls back to
+   *  `credentialMaskedKey`, then `#prefix`. */
+  credentialLabel?: string;
+  /** Display-safe masked key of that credential (`maskSecret()` output) — shown
+   *  when the credential has no operator label (fallback before `#prefix`) and
+   *  included in the hover tooltip — backend `FailureEvent.credentialMaskedKey`.
+   *  Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** True when that credential is this machine's own CLI login (fixed name, no
+   *  operator label) — backend `FailureEvent.credentialMachineLogin`. */
+  credentialMachineLogin?: boolean;
   errorClass: FailureErrorClass;
   status?: number;
   message: string;
   role: FailureEventRole;
   sessionId?: string;
+  /** Blast radius the breaker applied to this failure (mirrors backend
+   *  `FailureEvent.tripScope`) — absent when the attempt never reached the breaker. */
+  tripScope?: BreakerTripScope;
+  /** What resolved `tripScope`: the classifier's own diagnosis, a rule override,
+   *  or a multi-model 429 escalation. */
+  tripBasis?: FailureScopeBasis;
 }
 
 /**
@@ -11957,6 +12212,14 @@ export const opencodeApi = {
       await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
         method: 'DELETE',
       })
+    );
+  },
+
+  /** Config references to one maintained model — the delete confirmation's
+   *  warning list (advisory; the delete route never blocks on it). */
+  async modelReferences(id: string, modelId: string): Promise<{ status: string; model: string; references: ModelReference[] }> {
+    return ocJson(
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}/references`)
     );
   },
 

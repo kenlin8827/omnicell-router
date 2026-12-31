@@ -2,7 +2,7 @@ import { LLMProvider, type UpstreamEventContext, type CallCredential } from './b
 import { pickDialWire } from './dial-wire.js';
 import { createHash } from 'node:crypto';
 import { isCompactionTrigger } from '../session/resp-store.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, estimateInputTokens, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { OpenAIChatProvider } from './executors/openai-chat.js';
 import { AnthropicMessagesProvider } from './executors/anthropic-messages.js';
 import { OpenAIResponsesProvider } from './executors/openai-responses.js';
@@ -10,7 +10,7 @@ import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
 import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, matchEffortToSupport, modelSupportsEfforts, type EffortMap } from '../types/router.js';
-import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, OutputItem } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { clampMaxOutputTokens } from '../ir/generation-limit.js';
@@ -24,9 +24,10 @@ import { createPluginProvider } from './executors/plugin-adapter.js';
 import { isPluginWire } from './plugin-wires.js';
 import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
+import { selectCredential } from '../pipeline/credential-selection.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
-import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
+import { DEFAULT_ROUTING_EFFORT_FALLBACK, PROMPT_BYTES_PER_TOKEN } from '../config/defaults.js';
 import {
   evaluateModelCapability,
   filterCapableModels,
@@ -52,6 +53,7 @@ import {
 } from './tier-auto-policy.js';
 import type { CatalogProviderRecord } from '../opencode/catalog/types.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
+import { buildWithheldModelView, EMPTY_WITHHELD_MODEL_VIEW, type WithheldModel, type WithheldModelView } from './withheld-models.js';
 import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
 
 /**
@@ -134,6 +136,10 @@ export class ProviderRegistry {
   private committedMembers: Record<TierLevel, TierMemberRule[]> = { lite: [], plus: [], pro: [], ultra: [] };
   /** Catalog facts used by auto membership (window / tools / status / reasoning). */
   private catalogFacts = new Map<string, AutoCatalogFacts>();
+  /** Monotonic revision bumped on every catalog-facts replacement; gateway
+   *  catalog projections include it so a catalog-only metadata change cannot
+   *  leave their snapshot stale. */
+  private catalogFactsRevision = 0;
   /** Last auto-policy projection, including per-model reasons for the console. */
   private lastAutoDecision: AutoTierDecision | null = null;
   /** Fingerprint of the last committed membership view — skip no-op recommits. */
@@ -168,6 +174,14 @@ export class ProviderRegistry {
    */
   private credentialChains = new Map<string, CallCredential[]>();
   private mockMode = false;
+  /**
+   * Ids the pool builder deliberately kept out of `models` (a provider takedown,
+   * a model the operator disabled, a provider with no credential, a definition
+   * that cannot be routed). Installed with every pool apply, so a client that
+   * keeps naming one is refused instead of silently falling through the
+   * addressing ladder to `auto`. See providers/withheld-models.ts.
+   */
+  private withheldModels: WithheldModelView = EMPTY_WITHHELD_MODEL_VIEW;
   private autoRefreshMembers = true;
   private lastMembersRefreshAt = 0;
   /** Live config object (the hot-reload target): read per call so a
@@ -306,6 +320,10 @@ export class ProviderRegistry {
   ): void {
     this.providers.set(name, provider);
     if (credentialChain?.length) this.credentialChains.set(name, credentialChain);
+    this.circuitBreakerManager.registerCredentialChain(
+      name,
+      this.credentialChains.get(name)?.map((c) => c.keyHashPrefix) ?? []
+    );
     if (config) {
       this.providerConfigs.set(name, config);
       this.providerHosts.set(name, hostOfBaseUrl(config.baseUrl));
@@ -327,6 +345,10 @@ export class ProviderRegistry {
   public refreshCredentialChain(name: string, chain: readonly CallCredential[]): void {
     if (chain.length) this.credentialChains.set(name, [...chain]);
     else this.credentialChains.delete(name);
+    this.circuitBreakerManager.registerCredentialChain(
+      name,
+      chain.map((c) => c.keyHashPrefix)
+    );
   }
 
   public registerModel(model: ModelRegistration, isDefault = false): void {
@@ -394,8 +416,12 @@ export class ProviderRegistry {
       config: ProviderConfig;
       credentialChain?: CallCredential[];
     }[],
-    models: ModelRegistration[]
+    models: ModelRegistration[],
+    withheld?: readonly WithheldModel[]
   ): void {
+    // Installed BEFORE the mockMode early return: a mock registry must answer
+    // withheld lookups too, or a mock-mode request would fall through to `auto`.
+    this.setWithheldModels(withheld ?? []);
     if (this.mockMode) return;
     const keep = new Set(instances.map((i) => i.name));
     for (const name of Array.from(this.providers.keys())) {
@@ -404,12 +430,16 @@ export class ProviderRegistry {
         this.credentialChains.delete(name);
         this.providerConfigs.delete(name);
         this.providerHosts.delete(name);
+        this.circuitBreakerManager.dropProviderState(name);
       }
     }
     for (const inst of instances) {
       // registerProvider only WRITES a chain when non-empty — a kept provider
       // whose fresh chain is empty must not keep its old (dead) keys routable.
-      if (!inst.credentialChain || inst.credentialChain.length === 0) this.credentialChains.delete(inst.name);
+      if (!inst.credentialChain || inst.credentialChain.length === 0) {
+        this.credentialChains.delete(inst.name);
+        this.circuitBreakerManager.registerCredentialChain(inst.name, []);
+      }
       this.registerProvider(inst.name, inst.provider, inst.credentialChain, inst.config);
     }
     const nextIds = new Set(models.map((m) => m.id));
@@ -473,6 +503,30 @@ export class ProviderRegistry {
 
   public getModel(modelId: string): ModelRegistration | undefined {
     return this.models.get(modelId);
+  }
+
+  /** Install the withheld record that accompanies a pool apply. */
+  public setWithheldModels(entries: readonly WithheldModel[]): void {
+    this.withheldModels = entries.length > 0 ? buildWithheldModelView(entries) : EMPTY_WITHHELD_MODEL_VIEW;
+  }
+
+  /**
+   * The withheld entry a requested id names, or undefined when the id is
+   * routable, unknown, or a name some LIVE model still claims.
+   *
+   * The live checks are the point: the withheld index also keys variant
+   * siblings (`<id>-<variant>`), `<id>#<variant>` and bare upstream names, and a
+   * live model / variant / combo / bare-name hit must ALWAYS win over a withheld
+   * one — withholding is a statement about the exact ids that left the pool,
+   * never a shadow over a name that is still served.
+   */
+  public withheldModel(modelId: string): WithheldModel | undefined {
+    if (!modelId) return undefined;
+    if (this.models.has(modelId)) return undefined;
+    if (this.variantIndex.has(modelId) || this.resolveVariantRef(modelId)) return undefined;
+    if (this.combos.has(modelId)) return undefined;
+    if (!modelId.includes('/') && this.getModelsByUpstreamName(modelId).length > 0) return undefined;
+    return this.withheldModels.lookup(modelId);
   }
 
   /**
@@ -809,6 +863,11 @@ export class ProviderRegistry {
   /** Replace the catalog-facts cache auto membership reads. */
   public setCatalogFactsFromProviders(providers: CatalogProviderRecord[]): void {
     this.catalogFacts = catalogFactsFromRecords(providers);
+    this.catalogFactsRevision += 1;
+  }
+
+  public getCatalogFactsRevision(): number {
+    return this.catalogFactsRevision;
   }
 
   public getAutoDecision(): AutoTierDecision | null {
@@ -1522,14 +1581,103 @@ export class ProviderRegistry {
   }
 
   /**
-   * Execute one completion. `credentialKeyHashPrefix` 
-   * selects one credential of the provider's registered chain by its Decision 5
-   * identity; omitted = the boot-baked default (executor `config.apiKey`).
-   * On failure the thrown error is re-raised UNCHANGED in class/shape with the
-   * used credential's display-safe prefix stamped on `usedCredentialKeyHashPrefix`
-   * when a chain is registered — the attribution seam for the P3 pair-level
-   * breaker work (no classification changes here).
+   * Central credential resolution for one execution. A registered chain always
+   * resolves to a REAL `CallCredential` (single-credential chains included);
+   * `undefined` is reserved for the chain-less baked-key path. All-disabled /
+   * all-suspect chains refuse with a breaker-exempt admission error.
    */
+  private resolveExecutionCredential(
+    model: ModelRegistration,
+    credentialKeyHashPrefix?: string,
+    sessionSeed = 'registry-default'
+  ): CallCredential | undefined {
+    const chain = this.credentialChains.get(model.provider);
+    if (credentialKeyHashPrefix !== undefined) {
+      const credential = chain?.find((entry) => entry.keyHashPrefix === credentialKeyHashPrefix);
+      if (!credential) {
+        throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
+      }
+      return credential;
+    }
+    if (!chain || chain.length === 0) return undefined;
+    const selection = selectCredential(undefined, model, chain, this.circuitBreakerManager, {
+      sessionId: sessionSeed,
+    });
+    if (selection.credential) return selection.credential;
+    if (selection.reason === 'all-disabled') {
+      throw this.admissionRefusal(
+        model,
+        `Every credential of provider '${model.provider}' is DISABLED — no credential admits model '${model.id}'.`
+      );
+    }
+    // 'all-unhealthy': keep the default chain-order last resort, but never a
+    // DISABLED/SUSPECT credential. Open/half-open quota is gate-decided by the
+    // caller (judge admission consumes canExecuteScoped; direct execute only
+    // applies the non-consuming hard defense below).
+    const fallback = chain.find(
+      (c) =>
+        !this.circuitBreakerManager.isDisabled(model.id, c.keyHashPrefix) &&
+        !this.circuitBreakerManager.isSuspect(model.id, c.keyHashPrefix)
+    );
+    if (!fallback) {
+      throw this.admissionRefusal(
+        model,
+        `Every credential of provider '${model.provider}' is DISABLED or SUSPECT — no credential admits model '${model.id}'.`
+      );
+    }
+    return fallback;
+  }
+
+  private admissionRefusal(model: ModelRegistration, message: string): UpstreamError {
+    const err = new UpstreamError({
+      message,
+      status: 503,
+      provider: model.provider,
+      modelId: model.id,
+    });
+    (err as { breakerExempt?: boolean }).breakerExempt = true;
+    return err;
+  }
+
+  private assertCredentialAdmissible(model: ModelRegistration, keyHashPrefix?: string): void {
+    const prefix = keyHashPrefix ?? '';
+    if (this.circuitBreakerManager.isDisabled(model.id, prefix)) {
+      throw this.admissionRefusal(
+        model,
+        `Credential '${prefix}' is DISABLED for model '${model.id}' (operator takedown).`
+      );
+    }
+    if (this.circuitBreakerManager.isSuspect(model.id, prefix)) {
+      throw this.admissionRefusal(
+        model,
+        `Credential '${prefix}' is SUSPECT for model '${model.id}' (confirmed-bad credential).`
+      );
+    }
+  }
+
+  /**
+   * Shared admission for non-orchestrator callers (routing judge / decision
+   * surface): central credential selection, non-consuming DISABLED/SUSPECT
+   * defense, then ONE consuming breaker gate. Throws a breaker-exempt
+   * admission refusal before any provider call when the gate denies.
+   */
+  public admitExecution(
+    model: ModelRegistration,
+    sessionSeed = 'registry-default'
+  ): { credential?: CallCredential; keyHashPrefix?: string } {
+    const credential = this.resolveExecutionCredential(model, undefined, sessionSeed);
+    const keyHashPrefix = credential?.keyHashPrefix;
+    this.assertCredentialAdmissible(model, keyHashPrefix);
+    const gate = this.circuitBreakerManager.canExecuteScoped(model.id, keyHashPrefix);
+    if (!gate.allowed) {
+      throw this.admissionRefusal(
+        model,
+        gate.reason ??
+          `Model '${model.id}' is unavailable (${gate.deniedBy ?? 'breaker'}${gate.reasonCode ? `: ${gate.reasonCode}` : ''}).`
+      );
+    }
+    return { credential, keyHashPrefix };
+  }
   public async execute(
     request: CanonicalRequest,
     model: ModelRegistration,
@@ -1569,13 +1717,8 @@ export class ProviderRegistry {
     const dialModel: ModelRegistration =
       dialWire === model.wire ? model : { ...model, wire: dialWire };
     const chain = this.credentialChains.get(model.provider);
-    let credential: CallCredential | undefined;
-    if (credentialKeyHashPrefix !== undefined) {
-      credential = chain?.find((entry) => entry.keyHashPrefix === credentialKeyHashPrefix);
-      if (!credential) {
-        throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
-      }
-    }
+    const credential = this.resolveExecutionCredential(model, credentialKeyHashPrefix, sessionId ?? 'registry-default');
+    this.assertCredentialAdmissible(model, credential?.keyHashPrefix);
     const prefixUsed = credential?.keyHashPrefix ?? chain?.[0]?.keyHashPrefix;
     const origin = dialWire === 'openai-responses' ? {
       model: model.id, provider: model.provider, upstreamModel: model.upstreamModel,
@@ -1682,10 +1825,35 @@ export class ProviderRegistry {
         });
       }
     }
+    // Opt-in dev controls for realistic mock conversations:
+    // __simulate_content__ / __simulate_reasoning__ / __simulate_tool_calls__
+    // shape the reply, and __simulate_usage__ derives usage from the request
+    // bytes. Defaults without these controls stay unchanged.
+    const reasoningText = typeof controls.__simulate_reasoning__ === 'string' && controls.__simulate_reasoning__.length > 0
+      ? controls.__simulate_reasoning__
+      : undefined;
+    const simulatedToolCalls: { id: string; name: string; arguments: string }[] = [];
+    if (Array.isArray(controls.__simulate_tool_calls__)) {
+      for (const raw of controls.__simulate_tool_calls__) {
+        if (!raw || typeof raw !== 'object') continue;
+        const call = raw as { id?: unknown; name?: unknown; arguments?: unknown };
+        if (typeof call.id !== 'string' || typeof call.name !== 'string') continue;
+        simulatedToolCalls.push({
+          id: call.id,
+          name: call.name,
+          arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments ?? {}),
+        });
+      }
+    }
+    const hasContentOverride = typeof controls.__simulate_content__ === 'string';
     const format = request.text?.format?.type;
     const isJsonRequested = format === 'json_object' || format === 'json_schema' || /json/i.test(JSON.stringify(request.input));
     let content = `This is a standard mock response from ${model.id}`;
-    if (isJsonRequested) {
+    if (hasContentOverride) {
+      content = controls.__simulate_content__;
+    } else if (simulatedToolCalls.length > 0) {
+      content = '';
+    } else if (isJsonRequested) {
       content = model.tier === 'lite' && controls.__simulate_malformed__
         ? '{ "name": "sample", "invalid_json_trailing": '
         : JSON.stringify({
@@ -1693,14 +1861,31 @@ export class ProviderRegistry {
           data: { title: 'Mock Structured Output', category: 'test' },
         });
     }
+    const output: OutputItem[] = [];
+    if (reasoningText) output.push({ type: 'reasoning', text: reasoningText });
+    if (content) output.push({ type: 'message', role: 'assistant', content: [{ type: 'text', text: content }] });
+    for (const call of simulatedToolCalls) {
+      output.push({ type: 'tool_call', id: call.id, callId: call.id, name: call.name, arguments: call.arguments });
+    }
+    let usage = { inputTokens: 150, outputTokens: 80, totalTokens: 230, cachedInputTokens: 50 };
+    if (controls.__simulate_usage__ === true) {
+      const inputTokens = Math.max(1, estimateInputTokens(request));
+      const outputBytes = Buffer.byteLength(
+        [reasoningText ?? '', content, ...simulatedToolCalls.map((call) => `${call.name}:${call.arguments}`)].join('\n'),
+        'utf8',
+      );
+      const outputTokens = Math.max(1, Math.ceil(outputBytes / PROMPT_BYTES_PER_TOKEN));
+      const cachedInputTokens = Math.min(inputTokens, Math.floor(inputTokens * 0.35));
+      usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cachedInputTokens };
+    }
     return {
       id: `mock-chatcmpl-${Date.now()}`,
       createdAt: Math.floor(Date.now() / 1000),
       model: model.id,
       status: 'completed',
-      reason: 'stop',
-      output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: content }] }],
-      usage: { inputTokens: 150, outputTokens: 80, totalTokens: 230, cachedInputTokens: 50 },
+      reason: simulatedToolCalls.length > 0 ? 'tool_calls' : 'stop',
+      output,
+      usage,
     };
   }
 }

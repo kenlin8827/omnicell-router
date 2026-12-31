@@ -354,14 +354,14 @@ describe('responses surface — state coupling (respId + shared store)', () => {
 });
 
 describe('responses surface — error envelopes', () => {
-  it('executionError: 4xx keeps status + invalid_request_error code; else 502 upstream_error with fallback', async () => {
+  it('executionError: an integer status in 400–599 travels verbatim; only a junk status collapses to 502 upstream_error', async () => {
     const cases: Array<[unknown, number, string, string]> = [
       [new IrUnsupportedError('input_file', 'no file', 'openai-responses'), 400, 'no file', 'unsupported_parameter'],
       [Object.assign(new Error('Explicit model did not serve. Last error: no file'), {
         statusCode: 400, name: 'IrUnsupportedError', code: 'unsupported_parameter',
       }), 400, 'Explicit model did not serve. Last error: no file', 'unsupported_parameter'],
       [Object.assign(new Error('unknown variant'), { statusCode: 404 }), 404, 'unknown variant', 'invalid_request_error'],
-      [Object.assign(new Error('provider 503'), { statusCode: 503 }), 502, 'provider 503', 'upstream_error'],
+      [Object.assign(new Error('provider 503'), { statusCode: 503 }), 503, 'provider 503', 'upstream_error'],
       [new Error('plain'), 502, 'plain', 'upstream_error'],
       [Object.assign(new Error(''), { statusCode: 700 }), 502, 'Upstream execution failed.', 'upstream_error'],
     ];

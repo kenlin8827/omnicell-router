@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CredentialQuotaView, QuotaPairRow, QuotaWindow } from './api';
+import type { CredentialQuotaView, ProviderCredentialQuotaRow, QuotaWindow } from './api';
 import { balanceRemaining, headlineWindow, quotaAlert } from './quotaRank';
 
 function windowWith(
@@ -11,11 +11,11 @@ function windowWith(
   return { name: nameCode, nameCode, remainingPct, used: null, total: null, resetAt, unlimited: false, ...extra };
 }
 
-function pairRow(
+function credentialRow(
   providerId: string,
   windows: QuotaWindow[],
   extra: { covered?: boolean; badge?: CredentialQuotaView['badge']; lastFailure?: CredentialQuotaView['lastFailure'] } = {}
-): QuotaPairRow {
+): ProviderCredentialQuotaRow {
   return {
     providerId,
     keyHashPrefix: `${providerId}-abcd`,
@@ -127,11 +127,11 @@ describe('headlineWindow', () => {
 });
 
 describe('quotaAlert', () => {
-  it('reports the tightest remaining window across healthy covered pairs', () => {
+  it('reports the tightest remaining window across healthy covered credentials', () => {
     const rows = [
-      pairRow('alpha', [windowWith('weekly', 60, 1000)]),
-      pairRow('beta', [windowWith('weekly', 5, 2000)]),
-      pairRow('gamma', [windowWith('session5h', 40, 3000)]),
+      credentialRow('alpha', [windowWith('weekly', 60, 1000)]),
+      credentialRow('beta', [windowWith('weekly', 5, 2000)]),
+      credentialRow('gamma', [windowWith('session5h', 40, 3000)]),
     ];
     const alert = quotaAlert(rows);
     expect(alert?.kind).toBe('window');
@@ -141,34 +141,34 @@ describe('quotaAlert', () => {
     }
   });
 
-  it('ignores uncovered and sync-failed pairs', () => {
+  it('ignores uncovered and sync-failed credentials', () => {
     const failure = { reason: 'network' as const, at: 1 };
     const rows = [
-      pairRow('uncovered', [windowWith('weekly', 0, 1000)], { covered: false }),
-      pairRow('stale', [windowWith('weekly', 0, 1000)], { badge: 'stale', lastFailure: failure }),
-      pairRow('failed', [windowWith('weekly', 0, 1000)], { badge: 'unverified', lastFailure: failure }),
-      pairRow('healthy', [windowWith('weekly', 40, 1000)]),
+      credentialRow('uncovered', [windowWith('weekly', 0, 1000)], { covered: false }),
+      credentialRow('stale', [windowWith('weekly', 0, 1000)], { badge: 'stale', lastFailure: failure }),
+      credentialRow('failed', [windowWith('weekly', 0, 1000)], { badge: 'unverified', lastFailure: failure }),
+      credentialRow('healthy', [windowWith('weekly', 40, 1000)]),
     ];
     const alert = quotaAlert(rows);
     expect(alert?.kind).toBe('window');
     if (alert?.kind === 'window') expect(alert.row.providerId).toBe('healthy');
   });
 
-  it('returns null when only failed or uncovered pairs exist', () => {
+  it('returns null when only failed or uncovered credentials exist', () => {
     const failure = { reason: 'auth' as const, at: 1 };
     expect(
       quotaAlert([
-        pairRow('uncovered', [windowWith('weekly', 0, 1000)], { covered: false }),
-        pairRow('failed', [], { badge: 'unverified', lastFailure: failure }),
-        pairRow('empty', []),
+        credentialRow('uncovered', [windowWith('weekly', 0, 1000)], { covered: false }),
+        credentialRow('failed', [], { badge: 'unverified', lastFailure: failure }),
+        credentialRow('empty', []),
       ])
     ).toBeNull();
   });
 
-  it('ranks exhausted pairs last: a usable window outranks an empty cash balance', () => {
+  it('ranks exhausted credentials last: a usable window outranks an empty cash balance', () => {
     const alert = quotaAlert([
-      pairRow('credited', [windowWith('weekly', 80, 1000)]),
-      pairRow('cash', [balance(10, 10)]),
+      credentialRow('credited', [windowWith('weekly', 80, 1000)]),
+      credentialRow('cash', [balance(10, 10)]),
     ]);
     expect(alert?.kind).toBe('window');
     if (alert?.kind === 'window') {
@@ -177,10 +177,10 @@ describe('quotaAlert', () => {
     }
   });
 
-  it('does not let an exhausted pair pin the chip while another pair has quota', () => {
+  it('does not let an exhausted credential pin the chip while another credential has quota', () => {
     const alert = quotaAlert([
-      pairRow('alpha', [windowWith('weekly', 0, 1000)]),
-      pairRow('beta', [windowWith('weekly', 40, 2000)]),
+      credentialRow('alpha', [windowWith('weekly', 0, 1000)]),
+      credentialRow('beta', [windowWith('weekly', 40, 2000)]),
     ]);
     expect(alert?.kind).toBe('window');
     if (alert?.kind === 'window') {
@@ -189,32 +189,32 @@ describe('quotaAlert', () => {
     }
   });
 
-  it('reports a cash-only pair whose balance is gone even with no percent window', () => {
-    const alert = quotaAlert([pairRow('cash', [balance(5, 6)])]);
+  it('reports a cash-only credential whose balance is gone even with no percent window', () => {
+    const alert = quotaAlert([credentialRow('cash', [balance(5, 6)])]);
     expect(alert?.kind).toBe('balance');
     if (alert?.kind === 'balance') expect(alert.remaining).toBe(0);
   });
 
   it('falls back to the exhausted tier only when nothing usable remains', () => {
     const emptyWins = quotaAlert([
-      pairRow('credited', [windowWith('weekly', 0, 2000)]),
-      pairRow('cash', [balance(10, 10)]),
+      credentialRow('credited', [windowWith('weekly', 0, 2000)]),
+      credentialRow('cash', [balance(10, 10)]),
     ]);
     expect(emptyWins?.kind).toBe('balance');
     if (emptyWins?.kind === 'balance') expect(emptyWins.row.providerId).toBe('cash');
 
     const windowOnly = quotaAlert([
-      pairRow('alpha', [windowWith('weekly', 0, 1000)]),
-      pairRow('beta', [windowWith('weekly', 0, 2000)]),
+      credentialRow('alpha', [windowWith('weekly', 0, 1000)]),
+      credentialRow('beta', [windowWith('weekly', 0, 2000)]),
     ]);
     expect(windowOnly?.kind).toBe('window');
     if (windowOnly?.kind === 'window') expect(windowOnly.row.providerId).toBe('beta');
   });
 
-  it('treats a pair with an exhausted period cap as exhausted even when a full session accompanies it', () => {
+  it('treats a credential with an exhausted period cap as exhausted even when a full session accompanies it', () => {
     const alert = quotaAlert([
-      pairRow('minimax', [windowWith('modelSession', 100, 1000), windowWith('modelWeekly', 0, 2000)]),
-      pairRow('cash', [balance(10, 10)]),
+      credentialRow('minimax', [windowWith('modelSession', 100, 1000), windowWith('modelWeekly', 0, 2000)]),
+      credentialRow('cash', [balance(10, 10)]),
     ]);
     // The drained weekly cap lands in the exhausted tier — the empty balance
     // leads that tier (top-up needs the operator), never the 100% session.
@@ -224,8 +224,8 @@ describe('quotaAlert', () => {
 
   it('reports a funded cash balance when every percentage window is exhausted', () => {
     const alert = quotaAlert([
-      pairRow('credited', [windowWith('weekly', 0, 1000)]),
-      pairRow('cash', [balance(10, 2)]),
+      credentialRow('credited', [windowWith('weekly', 0, 1000)]),
+      credentialRow('cash', [balance(10, 2)]),
     ]);
     expect(alert?.kind).toBe('balance');
     if (alert?.kind === 'balance') {
@@ -236,17 +236,17 @@ describe('quotaAlert', () => {
 
   it('does not alert on a funded cash balance', () => {
     const alert = quotaAlert([
-      pairRow('cash', [balance(10, 2)]),
-      pairRow('credited', [windowWith('weekly', 50, 1000)]),
+      credentialRow('cash', [balance(10, 2)]),
+      credentialRow('credited', [windowWith('weekly', 50, 1000)]),
     ]);
     expect(alert?.kind).toBe('window');
     expect(balanceRemaining(balance(10, 2))).toBe(8);
   });
 
   it('picks a deterministic funded balance independent of input order across currencies', () => {
-    const usdLarge = pairRow('alpha', [windowWith('balance', 100, null, { used: 0, total: 100, nameArg: 'USD' })]);
-    const cnyMid = pairRow('beta', [windowWith('balance', 100, null, { used: 0, total: 50, nameArg: 'CNY' })]);
-    const usdSmall = pairRow('gamma', [windowWith('balance', 100, null, { used: 0, total: 10, nameArg: 'USD' })]);
+    const usdLarge = credentialRow('alpha', [windowWith('balance', 100, null, { used: 0, total: 100, nameArg: 'USD' })]);
+    const cnyMid = credentialRow('beta', [windowWith('balance', 100, null, { used: 0, total: 50, nameArg: 'CNY' })]);
+    const usdSmall = credentialRow('gamma', [windowWith('balance', 100, null, { used: 0, total: 10, nameArg: 'USD' })]);
 
     const r1 = quotaAlert([usdLarge, cnyMid, usdSmall]);
     const r2 = quotaAlert([usdLarge, usdSmall, cnyMid]);
@@ -263,20 +263,20 @@ describe('quotaAlert', () => {
     }
   });
 
-  it('prefers the later reset on equal percentages, then pair identity', () => {
+  it('prefers the later reset on equal percentages, then credential identity', () => {
     const later = quotaAlert([
-      pairRow('alpha', [windowWith('weekly', 0, 1000)]),
-      pairRow('beta', [windowWith('weekly', 0, 2000)]),
+      credentialRow('alpha', [windowWith('weekly', 0, 1000)]),
+      credentialRow('beta', [windowWith('weekly', 0, 2000)]),
     ]);
     expect(later?.kind === 'window' ? later.row.providerId : null).toBe('beta');
 
     const first = quotaAlert([
-      pairRow('zeta', [windowWith('weekly', 10, 1000)]),
-      pairRow('alpha', [windowWith('weekly', 10, 1000)]),
+      credentialRow('zeta', [windowWith('weekly', 10, 1000)]),
+      credentialRow('alpha', [windowWith('weekly', 10, 1000)]),
     ]);
     const reversed = quotaAlert([
-      pairRow('alpha', [windowWith('weekly', 10, 1000)]),
-      pairRow('zeta', [windowWith('weekly', 10, 1000)]),
+      credentialRow('alpha', [windowWith('weekly', 10, 1000)]),
+      credentialRow('zeta', [windowWith('weekly', 10, 1000)]),
     ]);
     expect(first?.kind === 'window' ? first.row.providerId : null).toBe('alpha');
     expect(reversed?.kind === 'window' ? reversed.row.providerId : null).toBe('alpha');

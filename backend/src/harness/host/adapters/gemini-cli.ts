@@ -11,8 +11,6 @@ import type { SkillsSpec } from './types.js';
  */
 export class GeminiCliAdapter extends BaseHostAdapter {
   readonly id = 'gemini-cli' as const;
-  readonly presence = { command: 'gemini', dir: path.join(home(), '.gemini') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(home(), '.gemini', 'skills'),
     project: path.join('.gemini', 'skills'),

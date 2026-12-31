@@ -1,4 +1,4 @@
-import type { SessionRecord } from '../../../lib/api';
+import type { SessionRecord, SessionSummary } from '../../../lib/api';
 
 /**
  * One rendered row of the conversation forest: the session plus the tree
@@ -16,10 +16,14 @@ export type SessionCardNode = { row: SessionRowModel; children: SessionCardNode[
  * direct parent is absent stays a root row and keeps its parent chip. When
  * both are present, the child nests under the parent (and can be folded),
  * which is what makes an agent run legible at a glance.
+ *
+ * Branches default to COLLAPSED: a parent's subtree renders only when its id
+ * is in `expandedBranches`, so a page of agent runs opens on the parent rows
+ * instead of every child session.
  */
 export const buildSessionForest = (
   sessions: SessionRecord[],
-  collapsedBranches: Set<string>
+  expandedBranches: Set<string>
 ): SessionRowModel[] => {
   const byId = new Map<string, SessionRecord>();
   for (const s of sessions) if (!byId.has(s.id)) byId.set(s.id, s);
@@ -42,11 +46,47 @@ export const buildSessionForest = (
     seen.add(s);
     const children = childrenByParent.get(s.id) ?? [];
     rows.push({ session: s, depth, childCount: children.length });
-    if (collapsedBranches.has(s.id)) return;
+    if (!expandedBranches.has(s.id)) return;
     for (const child of children) walk(child, depth + 1);
   };
   for (const root of roots) walk(root, 0);
   return rows;
+};
+
+/**
+ * Forest-order for summary rows (the chronology rail's display order): parents
+ * precede their descendants and siblings keep their incoming order
+ * (`lastActiveAt` desc). A summary whose parent is absent from the set stays a
+ * root in place; a cycle guard guarantees every input row is emitted once.
+ * The locate math keeps using the raw summary order — only display reorders.
+ */
+export const orderSessionSummaryForest = (summaries: SessionSummary[]): SessionSummary[] => {
+  const byId = new Map<string, SessionSummary>();
+  for (const s of summaries) if (!byId.has(s.id)) byId.set(s.id, s);
+  const childrenByParent = new Map<string, SessionSummary[]>();
+  const roots: SessionSummary[] = [];
+  for (const s of summaries) {
+    const parentId = s.parentSessionId;
+    if (parentId && parentId !== s.id && byId.has(parentId)) {
+      const list = childrenByParent.get(parentId);
+      if (list) list.push(s);
+      else childrenByParent.set(parentId, [s]);
+    } else {
+      roots.push(s);
+    }
+  }
+  const out: SessionSummary[] = [];
+  const seen = new Set<string>();
+  const walk = (s: SessionSummary): void => {
+    if (seen.has(s.id)) return;
+    seen.add(s.id);
+    out.push(s);
+    for (const child of childrenByParent.get(s.id) ?? []) walk(child);
+  };
+  for (const root of roots) walk(root);
+  // Parent cycles have no root; emit their rows once so none vanish.
+  for (const s of summaries) walk(s);
+  return out;
 };
 
 /**

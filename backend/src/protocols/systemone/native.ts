@@ -20,9 +20,10 @@
  * UpstreamError on a non-2xx head.
  */
 import { ProviderRegistry } from '../../providers/registry.js';
-import type { UpstreamEventContext } from '../../providers/base.js';
+import type { CallCredential, UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
+import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
 import { redactUpstreamBody, DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from '../../observability/upstream-body-redaction.js';
 import { readBoundedBodyText, STREAM_CAPTURE_CAP } from '../../providers/executors/http-stream.js';
 import { DEFAULT_MAX_BODY_BYTES } from '../../config/defaults.js';
@@ -41,7 +42,8 @@ export async function nativeSystemoneDecision(
   body: SystemoneRequest,
   model: ModelRegistration,
   upstreamEventContext?: UpstreamEventContext,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  credential?: CallCredential
 ): Promise<SystemoneResponse> {
   const config = registry.getProviderConfig(model.provider);
   if (!config || !config.baseUrl) {
@@ -50,13 +52,12 @@ export async function nativeSystemoneDecision(
     );
     err.systemoneCode = 'native_upstream_unconfigured';
     err.statusCode = 502;
+    err.breakerExempt = true;
     throw err;
   }
   const url = `${config.baseUrl.replace(/\/+$/, '')}/systemone`;
-  // No explicit selector on the decision surface → the leading model, which IS
-  // the boot-baked key (registry invariant) — the same default registry.execute
-  // uses when no credential is passed.
-  const credential = registry.getCredentialChain(model.provider)?.[0];
+  // The credential comes from the caller's centralized admission (`admitExecution`
+  // in decide.ts): chainless providers fall back to the boot-baked config key.
   const apiKey = credential?.key ?? config.apiKey;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -64,8 +65,13 @@ export async function nativeSystemoneDecision(
     ...(config.headers ?? {}),
   };
 
-  // Verbatim passthrough with the model id rewritten to the upstream id.
-  const payload: Record<string, unknown> = { ...body, model: model.upstreamModel };
+  // Verbatim passthrough with the model id rewritten to the upstream id, minus
+  // the gateway's own chain opt-in: `failover` decides what the GATEWAY dials
+  // next, and replaying it to a vendor asks it to answer a wire it has not
+  // implemented.
+  const vendorBody: Record<string, unknown> = { ...body };
+  delete vendorBody.failover;
+  const payload: Record<string, unknown> = { ...vendorBody, model: model.upstreamModel };
 
   const exchangeId = emitUpstreamRequestOnce(upstreamEventContext, {
     url,
@@ -136,6 +142,7 @@ export async function nativeSystemoneDecision(
         errorBody: safe,
         provider: config.name,
         modelId: model.id,
+        retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('retry-after')),
       });
     }
 

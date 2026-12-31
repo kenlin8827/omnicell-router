@@ -104,13 +104,15 @@ const ModelPickerView: React.FC<ModelPickerViewProps> = (props) => {
   // Closed list: a single value outside the filtered options (an offline
   // provider's combo member, a foreign hand-written pin, a hidden row) still
   // has to read as the trigger's selection instead of a blank placeholder.
+  // It is display-only: an id the list no longer offers (disabled provider,
+  // hidden model) is shown as the current selection, never re-pickable.
   let rendered: ComboboxOption[] = options;
   if (selected && !options.some((o) => o.value === selected)) {
     const row = models.find((r) => r.id === selected);
     const injected: ModelPickerOption[] = row
       ? buildModelOptions([row], { t, configBound, kindBadge, meta, decorate })
       : [{ value: selected, label: selected }];
-    rendered = [...injected, ...options];
+    rendered = [...injected.map((o) => ({ ...o, disabled: true })), ...options];
   }
 
   if (multiple) {

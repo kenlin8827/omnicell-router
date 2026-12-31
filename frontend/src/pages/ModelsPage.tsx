@@ -36,6 +36,13 @@ type ModelsView = 'table' | 'card';
 const CARD_MARK_SIZE = 32;
 const TABLE_MARK_SIZE = 24;
 
+/** Sideways floor for the table body: below it the auto layout would dump all
+ *  shrinkage on the model column and break its `providerId/modelId` line one
+ *  character per line, so the body scrolls sideways instead. Measured against
+ *  the table's own host width, not the viewport — the sidebar changes the
+ *  content width without changing the viewport. */
+const TABLE_MIN_WIDTH = 680;
+
 /** Bare icon button shared by every row/card action, so the card view cannot
  *  drift from the table's metrics. */
 const iconBtn: React.CSSProperties = {
@@ -950,7 +957,7 @@ export const ModelsPage: React.FC = () => {
            them (blurry). 4 CSS px x 1 / 1.25 / 1.5 are all integers, so every border snaps. */
         <ScrollTable
           fill
-          minWidth={820}
+          minWidth={TABLE_MIN_WIDTH}
           headCellStyle={{ ...thStyle, height: 40 }}
           columns={[
             { key: 'model', label: t('models.thModel') },
@@ -959,7 +966,6 @@ export const ModelsPage: React.FC = () => {
             { key: 'input', label: t('models.thInput') },
             { key: 'output', label: t('models.thOutput') },
             { key: 'capabilities', label: t('models.thCapabilities') },
-            { key: 'source', label: t('models.thSource') },
           ]}
         >
               {pagedModels.map((m) => {
@@ -1017,24 +1023,19 @@ export const ModelsPage: React.FC = () => {
                   </td>
                   <td style={{ ...tdStyle, fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>{fmtPrice(m.cost?.output)}</td>
                   <td style={tdStyle}>{capabilityBadges(m)}</td>
-                  <td style={tdStyle}>
-                    <span style={badgeStyle(SOURCE_BADGE[m.source]?.color ?? 'var(--text-dim)')}>
-                      {t(SOURCE_BADGE[m.source]?.labelKey ?? 'models.srcBuiltin')}
-                    </span>
-                  </td>
                 </tr>
                 );
               })}
               {filtered.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={7} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
+                  <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
                     {emptyMessage}
                   </td>
                 </tr>
               )}
               {loading && (
                 <tr>
-                  <td colSpan={7} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
+                  <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
                     {t('common.loading')}
                   </td>
                 </tr>

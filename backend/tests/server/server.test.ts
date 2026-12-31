@@ -93,6 +93,51 @@ describe('Fastify Gateway Server & OpenAI Endpoints', () => {
     const body = JSON.parse(res.body);
     assert.strictEqual(body.id, 'auto');
     assert.strictEqual(body.object, 'model');
+
+    const listRes = await app.inject({ headers: authHeaders(), method: 'GET', url: '/v1/models' });
+    const listed = JSON.parse(listRes.body);
+    const autoRow = listed.data.find((m: any) => m.id === 'auto');
+    assert.ok(autoRow);
+    const expectedAuto = { ...autoRow.metadata };
+    delete expectedAuto.id;
+    delete expectedAuto.description;
+    delete expectedAuto.ocr;
+    assert.deepStrictEqual(body.metadata, expectedAuto);
+
+    const concreteRow = listed.data.find(
+      (m: any) => m.metadata?.ocr?.model && !m.metadata.ocr.kind && !m.metadata.ocr.parent
+    );
+    assert.ok(concreteRow);
+    const concreteRes = await app.inject({
+      headers: authHeaders(),
+      method: 'GET',
+      url: `/v1/models/${concreteRow.id}`,
+    });
+    assert.strictEqual(concreteRes.statusCode, 200);
+    const expectedConcrete = { ...concreteRow.metadata };
+    delete expectedConcrete.id;
+    delete expectedConcrete.ocr;
+    assert.deepStrictEqual(JSON.parse(concreteRes.body).metadata, expectedConcrete);
+  });
+
+  it('GET /v1/models omits a dead combo and /v1/models/:id answers 404 for it', async () => {
+    const deadCfg = structuredClone(config);
+    deadCfg.combos = [{ id: 'dead-combo', models: ['ghost-model-dead-combo'] }] as any;
+    const { app: deadApp } = createServer(deadCfg, true);
+    const listRes = await deadApp.inject({
+      headers: authHeaders(),
+      method: 'GET',
+      url: '/v1/models',
+    });
+    assert.strictEqual(listRes.statusCode, 200);
+    const ids = JSON.parse(listRes.body).data.map((m: any) => m.id);
+    assert.ok(!ids.includes('dead-combo'));
+    const single = await deadApp.inject({
+      headers: authHeaders(),
+      method: 'GET',
+      url: '/v1/models/dead-combo',
+    });
+    assert.strictEqual(single.statusCode, 404);
   });
 
   it('GET /v1/models/:model resolves a prefixed `${provider}/${upstream}` id', async () => {

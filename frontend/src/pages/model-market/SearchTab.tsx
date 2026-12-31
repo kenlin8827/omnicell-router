@@ -372,7 +372,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             footerLeft={(
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 onClick={clearHistory}
                 disabled={history.length === 0}
               >

@@ -1,7 +1,9 @@
 import type { ProviderRegistry } from '../../providers/registry.js';
+import type { ModelRegistration } from '../../config/types.js';
 import type { CatalogModel, CatalogProviderRecord } from '../../opencode/catalog/types.js';
-import { modelSupportsEfforts, type ReasoningEffort } from '../../types/router.js';
-import { comboEnvelope, tierAliasEnvelope } from '../../providers/virtual-meta.js';
+import { type ReasoningEffort } from '../../types/router.js';
+import { comboEnvelope, resolveModelFacts, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
+import { resolveModelReasoning } from '../../providers/reasoning-ladder.js';
 import { resolveModel } from '../../providers/model-resolution.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -13,6 +15,13 @@ import { VIRTUAL_AUTO_IDS } from '../types.js';
 export interface ClientModelMeta {
   /** Catalog display name for the client's model picker. */
   name?: string;
+  /**
+   * OCR provider serving the model (registry hit only). Carried so hook
+   * display names can show `· provider` even when the id itself is bare
+   * (no `<provider>/` prefix); undefined for tier aliases and combos, which
+   * fan out across providers.
+   */
+  provider?: string;
   /** Whether the model declares tool-calling support. */
   toolCall?: boolean;
   /** Whether the client should expose a thinking-level picker at all. */
@@ -31,9 +40,9 @@ export interface ClientModelMeta {
 /**
  * Gateway-side dependency seam for client-hook metadata. The server injects
  * its live registry + catalog at boot; the standalone CLI leaves it unset —
- * there the adapters fall back to static alias declarations and bare entries
- * (nothing to resolve against). Module state, last injection wins: the
- * isolated test runner gives every file its own process.
+ * there virtual aliases still carry their declared windows while concrete ids
+ * fall back to bare entries (nothing to resolve against). Module state, last
+ * injection wins: the isolated test runner gives every file its own process.
  */
 export interface GatewayMetaDeps {
   registry: ProviderRegistry;
@@ -49,6 +58,11 @@ export function setGatewayMetaDeps(fn: (() => GatewayMetaDeps | undefined) | und
 /** True when the server injected its live registry + catalog (the hook runs inside the gateway). */
 export function hasGatewayModelRegistry(): boolean {
   return !!metaDepsSource?.();
+}
+
+/** Live registry + catalog seam for callers that also fingerprint gateway capabilities. */
+export function getGatewayMetaDeps(): GatewayMetaDeps | undefined {
+  return metaDepsSource?.();
 }
 
 /**
@@ -96,13 +110,23 @@ export function piThinkingLevelMap(supported?: readonly ReasoningEffort[]): Reco
   }
   const has = (lvl: ReasoningEffort) => supported.includes(lvl);
   return {
-    off: 'none',
+    off: has('none') ? 'none' : null,
     minimal: null,
     low: has('low') ? 'low' : null,
     medium: has('medium') ? 'medium' : null,
     high: has('high') ? 'high' : null,
     xhigh: has('xhigh') ? 'xhigh' : null,
     max: has('max') ? 'max' : null,
+  };
+}
+
+/** Declared metadata for a virtual alias, independent of a live registry. */
+function declaredVirtualMeta(id: string): ClientModelMeta {
+  const contextWindow = virtualContextWindow(id);
+  return {
+    ...(contextWindow ? { contextWindow } : {}),
+    reasoning: true,
+    thinkingLevelMap: piThinkingLevelMap(),
   };
 }
 
@@ -141,27 +165,63 @@ function piCost(pricing: { input?: number; output?: number; cacheRead?: number; 
 
 /** Display fields shared by registry-hit and catalog-only resolution. */
 function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
-  const declaredInput = Array.isArray(cat.modalities?.input) ? cat.modalities!.input! : undefined;
-  const hasImage = declaredInput ? declaredInput.includes('image') : undefined;
+  const facts = resolveModelFacts(undefined, cat);
+  const cost = piCost(facts.pricing);
   return {
     ...(cat.name ? { name: cat.name } : {}),
-    ...(cat.tool_call !== undefined ? { toolCall: cat.tool_call } : {}),
-    ...(cat.limit?.context ? { contextWindow: cat.limit.context } : {}),
-    ...(cat.limit?.output ? { maxTokens: cat.limit.output } : {}),
-    ...(hasImage ? { input: ['text', 'image'] } : {}),
-    ...(hasImage !== undefined ? { imageInput: hasImage } : {}),
+    ...(facts.toolCall !== undefined ? { toolCall: facts.toolCall } : {}),
+    ...(facts.contextWindow !== undefined ? { contextWindow: facts.contextWindow } : {}),
+    ...(facts.maxOutputTokens !== undefined ? { maxTokens: facts.maxOutputTokens } : {}),
+    ...(facts.imageInput ? { input: ['text', 'image'] } : {}),
+    ...(facts.imageInput !== undefined ? { imageInput: facts.imageInput } : {}),
+    ...(cost ? { cost } : {}),
   };
+}
+
+/** Registration facts fill anything the catalog leaves undeclared; catalog
+ *  display fields remain the shared fallback (local models may have no catalog row). */
+async function registrationMeta(
+  reg: ModelRegistration,
+  catalogList: () => Promise<CatalogProviderRecord[]>,
+  strictCatalog?: boolean
+): Promise<ClientModelMeta> {
+  const cat = await findCatalogModel(reg.id, catalogList, strictCatalog);
+  const facts = resolveModelFacts(reg, cat);
+  const base: Omit<ClientModelMeta, 'reasoning'> = {
+    ...(cat?.name ? { name: cat.name } : {}),
+  };
+  const reasoning = resolveModelReasoning(reg, cat);
+  const cost = piCost(facts.pricing);
+  const meta: ClientModelMeta = {
+    ...base,
+    ...(reg.provider ? { provider: reg.provider } : {}),
+    reasoning: reasoning.picker,
+    ...(reasoning.picker && reasoning.supported
+      ? { thinkingLevelMap: piThinkingLevelMap(reasoning.supported) }
+      : {}),
+  };
+  if (facts.contextWindow !== undefined) meta.contextWindow = facts.contextWindow;
+  if (facts.maxOutputTokens !== undefined) meta.maxTokens = facts.maxOutputTokens;
+  if (facts.toolCall !== undefined) meta.toolCall = facts.toolCall;
+  if (facts.imageInput !== undefined) {
+    meta.imageInput = facts.imageInput;
+    if (facts.imageInput) meta.input = ['text', 'image'];
+  }
+  if (cost) meta.cost = cost;
+  return meta;
 }
 
 /** Catalog lookup: full registered form `${provider}/${model}` first, then bare model id. */
 async function findCatalogModel(
   id: string,
-  catalogList: () => Promise<CatalogProviderRecord[]>
+  catalogList: () => Promise<CatalogProviderRecord[]>,
+  strictCatalog?: boolean
 ): Promise<CatalogModel | undefined> {
   let providers: CatalogProviderRecord[];
   try {
     providers = await catalogList();
-  } catch {
+  } catch (err) {
+    if (strictCatalog) throw err;
     return undefined;
   }
   for (const rec of providers) {
@@ -182,55 +242,88 @@ async function findCatalogModel(
  * display fields (name / context / max output / modalities) come from the
  * catalog. Combo ids resolve as dynamic targets (permissive full ladder —
  * each member is clamped per request); variant sibling ids declare
- * reasoning:false, the variant id itself pins the effort. Ids resolving to
- * nothing are absent from the result — the caller writes a bare entry.
- * Unknown/unavailable catalog never throws: metadata is best-effort display
- * data, a resolver failure must not fail the client setup.
+ * reasoning:false, the variant id itself pins the effort. Virtual aliases
+ * resolve their declared windows even without a live registry; any other id
+ * resolving to nothing is absent from the result — the caller writes a bare
+ * entry. Unknown/unavailable catalog never throws: metadata is best-effort
+ * display data, a resolver failure must not fail the client setup. Callers
+ * that fingerprint a follow-sync rewrite pass `strictCatalog` so a catalog
+ * outage fails the sync instead of stamping degraded metadata.
  */
-export async function resolveClientModelMeta(ids: string[]): Promise<Record<string, ClientModelMeta>> {
-  const deps = metaDepsSource?.();
+export async function resolveClientModelMeta(
+  ids: string[],
+  opts?: { strictCatalog?: boolean }
+): Promise<Record<string, ClientModelMeta>> {
   const unique = [...new Set(ids.map((id) => (id || '').trim()).filter(Boolean))];
   const out: Record<string, ClientModelMeta> = {};
-  if (!deps || unique.length === 0) return out;
+  if (unique.length === 0) return out;
+  const deps = metaDepsSource?.();
+  if (!deps) {
+    for (const id of unique) if (VIRTUAL_AUTO_IDS.has(id)) out[id] = declaredVirtualMeta(id);
+    return out;
+  }
 
+  const strictCatalog = opts?.strictCatalog === true;
   const registry = deps.registry;
   const combos = new Set(registry.getCombos().map((c) => c.id));
-  const variants = new Set(registry.getVariantExposures().map((v) => v.id));
-  const catalogList = deps.catalogList;
+  const variantExposures = registry.getVariantExposures();
+  const variants = new Set(variantExposures.map((v) => v.id));
+  let strictList: Promise<CatalogProviderRecord[]> | undefined;
+  const catalogList = strictCatalog
+    ? () => (strictList ??= deps.catalogList())
+    : deps.catalogList;
+  if (strictCatalog) await catalogList();
 
   for (const id of unique) {
+    const declared = VIRTUAL_AUTO_IDS.has(id) ? declaredVirtualMeta(id) : undefined;
     try {
       if (VIRTUAL_AUTO_IDS.has(id)) {
         // Static base (name/ladder) stays in the caller (pi.ts PI_ALIAS_META);
         // the aggregated tier-member envelope rides on top when a registry is
-        // live. Effort ladder stays the permissive full map — see virtual-meta.
+        // live. A non-empty ref keeps the permissive full ladder (see
+        // virtual-meta); an empty alias keeps only its declared window.
         const env = await tierAliasEnvelope(registry, catalogList, id);
-        out[id] = { ...envToDisplayMeta(env), reasoning: true, thinkingLevelMap: piThinkingLevelMap() };
+        const meta: ClientModelMeta = { ...declared, ...envToDisplayMeta(env), reasoning: false };
+        if (env.memberCount > 0) {
+          meta.reasoning = true;
+          meta.thinkingLevelMap = piThinkingLevelMap();
+        } else {
+          delete meta.thinkingLevelMap;
+        }
+        out[id] = meta;
         continue;
       }
       if (combos.has(id)) {
         // Aggregate member capabilities from the fixed config list (see
-        // virtual-meta.ts); the ladder stays permissive — each member is
-        // clamped per request.
+        // virtual-meta.ts); a non-empty combo keeps the permissive ladder —
+        // each member is clamped per request.
         const combo = registry.getCombos().find((c) => c.id === id);
         const env = combo ? await comboEnvelope(registry, catalogList, combo) : { memberCount: 0 };
-        out[id] = { ...envToDisplayMeta(env), reasoning: true, thinkingLevelMap: piThinkingLevelMap() };
+        const meta: ClientModelMeta = { ...envToDisplayMeta(env), reasoning: false };
+        if (env.memberCount > 0) {
+          meta.reasoning = true;
+          meta.thinkingLevelMap = piThinkingLevelMap();
+        }
+        out[id] = meta;
         continue;
       }
       if (variants.has(id)) {
+        const exposure = variantExposures.find((v) => v.id === id);
+        if (exposure?.base) {
+          // A variant id pins its effort: the client must not draw a thinking
+          // picker for it, but it still shows the base model's name, limits,
+          // modalities, tool flag and price (same block `/v1/models` emits).
+          const baseMeta = await registrationMeta(exposure.base, catalogList, strictCatalog);
+          delete baseMeta.thinkingLevelMap;
+          out[id] = { ...baseMeta, reasoning: false };
+          continue;
+        }
         out[id] = { reasoning: false };
         continue;
       }
       const reg = registry.getModel(id) ?? registry.getModelsByUpstreamName(id)[0];
       if (reg) {
-        const supported = modelSupportsEfforts(reg.supportedReasoningEfforts, reg.supportsReasoningEffort, reg.reasoningDisableable);
-        const cat = await findCatalogModel(reg.id, catalogList);
-        out[id] = {
-          ...(cat ? displayMeta(cat) : {}),
-          reasoning: !!supported,
-          ...(supported ? { thinkingLevelMap: piThinkingLevelMap(supported) } : {}),
-          cost: piCost(reg.pricing),
-        };
+        out[id] = await registrationMeta(reg, catalogList, strictCatalog);
         continue;
       }
       // Unregistered but catalogued (registry reloaded between UI and setup):
@@ -238,21 +331,22 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
       // through the SAME boot rule so a client's level list matches what the
       // router would serve (never `none` on an always-think row, never a ladder
       // on a budget-only/toggle row).
-      const cat = await findCatalogModel(id, catalogList);
+      const cat = await findCatalogModel(id, catalogList, strictCatalog);
       if (cat) {
-        const { effortLadderFor, catalogDisableable } = await import('../../providers/boot-direct.js');
-        const supported = effortLadderFor(
-          { ...cat, reasoningDisableable: cat.reasoningDisableable ?? catalogDisableable(cat) },
-          cat.reasoning === true
-        );
+        const reasoning = resolveModelReasoning(undefined, cat);
         out[id] = {
           ...displayMeta(cat),
-          reasoning: !!supported,
-          ...(supported ? { thinkingLevelMap: piThinkingLevelMap(supported) } : {}),
+          reasoning: reasoning.picker,
+          ...(reasoning.picker && reasoning.supported
+            ? { thinkingLevelMap: piThinkingLevelMap(reasoning.supported) }
+            : {}),
         };
       }
-    } catch {
-      // best-effort — an unresolvable id stays absent (bare entry)
+    } catch (err) {
+      if (strictCatalog) throw err;
+      // best-effort — an unresolvable concrete id stays absent (bare entry);
+      // a virtual alias keeps its declared window.
+      if (declared) out[id] = declared;
     }
   }
   return out;
@@ -274,6 +368,29 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
  * `chipList` + `rawExtras` and compose that branch locally — the composition
  * parts stay shared, only the final order differs.
  */
+/**
+ * Picker display name for a config-hook model row. Clients that draw the
+ * entry's name without its id (Antigravity, Gemini CLI, OpenClaw) collide on
+ * the catalog name alone: every tier alias inherits its leader model's name,
+ * and one OCR provider entry serves many upstreams — five "GLM 5.3" rows are
+ * indistinguishable by name alone. Tier aliases stay their routing-slot id;
+ * a provider-qualified id carries its upstream namespace as a suffix
+ * ("GLM 5.3 · zhipuai-coding-plan"); a bare id resolved to a registered
+ * model carries its registering provider instead (meta.provider). An
+ * unresolved or identical name stays the bare id.
+ */
+export function hookDisplayName(
+  id: string,
+  meta: Pick<ClientModelMeta, 'name' | 'provider'> | undefined,
+): string {
+  if (VIRTUAL_AUTO_IDS.has(id)) return id;
+  const name = meta?.name?.trim();
+  if (!name || name === id) return id;
+  const cut = id.lastIndexOf('/');
+  const namespace = cut > 0 ? id.slice(0, cut) : meta?.provider?.trim();
+  return namespace && namespace !== name ? `${name} · ${namespace}` : name;
+}
+
 export interface HookModelList {
   /** Trimmed main slot id (`'auto'` when omitted). */
   main: string;

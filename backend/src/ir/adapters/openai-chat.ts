@@ -7,6 +7,7 @@ import type {
 } from '../../types/openai.js';
 import { TOOL_RESULT_ERROR_MARKER, toolResultOmittedMarker } from './tool-error.js';
 import { normalizeToolArgumentsToString } from './tool-arguments.js';
+import { canonicalJsonSchema, wireSchemaFor } from '../schema-dialect.js';
 import { IrUnsupportedError } from '../errors.js';
 import type { ModelCapabilityHints } from '../capabilities.js';
 import { audioFormatFromMime, documentContextText, parseBareBase64Payload, parseBase64DataUrl } from '../media.js';
@@ -268,7 +269,7 @@ function textFromChat(req: ChatCompletionRequest): TextConfig | undefined {
     return {
       format: {
         type: 'json_schema',
-        schema: detail.schema,
+        schema: canonicalJsonSchema(detail.schema) as Record<string, unknown>,
         ...(detail.name ? { name: detail.name } : {}),
         ...(detail.description ? { description: detail.description } : {}),
         ...(detail.strict !== undefined ? { strict: detail.strict } : {}),
@@ -377,7 +378,7 @@ export function chatRequestToIR(req: ChatCompletionRequest): CanonicalRequest {
     function: {
       name: t.function.name,
       ...(t.function.description !== undefined ? { description: t.function.description } : {}),
-      parameters: t.function.parameters ?? { type: 'object', properties: {} },
+      parameters: canonicalJsonSchema(t.function.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>,
       ...(typeof t.function.strict === 'boolean' ? { strict: t.function.strict } : {}),
       ...(t.function.cache_control ? { cache: cacheOf(t.function.cache_control) } : {}),
     },
@@ -677,7 +678,7 @@ export function irToChatRequest(
       function: {
         name: t.function.name,
         ...(t.function.description !== undefined ? { description: t.function.description } : {}),
-        parameters: t.function.parameters ?? { type: 'object', properties: {} },
+        parameters: wireSchemaFor(t.function.parameters ?? { type: 'object', properties: {} }, 'openai-chat'),
         ...(t.function.strict !== undefined ? { strict: t.function.strict } : {}),
         ...(options.carrierExtensions !== false && t.function.cache
           ? { cache_control: cacheControlOf(t.function.cache) }
@@ -738,7 +739,7 @@ export function irToChatRequest(
               type: 'json_schema' as const,
               json_schema: {
                 name: ir.text.format.name ?? 'output',
-                schema: ir.text.format.schema,
+                schema: wireSchemaFor(ir.text.format.schema, 'openai-chat'),
                 ...(ir.text.format.description !== undefined ? { description: ir.text.format.description } : {}),
                 ...(ir.text.format.strict !== undefined ? { strict: ir.text.format.strict } : {}),
               },

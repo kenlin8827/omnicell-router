@@ -27,13 +27,15 @@ export interface SessionRowActions {
   onViewUsage: (s: SessionRecord) => void;
   onJumpCapture: (s: SessionRecord) => void;
   onOpenMessages: (s: SessionRecord) => void;
+  onOpenHandoff: (s: SessionRecord) => void;
+  onOpenContext: (s: SessionRecord) => void;
   onDelete: (s: SessionRecord) => void;
 }
 
 /** Props shared by the table view and the card view. */
 export interface SessionListProps extends SessionRowActions {
   rows: SessionRowModel[];
-  collapsedBranches: Set<string>;
+  expandedBranches: Set<string>;
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   /** Localized empty-state message when `rows` is empty. */
@@ -42,9 +44,41 @@ export interface SessionListProps extends SessionRowActions {
    *  locate). Applied after the page containing it has loaded; cleared by the
    *  page after a short flash. */
   highlightSessionId?: string | null;
+  /** Session selected in either pane; the matching row/card carries the
+   *  persistent selection style. */
+  selectedSessionId: string | null;
+  /** Select a row/card from the paged list (the right-pane half of the
+   *  chronology-rail ↔ list selection linkage). */
+  onSelectSession: (sessionId: string) => void;
 }
 
+/** Nested controls inside a session row/card own their click; selecting the
+ *  session would fire as an unwanted side effect of copying, folding or an
+ *  action button. */
+const SELECTION_IGNORE_SELECTOR =
+  'button, a, input, select, textarea, summary, [role="button"], [contenteditable="true"], [data-selection-ignore]';
+
+export const isSelectionIgnoredClick = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest(SELECTION_IGNORE_SELECTOR) !== null;
+
 export type { SessionRowModel };
+
+/**
+ * Translate the console filter state into the `/api/admin/sessions` query
+ * selectors. Shared by the paged list, the rail summaries and the rail menu's
+ * on-demand record lookup so the three requests cannot drift apart.
+ */
+export const sessionQueryOptionsOf = (src: SessionQueryParams, now = Date.now()) => ({
+  q: src.filter || undefined,
+  apiKey: src.apiKeyFilter || undefined,
+  client: src.clientFilter || undefined,
+  tier: src.tierFilter || undefined,
+  activeAfter: src.daysFilter ? now - Number(src.daysFilter) * 86_400_000 : undefined,
+  hideInternal: src.hideInternal,
+  hideOneShot: src.hideOneShot,
+  hideSubagents: src.hideSubagents,
+  hasChildren: src.hasChildren,
+});
 
 /** Select just the query-relevant fields of a filter state object. */
 export const queryParamsOf = (src: SessionQueryParams): SessionQueryParams => ({
@@ -67,5 +101,7 @@ export const pickRowActions = (src: SessionRowActions): SessionRowActions => ({
   onViewUsage: src.onViewUsage,
   onJumpCapture: src.onJumpCapture,
   onOpenMessages: src.onOpenMessages,
+  onOpenHandoff: src.onOpenHandoff,
+  onOpenContext: src.onOpenContext,
   onDelete: src.onDelete,
 });

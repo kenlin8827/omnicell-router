@@ -170,3 +170,33 @@ describe('hide from the catalog (`disabled`) — aggregate decides', () => {
     expect(res.excluded.some((e) => e.provider === PROVIDER)).toBe(true);
   });
 });
+
+describe('withheld index derivation (`buildDirectPool().withheld`)', () => {
+  beforeEach(() => {
+    defs = {};
+    overrides = {};
+  });
+
+  it('a hidden model is recorded with its reason and both bare/variant keys', async () => {
+    // The point of the index: a client pinning this id must be refused loudly
+    // with attribution, not silently served a different model. The site records
+    // `model_disabled` via the directCodes map, not the excluded entry, so this
+    // also pins the map-first precedence in `withheldModelsFromExcluded`.
+    defs = { 'm-off': { modelID: 'acme-hidden', variants: [{ id: 'high', settings: { reasoningEffort: 'high' } }] }, 'm-on': {} };
+    overrides = { 'm-off': true };
+    const res = await buildDirectPool();
+    const w = res.withheld.find((e) => e.id === `${PROVIDER}/m-off`);
+    expect(w?.reasonCode).toBe('model_disabled');
+    expect(w?.upstreamModel).toBe('acme-hidden');
+    expect(w?.variantIds).toEqual(['high']);
+    expect(res.withheld.some((e) => e.id === `${PROVIDER}/m-on`)).toBe(false);
+  });
+
+  it('an id that ended up registered is never withheld (no live shadow)', async () => {
+    defs = { 'm-on': {}, 'm-off': {} };
+    overrides = {};
+    const res = await buildDirectPool();
+    expect(res.models.some((m) => m.id === `${PROVIDER}/m-on`)).toBe(true);
+    expect(res.withheld.length).toBe(0);
+  });
+});

@@ -10,7 +10,7 @@ import {
   safeWriteJson,
 } from './base.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
-import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { composeHookModelIds, hookDisplayName, resolveClientModelMeta } from './model-meta.js';
 import { compareVersions, parseVersion } from '../../utils/semver.js';
 
 function readVscodeJsonc(filePath: string): unknown {
@@ -331,7 +331,7 @@ export class VSCodeClientAdapter implements ClientAdapter {
         : undefined;
       return {
         id,
-        name: VIRTUAL_MODEL_NAMES[id] ?? meta?.name ?? id,
+        name: VIRTUAL_MODEL_NAMES[id] ?? hookDisplayName(id, meta),
         url: endpoint,
         ...(meta?.toolCall !== undefined ? { toolCalling: meta.toolCall } : {}),
         ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),

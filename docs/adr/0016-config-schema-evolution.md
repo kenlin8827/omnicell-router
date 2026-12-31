@@ -1,6 +1,6 @@
 # ADR-0016: Config Schema Evolution — Versioned Grouped Disk Format
 
-Date: 2026-10-28 (amended 2026-12-25)
+Date: 2026-10-28 (amended 2026-12-25, 2026-12-29)
 Status: Accepted
 Governs: `backend/src/config/schema.ts`, `backend/src/config/migrations/*`, the
 config read/write paths in `backend/src/config/index.ts`, boot upgrade in
@@ -100,7 +100,17 @@ the existing `routing.auto` row (added at v13), so the step is another pure
 identity (`migrate` returns the raw object — an absent key must stay absent so
 the step stays idempotent, and `loadConfig`'s sanitizer fills the default) and
 adds NO layout row: `SECTION_MOVES_V24` is the v23 table verbatim, exactly like
-v20 and v22. The current layout is `migrations/v23-to-v24.ts`.
+v20 and v22. Schema v25 (ADR-0008 §7) adds `protocol.systemone.timeoutMs` — the whole-chain
+budget of the decision surface — and records that `protocol.systemone.defaultModel` may now name
+a combo or a tier alias (the surface walks the candidates it expands to). Both keys ride the
+existing `['protocol.systemone', 'systemone']` row from v1, so this is another pure identity step
+with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. Schema v26
+retires `retry.failover.maxAttempts` in favor of `retry.failover.windowMs`;
+schema v27 renames the breaker trip-scope tokens `'pair'` to `'model_credential'`
+and `'credential'` to `'provider_credential'` in `circuitBreaker.rules.trip.*.scope`
+(including any `rules.byProvider.*.trip.*.scope` node present in the file; grouped
+and pre-v1 flat shapes). Neither step changes the layout, and the current layout is
+`migrations/v26-to-v27.ts` (ADR-0004 §3).
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -131,8 +141,11 @@ exists only between disk and runtime through ONE declarative mapping table
   save (and once at boot) the current build also rewrites
   `config.yaml.v<SCHEMA_VERSION - 1>` as a projection of the current disk
   shape through the PREVIOUS version's layout table
-  (`projectDiskToPreviousVersion`) — a layout projection, not an inverse
-  migration, so it cannot drift from the chain. A one-version downgrade
+  (`projectDiskToPreviousVersion`): layout stays a forward-only projection,
+  not an inverse migration, while a migration step may declare a narrow
+  value back-projection (`Migration.projectBack`) for a token the step
+  renamed (v27: `model_credential` → `pair`, `provider_credential` → `credential`) so the older build's reader
+  keeps the operator's scope choice. A one-version downgrade
   therefore restores the config the operator last saved, not the bytes
   captured at upgrade time; a path the older layout does not list cannot
   enter that file, and its value stays in the newer file and its own snapshot.

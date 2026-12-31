@@ -73,6 +73,14 @@ export interface RateLimitEvent {
   /** Binding constraint display label, e.g. "1m/requests" — echoes the YAML rule. */
   rule: string;
   limitedBy: 'requests' | 'tokens' | 'costUsd';
+  /** Cap of the binding constraint at trigger time — the threshold the
+   *  denying check compared against (IETF RateLimit-Limit on the 429 wire).
+   *  Absent on rows mirrored before thresholds were recorded. */
+  limit?: number;
+  /** Window usage of the binding constraint at trigger time, reservations
+   *  included — the figure the denying check tested (IETF RateLimit-Remaining
+   *  derives from it). Absent on rows mirrored before thresholds were recorded. */
+  used?: number;
   /** ms until the window reopens at deny/peek time (0 for grace-admitted — it waited it out). */
   retryAfterMs: number;
   /** Client key display name (inbound only). */
@@ -83,6 +91,23 @@ export interface RateLimitEvent {
   keyHashPrefix?: string;
   /** Candidate model id (outbound skip/force only). */
   model?: string;
+  /** Route-only display projection, never persisted in the ring or mirror:
+   *  operator-set label of the credential an outbound `subject` names, resolved
+   *  from that provider's LIVE credential chain at
+   *  `GET /api/admin/ratelimit/events` time (the same `boundCredentialOf` join
+   *  session rows and failure events use), so a rename shows on the next read
+   *  without rewriting history. Absent = unlabeled, or the credential is no
+   *  longer in that provider's chain — the console then names the subject by
+   *  `credentialMaskedKey`, else `#prefix`. */
+  credentialLabel?: string;
+  /** Route-only display projection: display-safe `maskSecret()` echo of the
+   *  matched chain credential's key. Shown when the credential has no operator
+   *  label (fallback before `#prefix`) and included in the hover tooltip.
+   *  Absent when no chain entry matched. */
+  credentialMaskedKey?: string;
+  /** Route-only display projection: true when that credential is this machine's
+   *  own CLI login (fixed name, no operator label). */
+  credentialMachineLogin?: boolean;
   /** Caller-policy detail, e.g. "grace wait 1005ms", "keep-bound session", "last candidate". */
   note?: string;
   /** Machine-readable discriminator for `note`, emitted at the producer — the
@@ -114,6 +139,10 @@ export interface RateLimitEventInput {
   subject: string;
   rule: string;
   limitedBy: RateLimitEvent['limitedBy'];
+  /** Cap of the binding constraint at trigger time. */
+  limit: number;
+  /** Window usage of the binding constraint at trigger time. */
+  used: number;
   retryAfterMs: number;
   apiKeyName?: string;
   provider?: string;
@@ -163,6 +192,10 @@ export class RateLimitEventLog {
       last.count++;
       last.lastTs = now;
       last.retryAfterMs = input.retryAfterMs;
+      // Latest observation wins, like retryAfterMs — a retuned cap shows on
+      // the next repeat instead of the value from the episode's first hit.
+      last.limit = input.limit;
+      last.used = input.used;
       this.ring.touchCoalesced(last);
       return;
     }
@@ -176,6 +209,8 @@ export class RateLimitEventLog {
       subject: input.subject,
       rule: input.rule,
       limitedBy: input.limitedBy,
+      limit: input.limit,
+      used: input.used,
       retryAfterMs: input.retryAfterMs,
       apiKeyName: input.apiKeyName,
       provider: input.provider,

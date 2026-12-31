@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, GitBranch } from 'lucide-react';
 import { useI18n } from '../../../i18n/I18nContext';
 import { FONT_MONO } from '../../../lib/fonts';
 import { ICON_SIZE } from '../../../lib/icon-size';
 import { formatSessionId } from '../../../lib/format';
 import type { SessionSummary } from '../../../lib/api';
 import { RAIL_DEFAULT_WIDTH } from '../constants';
+import { orderSessionSummaryForest } from '../domain';
 import { ClientFamilyIcon } from './ClientFamilyIcon';
 
 /**
@@ -15,8 +16,12 @@ import { ClientFamilyIcon } from './ClientFamilyIcon';
  * collapse chevron) renders only when `onCollapse` is given, i.e. inside the
  * narrow-viewport drawer, where the panel needs its own title and close control. Clicking a node locates that
  * session (the page computes the target's page index from the rail's order and
- * navigates). A subtle row tint identifies sessions on the current page; the
- * most recently located session has a stronger persistent selection.
+ * navigates). The selected session has a persistent selection, mirrored by the
+ * paged list on the right. Selecting from either side reveals the node here —
+ * unfolding its day bucket and raising the progressive render cap when needed.
+ * A subagent node carries a branch marker naming its parent session: the rail
+ * mirrors the table's filter set, so `hideSubagents` hides children on both
+ * sides; without the marker a child would read as an independent conversation.
  *
  * The rail is a navigation aid, not a live monitor: its data is fetched once
  * per filter/mutation (see {@link useSessionSummaries}), not polled. Bucket
@@ -33,12 +38,20 @@ export interface SessionsChronologyRailProps {
   summaries: SessionSummary[];
   total: number;
   loading: boolean;
-  /** Sessions rendered on the current table page (for the accented node). */
-  currentPageIds: Set<string>;
-  /** Session most recently located from the rail. Persistently styled until
-   *  another node is located, so the operator sees what they jumped to. */
-  activeSessionId?: string | null;
+  /** Session selected in either pane. Persistently styled until another
+   *  session is selected, so both sides agree on the target. */
+  selectedSessionId?: string | null;
+  /** Node whose quick-action menu is open: tinted so the menu's target is
+   *  unmistakable, without becoming the selection (no page jump or scroll). */
+  menuTargetId?: string | null;
+  /** Increments on every selection request, including re-selecting the same
+   *  session, so the rail re-reveals a node hidden by a folded bucket or the
+   *  render cap. */
+  selectionSeq?: number;
   onLocate: (sessionId: string) => void;
+  /** Context-menu request on a node (right-click or the keyboard menu key):
+   *  the page anchors its quick-action menu at the cursor. */
+  onSessionMenu?: (sessionId: string, x: number, y: number, trigger: HTMLElement) => void;
   /** Collapse the rail back to a thin bar. */
   onCollapse?: () => void;
   /** Width of the inline rail; the drawer uses its default. */
@@ -66,25 +79,29 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
   summaries,
   total,
   loading,
-  currentPageIds,
-  activeSessionId,
+  selectedSessionId,
+  menuTargetId,
+  selectionSeq = 0,
   onLocate,
+  onSessionMenu,
   onCollapse,
   width = RAIL_DEFAULT_WIDTH,
 }) => {
   const { t } = useI18n();
   const today = useMemo(() => new Date(), []);
-  // Buckets preserve the summary order (lastActiveAt desc) — Map insertion order
-  // is chronological, so the first bucket is the most recent day.
+  // Display order is the forest order (parent before its descendants, siblings
+  // by lastActiveAt desc) — a subagent's last request can land after its
+  // parent's last turn, so raw time order would put the child above the parent.
+  // Day buckets stay in the viewer's local time, newest day first.
   const buckets = useMemo(() => {
     const groups = new Map<string, SessionSummary[]>();
-    for (const s of summaries) {
+    for (const s of orderSessionSummaryForest(summaries)) {
       const key = dayKey(s.lastActiveAt);
       const arr = groups.get(key);
       if (arr) arr.push(s);
       else groups.set(key, [s]);
     }
-    return Array.from(groups.entries());
+    return Array.from(groups.entries()).sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
   }, [summaries]);
 
   const [collapsedBuckets, setCollapsedBuckets] = useState<Set<string>>(new Set());
@@ -99,6 +116,58 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
     setPrevSummaries(summaries);
     setRenderCap(INITIAL_CAP);
   }
+
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const pendingScrollIdRef = useRef<string | null>(null);
+
+  // Reveal the selected node: the rail is the left half of the bidirectional
+  // selection, so a row/card selected on the right must unfold its day bucket
+  // and raise the progressive render cap when the node sits past the mounted
+  // batch. `selectionSeq` makes a repeat click on the same session re-reveal.
+  useEffect(() => {
+    if (!selectedSessionId) {
+      pendingScrollIdRef.current = null;
+      return;
+    }
+    // Position in the fully-expanded bucket order: counting folded buckets too
+    // overestimates, which is harmless — folded buckets consume no cap.
+    let target: SessionSummary | undefined;
+    let position = 0;
+    for (const [, items] of buckets) {
+      const idx = items.findIndex((s) => s.id === selectedSessionId);
+      if (idx >= 0) {
+        target = items[idx];
+        position += idx;
+        break;
+      }
+      position += items.length;
+    }
+    if (!target) return;
+    pendingScrollIdRef.current = selectedSessionId;
+    const key = dayKey(target.lastActiveAt);
+    setCollapsedBuckets((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    setRenderCap((prev) => (prev >= position + 1 ? prev : position + 1));
+  }, [selectedSessionId, selectionSeq, buckets]);
+
+  // Scroll the rail viewport to the selected node once the reveal effect has
+  // mounted it. Only runs for an explicit selection request (pending id), so
+  // manually folding a bucket afterwards does not drag the viewport back.
+  useEffect(() => {
+    const id = pendingScrollIdRef.current;
+    const scroller = scrollerRef.current;
+    if (!id || !scroller) return;
+    const node = Array.from(scroller.querySelectorAll<HTMLElement>('[data-session-node]')).find(
+      (el) => el.dataset.sessionNode === id,
+    );
+    if (!node) return;
+    pendingScrollIdRef.current = null;
+    node.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [selectedSessionId, selectionSeq, buckets, collapsedBuckets, renderCap]);
 
   const bucketLabel = (key: string, sampleMs: number): string => {
     if (sameCalendarDay(sampleMs, today)) return t('sessions.chronologyToday');
@@ -170,25 +239,38 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
         </button>
         {!collapsed &&
           items.slice(0, Math.max(0, renderCap - placed)).map((s) => {
-            const visible = currentPageIds.has(s.id);
-            const active = !!activeSessionId && s.id === activeSessionId;
+            const selected = !!selectedSessionId && s.id === selectedSessionId;
+            const menuTarget = !!menuTargetId && s.id === menuTargetId;
             const clients = s.clientFamilies ?? [];
             const clientNames = clients.map((f) => f.id === 'unknown' ? t('sessions.clientOther') : f.label).join(', ');
-            const rowBg = active
-              ? 'color-mix(in srgb, var(--accent) 10%, var(--card-bg))'
-              : visible
-                ? 'color-mix(in srgb, var(--accent) 4%, var(--card-bg))'
-                : 'transparent';
+            const isSubagent = s.agentRole === 'subagent' || Boolean(s.parentSessionId);
+            const branchLabel = isSubagent
+              ? t('sessions.subagentChip', { id: formatSessionId(s.parentSessionId ?? s.id) })
+              : undefined;
+            const rowBg = selected || menuTarget
+              ? 'var(--session-selected-tint)'
+              : 'transparent';
             return (
               <button
                 key={s.id}
                 type="button"
                 className="sessions-rail-row"
                 data-session-node={s.id}
-                data-rail-active={active ? 'true' : undefined}
-                data-rail-visible={visible ? 'true' : undefined}
-                aria-current={active ? 'true' : undefined}
+                data-rail-active={selected ? 'true' : undefined}
+                data-rail-menu-target={menuTarget ? 'true' : undefined}
+                data-rail-subagent={isSubagent ? 'true' : undefined}
+                aria-current={selected ? 'true' : undefined}
                 onClick={() => onLocate(s.id)}
+                onContextMenu={(e) => {
+                  if (!onSessionMenu) return;
+                  e.preventDefault();
+                  // Keyboard-invoked context menus report (0, 0); anchor those
+                  // to the row instead of the viewport corner.
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = e.clientX || rect.left + 12;
+                  const y = e.clientY || rect.bottom;
+                  onSessionMenu(s.id, x, y, e.currentTarget);
+                }}
                 title={[s.firstUserMessage, s.id, clientNames].filter(Boolean).join(' · ')}
                 style={{
                   width: '100%',
@@ -198,7 +280,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                   padding: '9px 10px',
                   border: 'none',
                   borderRadius: 8,
-                  boxShadow: active ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
+                  boxShadow: selected ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
                   background: rowBg,
                   cursor: 'pointer',
                   textAlign: 'left',
@@ -214,6 +296,18 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                     : clients.slice(0, 2).map((client) => <ClientFamilyIcon key={client.id} id={client.id} size={16} />)}
                   {clients.length > 2 && <span style={{ fontSize: 'var(--text-2xs)' }}>+{clients.length - 2}</span>}
                 </span>
+                {/* Branch marker: same glyph the table uses for a subagent leaf
+                    row, so the two panels speak the same visual language. */}
+                {branchLabel && (
+                  <span
+                    role="img"
+                    title={branchLabel}
+                    aria-label={branchLabel}
+                    style={{ display: 'inline-flex', flex: 'none', alignItems: 'center', color: 'var(--text-dim)' }}
+                  >
+                    <GitBranch size={ICON_SIZE['xs']} />
+                  </span>
+                )}
                 <span
                   style={{
                     flex: 1,
@@ -223,8 +317,8 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                     whiteSpace: 'nowrap',
                     fontSize: 'var(--text-sm)',
                     lineHeight: 'var(--leading-tight)',
-                    color: active || visible ? 'var(--text-main)' : 'var(--text-muted)',
-                    fontWeight: active ? 'var(--font-medium)' : 'var(--font-regular)',
+                    color: selected ? 'var(--text-main)' : 'var(--text-muted)',
+                    fontWeight: selected ? 'var(--font-medium)' : 'var(--font-regular)',
                   }}
                 >
                   {s.firstUserMessage || formatSessionId(s.id)}
@@ -315,7 +409,9 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
           </span>
         </div>
       )}
-      <div style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', padding: '0 8px 8px 0' }}>
+      {/* Global scrollbar styling owns the rail; never set inline `scrollbarWidth`,
+          which overrides ::-webkit-scrollbar in Chromium and restores the OS bar. */}
+      <div ref={scrollerRef} style={{ flex: 1, overflowY: 'auto', padding: '0 8px 8px 0' }}>
         {loading && summaries.length === 0 ? (
           <div style={{ padding: '12px 8px 12px 0', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
             {t('common.loading')}

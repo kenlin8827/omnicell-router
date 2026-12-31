@@ -14,13 +14,12 @@ import type { ComboboxOption } from '../../../../components/Combobox';
 import { positionDropdown, type DropdownPosition } from '../../../../components/dropdown';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../../../../lib/gateway-models';
 import { reconcileProjectSelection } from '../../../../components/ProjectPicker';
-import { HANDOFF_MODE_ROWS } from '../../constants';
+import { HANDOFF_TARGET_LABELS } from '../../constants';
 
 export interface SessionHandoffController {
   target: SessionHandoffTarget;
   changeTarget: (v: string) => void;
   mode: SessionHandoffMode;
-  modeRow: (typeof HANDOFF_MODE_ROWS)[number];
   result: SessionHandoffResult | null;
   busy: boolean;
   dir: string;
@@ -45,15 +44,15 @@ export interface SessionHandoffController {
   modeMenuPos: DropdownPosition | null;
   modeMenuHover: SessionHandoffMode | null;
   setModeMenuHover: (m: SessionHandoffMode | null) => void;
-  modeMenuBtnRef: React.RefObject<HTMLButtonElement>;
   modeMenuRef: React.RefObject<HTMLDivElement>;
   toggleModeMenu: () => void;
   closeModeMenu: () => void;
   selectMode: (value: SessionHandoffMode) => void;
+  /** The one migrate button: anchors both the mode menu and the compact
+   *  summarizer menu. */
   migrateBtnRef: React.RefObject<HTMLButtonElement>;
   exportBtnRef: React.RefObject<HTMLButtonElement>;
   onExportClick: () => void;
-  onMigrateClick: () => void;
 }
 
 /**
@@ -86,6 +85,10 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
    * summary replaces it in the target); `trim` mechanically strips bulk with
    * no model calls. The mode applies to BOTH the migration and the header's
    * JSONL export, so the downloaded file matches what would be written.
+   * The migrate button itself carries no mode label — it is a generic
+   * trigger whose menu is the three execution choices (`selectMode` runs
+   * the picked one) — so the initial value only governs export before the
+   * first pick: verbatim, like the migrate default used to be.
    */
   const [handoffMode, setHandoffMode] = useState<SessionHandoffMode>('fork');
   /**
@@ -201,9 +204,10 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
       `${o.label} ${o.sublabel ?? ''} ${o.value}`.toLowerCase().includes(q)
     );
   }, [handoffModelOptions, summarizerFilter]);
-  /** Run the migration. `modelOverride` is the just-picked summarizer — the
-   *  state update has not landed yet when the pick handler fires. */
-  const runMigration = async (modelOverride?: string) => {
+  /** Run the migration in `mode` (passed explicitly — the menu pick's state
+   *  update has not landed yet when this fires). `modelOverride` is the
+   *  just-picked summarizer, for the same reason. */
+  const runMigration = async (mode: SessionHandoffMode, modelOverride?: string) => {
     const model = modelOverride ?? handoffModel;
     setHandoffBusy(true);
     setHandoffResult(null);
@@ -211,12 +215,12 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
       const result = await api.migrateSession(sessionId, {
         target: handoffTarget,
         workingDir: handoffDir,
-        mode: handoffMode,
-        ...(handoffMode === 'compact' ? { model } : {}),
+        mode,
+        ...(mode === 'compact' ? { model } : {}),
       });
       setHandoffResult(result);
       toast.success(
-        t('sessions.handoffDone', { target: handoffTarget, n: String(result.messages) })
+        t('sessions.handoffDone', { target: HANDOFF_TARGET_LABELS[handoffTarget], n: String(result.messages) })
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -230,7 +234,10 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     const result = await startDownload({
       url: api.sessionJsonlExportUrl(
         sessionId,
-        handoffTarget === 'omp' ? 'omp' : 'pi',
+        // opencode has no JSONL session format; its download falls back to Pi,
+        // matching the opencode export path in ADR-0039 §4b. Every other target
+        // (including gemini-cli and qwen-code) renders its own session JSONL.
+        handoffTarget === 'opencode' ? 'pi' : handoffTarget,
         handoffDir,
         handoffMode,
         handoffMode === 'compact' ? model : undefined
@@ -250,20 +257,19 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     const purpose = summarizerFor;
     setHandoffModel(model);
     closeSummarizer();
-    if (purpose === 'migrate') void runMigration(model);
+    if (purpose === 'migrate') void runMigration('compact', model);
     else if (purpose === 'export') void runExport(model);
   };
-  // Mode dropdown (the migrate button's chevron): a portal panel anchored to
-  // the chevron, dismissed on Escape / outside pointerdown and re-anchored on
-  // scroll/resize — the console's one dropdown-panel contract (dropdown.ts,
+  // Mode menu (opened by the migrate button itself): a portal panel anchored
+  // to that button, dismissed on Escape / outside pointerdown and re-anchored
+  // on scroll/resize — the console's one dropdown-panel contract (dropdown.ts,
   // same rules the tier quick-add popover applies).
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [modeMenuPos, setModeMenuPos] = useState<DropdownPosition | null>(null);
   const [modeMenuHover, setModeMenuHover] = useState<SessionHandoffMode | null>(null);
-  const modeMenuBtnRef = useRef<HTMLButtonElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const placeModeMenu = useCallback(() => {
-    setModeMenuPos(modeMenuBtnRef.current ? positionDropdown(modeMenuBtnRef.current, 320, 300) : null);
+    setModeMenuPos(migrateBtnRef.current ? positionDropdown(migrateBtnRef.current, 320, 300) : null);
   }, []);
   const closeModeMenu = useCallback(() => {
     setModeMenuOpen(false);
@@ -286,7 +292,7 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     if (!modeMenuOpen) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (modeMenuRef.current?.contains(target) || modeMenuBtnRef.current?.contains(target)) return;
+      if (modeMenuRef.current?.contains(target) || migrateBtnRef.current?.contains(target)) return;
       closeModeMenu();
     };
     const onReflow = () => placeModeMenu();
@@ -299,10 +305,6 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
       document.removeEventListener('pointerdown', onDown);
     };
   }, [modeMenuOpen, placeModeMenu, closeModeMenu]);
-  // The selected mode drives the migrate button's own label/icon, and the same
-  // state feeds the header's JSONL export — one choice, both actions.
-  const handoffModeRow = HANDOFF_MODE_ROWS.find((r) => r.value === handoffMode) ?? HANDOFF_MODE_ROWS[0];
-
   const changeTarget = (v: string) => {
     setHandoffTarget(v as SessionHandoffTarget);
     setHandoffResult(null);
@@ -326,10 +328,14 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     placeModeMenu();
     setModeMenuOpen(true);
   };
+  /** Picking a mode RUNS it — the menu is the action chooser. Compact first
+   *  asks for its summarizer, anchored to the same button. */
   const selectMode = (value: SessionHandoffMode) => {
     setHandoffMode(value);
     setHandoffResult(null);
     closeModeMenu();
+    if (value === 'compact') openSummarizer('migrate', migrateBtnRef.current);
+    else void runMigration(value);
   };
   /** Export click: compact asks for its summarizer at click time, anchored to
    *  the export button; the pick runs the export, nothing is parked. */
@@ -337,17 +343,11 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     if (handoffMode === 'compact') openSummarizer('export', exportBtnRef.current);
     else void runExport();
   };
-  /** Migrate click: compact defers its one remaining choice to click time. */
-  const onMigrateClick = () => {
-    if (handoffMode === 'compact') openSummarizer('migrate', migrateBtnRef.current);
-    else void runMigration();
-  };
 
   return {
     target: handoffTarget,
     changeTarget,
     mode: handoffMode,
-    modeRow: handoffModeRow,
     result: handoffResult,
     busy: handoffBusy,
     dir: handoffDir,
@@ -372,7 +372,6 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     modeMenuPos,
     modeMenuHover,
     setModeMenuHover,
-    modeMenuBtnRef,
     modeMenuRef,
     toggleModeMenu,
     closeModeMenu,
@@ -380,6 +379,5 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     migrateBtnRef,
     exportBtnRef,
     onExportClick,
-    onMigrateClick,
   };
 }

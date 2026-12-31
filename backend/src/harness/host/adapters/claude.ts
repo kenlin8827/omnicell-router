@@ -41,8 +41,6 @@ function envValueMap(launch: McpLaunch): Record<string, string> {
 export class ClaudeAdapter extends BaseHostAdapter {
   readonly id = 'claude' as const;
   readonly extensionDir = '.claude-plugin';
-  readonly presence = { command: 'claude', dir: path.join(home(), '.claude') };
-
   /** Live status from claude's own health check; writes only ever prove the config member (§D8.8). */
   mcpRuntime(execImpl?: (command: string, args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }>): Promise<McpRuntimeHostReport> {
     return probeClaudeMcpRuntime(execImpl);

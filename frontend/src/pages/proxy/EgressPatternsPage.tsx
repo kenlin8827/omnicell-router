@@ -170,14 +170,14 @@ function RulesDialog({ target, rules, models, onSave, onClose }: {
       onClose={onClose} closeLabel={t('common.close')} closeDisabled={saving} backdropClose={!rawDirty}
       footerLeft={dirty ? <span className="badge badge-warning">{t('proxy.unsaved')}</span> : undefined}
       footerRight={<>
-        <button type="button" className="btn btn-sm" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
-        <button type="button" className="btn btn-primary btn-sm" disabled={saving || !dirty} onClick={() => void submit()}>
+        <button type="button" className="btn" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
+        <button type="button" className="btn btn-primary" disabled={saving || !dirty} onClick={() => void submit()}>
           <Save size={ICON_SIZE['sm']} aria-hidden="true" /> {t(saving ? 'proxyPatterns.saving' : 'common.save')}
         </button>
       </>}>
       <div className="egress-patterns__actions">
         {GROUPS.map(key => <button key={key} type="button"
-          className={`btn btn-sm${key === group ? ' btn-primary' : ''}`} aria-pressed={key === group}
+          className={`btn${key === group ? ' btn-primary' : ''}`} aria-pressed={key === group}
           disabled={saving} onClick={() => setGroup(key)}>
           {t(GROUP_TEXT[key].title)} · {normalized[key].length}
         </button>)}

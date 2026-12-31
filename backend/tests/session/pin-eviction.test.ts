@@ -17,7 +17,7 @@ import { processIR, responseIR } from '../helpers/ir.js';
  *   CONFIG — the model no longer joins the pool its live member lists give it
  *            (no home tier / global denylist / unresolvable zombie pin);
  *   HEALTH — the model CAPABILITY view (registry.modelHealthView): evict
- *            only at 'unavailable' (model breaker OPEN, or every pair
+ *            only at 'unavailable' (model breaker OPEN, or every model-credential breaker
  *            hard-OPEN / SUSPECT / operator-DISABLED). 'recovering' — a
  *            canary trial in flight, slot free OR busy — is never
  *            eviction-worthy (peek would read a busy canary as
@@ -253,7 +253,7 @@ describe('health eviction: in the pool, nothing to serve it', () => {
       // Config dimension untouched: m1 still joins the plus pool (healthyOnly=false).
       const configPool = registry.getCandidateModelsForTier('plus', false);
       expect(configPool.some((m) => m.id === m1.id)).toBe(true);
-      // All pairs operator-DISABLED → takedown outranks trial state → 'unavailable'.
+      // All model-credentials operator-DISABLED → takedown outranks trial state → 'unavailable'.
       expect(registry.modelHealthView(m1)).toBe('unavailable');
 
       const r2 = await processIR(orchestrator, turn('second hello'), sessCtx(sessionId));
@@ -287,17 +287,17 @@ describe('health eviction: in the pool, nothing to serve it', () => {
   });
 
   it('a recovering trial model is NEVER evicted (busy canary ≠ gone — the pin survives the trial)', async () => {
-    const { orchestrator, registry, m1 } = makeFixture();
+    const { orchestrator, registry, m1, m2 } = makeFixture();
     const sessionId = 'sess-ev-halfopen';
     await processIR(orchestrator, turn('first hello'), sessCtx(sessionId));
 
     const cb = registry.getCircuitBreakerManager();
-    // Open both pairs, then outlast the cooldown floor (manual trips clamp to
+    // Open both model-credentials, then outlast the cooldown floor (manual trips clamp to
     // a 1000ms minimum) so the breakers enter HALF_OPEN on the next state
     // read; consume each canary slot through the CONSUMING gate: the peek
     // view now reads m1 unavailable (quota reached) while the capability
     // view reads a model one successful probe away from closing back.
-    for (const c of chainP1) cb.tripPair(m1.id, c.keyHashPrefix, { cooldownMs: 1000 }, 'p1');
+    for (const c of chainP1) cb.tripModelCredential(m1.id, c.keyHashPrefix, { cooldownMs: 1000 }, 'p1');
     await new Promise((r) => setTimeout(r, 1200));
     for (const c of chainP1) cb.canExecuteScoped(m1.id, c.keyHashPrefix);
 
@@ -307,12 +307,11 @@ describe('health eviction: in the pool, nothing to serve it', () => {
 
     const r2 = await processIR(orchestrator, turn('second hello'), sessCtx(sessionId));
     // The pin is the contract: no eviction fired ('recovering' ≠
-    // 'unavailable'), so the session rides the trial. Where the turn's
-    // request itself lands is EXISTING gate semantics — model breaker CLOSED
-    // while pairs are mid-trial takes the legacy no-prefix force on the
-    // head (pre-P3 behavior, not this seam's business) — the one thing this
-    // assertion must prove is that no switch-away was persisted.
-    expect(r2.modelUsed).toBe(m1.id);
+    // 'unavailable'), so the pinned model is kept while the turn itself fails
+    // over to the healthy sibling — exhausted half-open quota is never
+    // bypassed (ADR-0004 §9). The pin stays on the trial model and rides it
+    // once the probe closes; no switch-away was persisted.
+    expect(r2.modelUsed).toBe(m2.id);
     expect(orchestrator.getSessionManager().getSession(sessionId)!.pinnedModel).toBe(m1.id);
   });
 
@@ -321,17 +320,19 @@ describe('health eviction: in the pool, nothing to serve it', () => {
     const sessionId = 'sess-ev-landing';
     await processIR(orchestrator, turn('first hello'), sessCtx(sessionId));
 
-    // Trip every pair: aggregate down (health eviction), and the only landing
+    // Trip every model-credential: aggregate down (health eviction), and the only landing
     // candidate is m1 itself → the guard refuses the switch, legacy force serves.
     const cb = registry.getCircuitBreakerManager();
-    for (const c of chainP1) cb.tripPair(m1.id, c.keyHashPrefix, { cooldownMs: 600000 }, 'p1');
-    // Hard-OPEN pairs (long cooldown): capability view reads 'unavailable'.
+    for (const c of chainP1) cb.tripModelCredential(m1.id, c.keyHashPrefix, { cooldownMs: 600000 }, 'p1');
+    // Hard-OPEN model-credentials (long cooldown): capability view reads 'unavailable'.
     expect(registry.modelHealthView(m1)).toBe('unavailable');
 
     const r2 = await processIR(orchestrator, turn('second hello'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m1.id); // served via the last-candidate force
     expect(orchestrator.getSessionManager().getSession(sessionId)!.pinnedModel).toBe(m1.id);
-    expect(stub1.seen[1]).toBeUndefined(); // no credential selector on the forced call
+    // The forced call still selects a REAL credential from the chain (the
+    // non-disabled fallback head) — never the pre-P3 baked-key no-prefix path.
+    expect(stub1.seen[1]?.keyHashPrefix).toBe(chainP1[0]!.keyHashPrefix);
   });
 });
 

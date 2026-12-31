@@ -467,6 +467,8 @@ describe('IR review fixes: confirmed real bugs', () => {
           usage: { inputTokens: 1, outputTokens: 1 },
         };
       },
+      admitExecution: () => ({ credential: undefined, keyHashPrefix: undefined }),
+      getCircuitBreakerManager: () => ({ recordSuccessScoped: () => {}, recordFailureScoped: () => {} }),
     } as any;
     const testModel = {
       id: 'test/pass2-minimal-effort',

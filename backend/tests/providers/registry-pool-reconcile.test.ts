@@ -70,6 +70,37 @@ describe('applyDirectPool — replace-in-place reconciliation resets absent keys
     expect(r.getModel('p/m')!.pricing).toBeUndefined();
   });
 
+  it('installs the withheld index and never lets it shadow a live name', () => {
+    // The pool builder's takedown record rides every apply; the registry's live
+    // guards are the point — the index keys variant siblings and bare upstream
+    // names too, and a name some LIVE model still claims must win.
+    const r = reg([base('p/live', { variants: [{ id: 'high', reasoningEffort: 'high' }] })]);
+    r.applyDirectPool(
+      [{ name: 'p', provider: fakeProvider, config: { baseUrl: 'https://p.test/v1' } } as never],
+      [base('p/live', { variants: [{ id: 'high', reasoningEffort: 'high' }] })],
+      [
+        { id: 'p/gone', provider: 'p', upstreamModel: 'shared', reasonCode: 'model_disabled' },
+        { id: 'p/live', provider: 'p', reasonCode: 'no_credential' },
+        { id: 'p/other', provider: 'p', upstreamModel: 'live', variantIds: ['high'], reasonCode: 'self_loop' },
+      ]
+    );
+    expect(r.withheldModel('p/gone')?.reasonCode).toBe('model_disabled');
+    // A live id, its live variant sibling, and a bare name some live model
+    // serves are NEVER withheld, whatever the index says.
+    expect(r.withheldModel('p/live')).toBeUndefined();
+    expect(r.withheldModel('p/live-high')).toBeUndefined();
+    expect(r.withheldModel('live')).toBeUndefined();
+    // `p/other` withheld its variant sibling — but `p/live-high` is live.
+    expect(r.withheldModel('p/other-high')?.reasonCode).toBe('self_loop');
+    expect(r.withheldModel('p-never-seen')).toBeUndefined();
+    // An apply WITHOUT withheld records resets the index (stale refusals must
+    // not survive a pool that no longer withholds the id).
+    r.applyDirectPool([{ name: 'p', provider: fakeProvider, config: { baseUrl: 'https://p.test/v1' } } as never], [
+      base('p/live'),
+    ]);
+    expect(r.withheldModel('p/gone')).toBeUndefined();
+  });
+
   it('removing the pin restores the autoTier stamp (member lists may move it again)', () => {
     const r = reg([base('p/m', { configTier: 'ultra', tier: 'ultra' })]);
     expect(r.getModel('p/m')!.configTier).toBe('ultra');

@@ -76,7 +76,7 @@ export interface ConversationSession {
    * Session↔credential affinity binding (sha256 key-hash
    * prefix, Decision 5 identity; display-safe, never key material). Written
    * once by the first successful routed turn, overwritten only by a FORCED
-   * failover (bound pair breaker OPEN / credential SUSPECT / stale prefix). A binding
+   * failover (bound model-credential breaker OPEN / credential SUSPECT / stale prefix). A binding
    * older than the affinity window (circuitBreaker.credentialAffinity.cacheTtlMs,
    * read against lastActiveAt) is treated ABSENT at selection — lazy expiry,
    * no timer, and independent of the session ttlSeconds machinery.
@@ -774,8 +774,10 @@ export class SessionManager {
 
   /**
    * Utility requests must never mint or claim a session. This resolves only an
-   * EXISTING conversation the helper belongs to; `null` means the trace gets a
-   * request-scoped utility id instead.
+   * EXISTING conversation the helper belongs to — a client claim / affinity id
+   * attaches only when its session is live, and the content ladder only
+   * through persisted evidence; `null` means the trace gets a request-scoped
+   * utility id instead.
    */
   public resolveExistingSessionId(
     request: CanonicalRequest,
@@ -822,11 +824,22 @@ export class SessionManager {
     // (H1: a loser header must never cold-start before the alias is read).
     const claims = this.clientClaims(request, identity, keyId);
     if (claims.length > 0) {
-      const winner = this.reconcileClaims(claims, keyId);
-      return branch(this.resultFromScoped(
-        SessionManager.scopedSessionKey(winner.keyId, winner.id),
-        winner.lookupType
-      ));
+      // Utility requests (allowMint=false) adopt a claim only when it names a
+      // LIVE conversation: a fresh request id (OMP stamps every helper call
+      // with one) would otherwise trace under an id no turn ever served and
+      // the console reconstructs a phantom session row from it. Unmatched
+      // claims fall through to the content ladder, which can still resolve an
+      // existing conversation by its persisted evidence.
+      const usable = allowMint
+        ? claims
+        : claims.filter((claim) => this.sessions.has(SessionManager.scopedSessionKey(claim.keyId, claim.id)));
+      if (usable.length > 0) {
+        const winner = this.reconcileClaims(usable, keyId);
+        return branch(this.resultFromScoped(
+          SessionManager.scopedSessionKey(winner.keyId, winner.id),
+          winner.lookupType
+        ));
+      }
     }
 
     // pi names its ONLY conversation through affinity. A client that also
@@ -836,16 +849,21 @@ export class SessionManager {
       const adopted = SessionManager.validAdoptedId(affinity, false);
       if (adopted) {
         const redirected = this.aliasHit(adopted, keyId);
-        const base = redirected
-          ? this.resultFromScoped(redirected, 'explicit_header')
-          : {
-            sessionId: adopted,
-            lookupType: 'explicit_header' as const,
-            ...(keyId ? { keyId } : {}),
-            rootSessionId: adopted,
-            agentRole: 'main' as const,
-          };
-        return branch(base);
+        const scoped = redirected ?? SessionManager.scopedSessionKey(keyId, adopted);
+        // Same existence rule as client claims: a utility request attaches to
+        // an affinity id only when that conversation is live.
+        if (allowMint || this.sessions.has(scoped)) {
+          const base = redirected
+            ? this.resultFromScoped(redirected, 'explicit_header')
+            : {
+              sessionId: adopted,
+              lookupType: 'explicit_header' as const,
+              ...(keyId ? { keyId } : {}),
+              rootSessionId: adopted,
+              agentRole: 'main' as const,
+            };
+          return branch(base);
+        }
       }
     }
 
@@ -1880,7 +1898,7 @@ export class SessionManager {
   }
 
   /**
-   * FORCED credential move (bound pair breaker OPEN / credential SUSPECT / stale prefix).
+   * FORCED credential move (bound model-credential breaker OPEN / credential SUSPECT / stale prefix).
    * Never called for balancing — the caller only rebinds after the new
    * credential actually served (switching is forced failover).
    */

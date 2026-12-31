@@ -55,14 +55,16 @@ export const ClearRunLogButton: React.FC<{
   return (
     <button
       type="button"
-      className={showLabel ? 'btn btn-xs' : 'btn btn-xs btn-icon'}
+      className={showLabel ? 'btn' : 'btn btn-sm btn-icon'}
       title={t('localModels.runLogsClear')}
       aria-label={t('localModels.runLogsClear')}
       onClick={() => void clear()}
       disabled={clearing}
       style={style}
     >
-      {clearing ? <Loader2 size={ICON_SIZE['xs']} /> : <Trash2 size={ICON_SIZE['xs']} />}
+      {clearing
+        ? <Loader2 size={ICON_SIZE[showLabel ? 'sm' : 'xs']} />
+        : <Trash2 size={ICON_SIZE[showLabel ? 'sm' : 'xs']} />}
       {showLabel && <span>{t('localModels.runLogsClear')}</span>}
     </button>
   );
@@ -159,8 +161,8 @@ export const LocalRunLogPane: React.FC<{
           headerActions={(
             <>
               {onClear && <ClearRunLogButton onClear={onClear} showLabel />}
-              <button type="button" className="btn btn-xs" onClick={() => void copy()}>
-                <Copy size={ICON_SIZE['xs']} />
+              <button type="button" className="btn" onClick={() => void copy()}>
+                <Copy size={ICON_SIZE['sm']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </>
