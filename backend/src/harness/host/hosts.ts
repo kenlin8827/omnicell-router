@@ -28,7 +28,6 @@ const HOST_ORDER = [
   'pi',
   'dsh',
   'omp',
-  // Id keeps the pre-rebrand spelling; the label follows the product rename.
   'cursor',
   'gemini-cli',
   'antigravity',

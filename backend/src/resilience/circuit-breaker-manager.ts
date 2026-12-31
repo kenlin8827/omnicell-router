@@ -287,7 +287,13 @@ export class CircuitBreakerManager {
     const prev = this.chainPrefixes.get(providerId);
     this.chainPrefixes.set(providerId, next);
     if (prev && prev.length === next.length && prev.every((p, i) => p === next[i])) return;
-    const allowed = new Set(next.length > 0 ? next : ['']);
+    // An EMPTY chain is the transient "no stored credentials right now" state:
+    // the provider keeps serving on its baked key and the same prefixes can
+    // return (a reconnect), so its persisted cooldown / manual-trip memory is
+    // kept, not pruned. Only a non-empty chain prunes ghost prefixes; a
+    // provider that leaves the pool drops its state via dropProviderState.
+    if (next.length === 0) return;
+    const allowed = new Set(next);
     const migrateSentinel = next.length === 1;
     const targetPrefix = migrateSentinel ? next[0]! : '';
     let changed = false;
@@ -692,6 +698,26 @@ export class CircuitBreakerManager {
     this.clearThrottleObservationsForModel(modelId);
     this.modelProviders.delete(modelId);
     this.modelTiers.delete(modelId);
+  }
+
+  /** Drop every tuple and throttle observation of a provider that left the
+   *  pool through the hot pool sync — the state of a provider whose chain is
+   *  merely empty right now is kept by registerCredentialChain instead. */
+  public dropProviderState(providerId: string): void {
+    this.chainPrefixes.delete(providerId);
+    let changed = false;
+    for (const [key, tuple] of Array.from(this.tuples)) {
+      if (tuple.provider !== providerId) continue;
+      this.tuples.delete(key);
+      changed = true;
+    }
+    const obsPrefix = `${providerId}\u0000`;
+    for (const key of Array.from(this.throttleObservations.keys())) {
+      if (!key.startsWith(obsPrefix)) continue;
+      this.throttleObservations.delete(key);
+      changed = true;
+    }
+    if (changed) this.schedulePersist();
   }
 
   public getCredentialStateStore(): CredentialStateStore {
@@ -1695,7 +1721,7 @@ export class CircuitBreakerManager {
 
   /**
    * Manual (console/REST) trip with explicit scope. `model` is the default
-   * scope; `credential`, `model_credential` and `provider` address
+   * scope; `provider_credential`, `model_credential` and `provider` address
    * the other grains. `affected` counts the breakers actually taken down, so a
    * caller can tell a no-op (unknown credential) from a real trip without
    * parsing prose.

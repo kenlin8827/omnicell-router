@@ -324,18 +324,23 @@ export class GooseClientAdapter implements ClientAdapter {
 
     // A pre-existing provider file has its own snapshot: restore it instead of
     // deleting the operator's definition (the OCR-created file has no backup).
-    const hadProvider = fs.existsSync(providerPath) || fs.existsSync(providerBackup);
+    // A backup that exists but cannot be copied back is NOT a missing backup:
+    // both files are left in place so the operator's definition survives.
+    const providerBackupExisted = fs.existsSync(providerBackup);
+    const hadProvider = fs.existsSync(providerPath) || providerBackupExisted;
     const providerRestored = restoreBackup(providerPath);
-    if (!providerRestored) {
+    const providerRestoreFailed = !providerRestored && providerBackupExisted;
+    if (!providerRestored && !providerBackupExisted) {
       fs.rmSync(providerPath, { force: true });
-      fs.rmSync(providerBackup, { force: true });
     }
 
     const parts: string[] = [];
     if (restored) parts.push(`Goose configuration restored from backup (${configPath}.bak.ocr)`);
     if (configNote) parts.push(configNote.replace(/^; /, ''));
     if (providerRestored) parts.push(`custom provider file restored from backup (${providerPath}.bak.ocr)`);
-    else if (hadProvider) parts.push('custom provider file removed');
+    else if (providerRestoreFailed) {
+      parts.push(`custom provider file restore failed — both ${providerPath} and ${providerBackup} were left in place`);
+    } else if (hadProvider) parts.push('custom provider file removed');
     if (parts.length === 0) {
       return { success: true, message: `No OCR hook present in ${configPath}; left untouched.` };
     }

@@ -7,17 +7,17 @@ import type { McpLaunch } from '../../spi.js';
  * (ADR-0015 §D3 R3, §D8.8).
  *
  * WHY capabilities instead of one fat `HarnessHost` with `list/install/uninstall × skill|mcp|ext`:
- * the capability matrix is wildly asymmetric. In the current catalog sixteen hosts have a skills
+ * the capability matrix is wildly asymmetric. In the current catalog fourteen hosts have a skills
  * location, EIGHT have a verified MCP landing (four file merges: opencode, pi, omp, kimi; four
- * CLI-materialized: claude, codex, grok, openclaw) and ELEVEN have a verified plugin landing (any
- * declared write path: local config, subprocess or marketplace chain). A nine-method flat interface would be 162
+ * CLI-materialized: claude, codex, grok, openclaw) and TWELVE have a verified plugin landing (any
+ * declared write path: local config, subprocess or marketplace chain). A nine-method flat interface would be 144
  * slots of which ~120 are `throw new Error('unsupported')`, and a caller still cannot tell "this
  * host cannot do MCP" from "this host forgot to implement it". Capability interfaces make absence a
  * TYPE fact, not a runtime throw.
  *
  * WHY installation verbs are NOT here: install/uninstall are one pipeline — plan → confirm → apply →
  * ledger → claims (ADR-0015 gates 2/3) — implemented once per KIND in `writers/`, not once per host.
- * An adapter that owned `installPlugin` would either duplicate that pipeline eighteen times or
+ * An adapter that owned `installPlugin` would either duplicate that pipeline sixteen times or
  * become a forwarder. The split is: **the adapter answers WHERE, the writer answers HOW.**
  *
  * WHY skills are not a host capability at all: a skill lands in a DIRECTORY, and one directory is

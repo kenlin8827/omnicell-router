@@ -112,7 +112,7 @@ export type BreakerScopeOverride = 'auto' | TripScope;
  * "why was this cooled".
  *
  * - `classifier` — the diagnosis' own `tripScope` (a plain 429 is `model_credential`, a
- *   quota/auth exhaustion is `credential`, a host-level outage is `provider`).
+ *   quota/auth exhaustion is `provider_credential`, a host-level outage is `provider`).
  * - `rule` — a `trip.<rule>.scope` override replaced the classifier's choice.
  * - `escalation` — a run of plain 429s on DISTINCT models widened the model-credential trip to
  *   the whole credential (`trip.rateLimit.escalate`).
@@ -472,10 +472,7 @@ export const DEFAULT_RETRIABLE_CAUSES: RetriableCauseConfig[] = [
 
 /** Every member of RetriableCauseConfig — the runtime validation set for
  *  operator-supplied `retry.inplace.retryOnCauses`. */
-export const RETRIABLE_CAUSES: readonly RetriableCauseConfig[] = [
-  ...DEFAULT_RETRIABLE_CAUSES,
-  'server_internal_error',
-];
+export const RETRIABLE_CAUSES: readonly RetriableCauseConfig[] = [...DEFAULT_RETRIABLE_CAUSES];
 
 export interface InPlaceRetryConfig {
   enabled?: boolean;

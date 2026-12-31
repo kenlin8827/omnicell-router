@@ -303,7 +303,7 @@ describe('plain-429 escalation to a provider-credential-wide trip (trip.rateLimi
     expect(manager.canExecuteScoped('p/z', 'c001').allowed).toBe(true);
   });
 
-  it('reports the verdict it applied: model_credential/classifier until escalation, then credential/escalation', () => {
+  it('reports the verdict it applied: model_credential/classifier until escalation, then provider_credential/escalation', () => {
     const { manager } = seededManager();
     expect(manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
     expect(manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });

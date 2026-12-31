@@ -73,8 +73,8 @@ function toHalfOpen(b: CircuitBreaker, clock: ReturnType<typeof makeClock>, wait
 
 describe('multi-probe trial budget', () => {
   it('maxProbes concurrent probes are admitted, slots counted one by one', () => {
-    // successThreshold 1 keeps the batch_short resolution out of this test's
-    // way (it needs threshold > 1 — that edge is pinned by its own test below).
+    // successThreshold 1 keeps the multi-probe batch resolution out of this
+    // test's way (it needs threshold > 1 — that edge is pinned by its own test below).
     const clock = makeClock();
     const b = makeBreaker({ recovery: { halfOpen: { maxProbes: 3, successThreshold: 1 } } }, clock.now);
     toHalfOpen(b, clock);
@@ -148,7 +148,7 @@ describe('multi-probe trial budget', () => {
     expect(snap.totalRequests).toBe(requestsBefore);
   });
 
-  it('default maxProbes=1/successThreshold=1: a stuck single canary LINGERS, never batch_shorts', () => {
+  it('default maxProbes=1/successThreshold=1: a stuck single canary LINGERS, never proactively re-OPENs', () => {
     const clock = makeClock();
     const b = makeBreaker({ recovery: { halfOpen: {} } }, clock.now); // legacy batch shape
     toHalfOpen(b, clock);

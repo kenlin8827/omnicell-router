@@ -79,8 +79,16 @@ export function canonicalJsonSchema(node: unknown): unknown {
       } else if (Array.isArray(out.oneOf)) {
         out.oneOf = [...out.oneOf, { type: 'null' }];
       }
-      // Without a type or union branch the schema already admits null; dropping the
-      // OpenAPI-only keyword loses nothing.
+      // A value restriction still rejects null under the widened type union:
+      // `enum` takes an explicit null member, and a `const` becomes the
+      // two-member enum (`const` cannot express null alongside its value).
+      if (Array.isArray(out.enum) && !out.enum.includes(null)) {
+        out.enum = [...out.enum, null];
+      }
+      if (out.const !== undefined) {
+        out.enum = [out.const, null];
+        delete out.const;
+      }
     }
   }
   return out;
@@ -144,6 +152,14 @@ function toGeminiSchema(raw: unknown): Wire {
     }
     if (source.const !== undefined && out.enum === undefined) {
       out.enum = [source.const];
+    }
+    // Gemini carries null admission on `nullable`, never as an enum member:
+    // canonical `enum: [..., null]` projects back to `{enum, nullable: true}`.
+    if (Array.isArray(out.enum) && out.enum.includes(null)) {
+      const values = out.enum.filter((v: unknown) => v !== null);
+      out.nullable = true;
+      if (values.length > 0) out.enum = values;
+      else delete out.enum;
     }
     if (Array.isArray(source.type)) {
       const nonNull = source.type.filter((t): t is string => typeof t === 'string' && t !== 'null');

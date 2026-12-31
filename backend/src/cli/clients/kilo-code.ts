@@ -191,7 +191,7 @@ export class KiloCodeClientAdapter implements ClientAdapter {
       const output = toPositiveInt(m?.maxTokens) ?? DEFAULT_OUTPUT_TOKENS;
       const entry: Record<string, unknown> = {
         name: hookDisplayName(id, m),
-        tool_call: true,
+        tool_call: m?.toolCall ?? true,
       };
       // Kilo requires BOTH keys when `limit` is present, so it is written only
       // when a context window is actually known.

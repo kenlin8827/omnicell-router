@@ -40,6 +40,8 @@
  * chain rows without hard-coding operator ids or prefixes.
  *
  * Usage:  bun --no-env-file scripts/seed-dev-ratelimit.ts
+ * Runs only against a sandbox environment (it rewrites the active env config and
+ * deletes every rate-limit window row); OCR_SEED_FORCE=1 overrides the refusal.
  * The dev gateway must be STOPPED while this runs (boot replays windows and the
  * event ring from SQLite; a running gateway's checkpoint would overwrite the
  * seeded window rows). Start the dev stack afterwards.
@@ -49,7 +51,7 @@
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
 import { parse, stringify } from 'yaml';
-import { getEnvPaths } from '../backend/src/config/env.js';
+import { getEnvPaths, listEnvs } from '../backend/src/config/env.js';
 import { getRawConfig, loadConfig, saveRawConfig } from '../backend/src/config/index.js';
 import {
   apiKeySubject,
@@ -67,6 +69,7 @@ import {
 } from '../backend/src/ratelimit/event-log.js';
 import { openRateLimitWindowStore } from '../backend/src/ratelimit/window-store.js';
 import { getCredentialStore } from '../backend/src/opencode/credentials/index.js';
+import { EVENT_RING_CAPACITY } from '../backend/src/utils/event-ring.js';
 
 const S = 1_000;
 const MIN = 60 * S;
@@ -565,6 +568,14 @@ function windowEntries(used: number, windowMs: number, futureBase: number, count
 
 async function main(): Promise<void> {
   const envPaths = getEnvPaths();
+  const activeEnv = listEnvs().find((e) => e.active);
+  if (activeEnv?.type !== 'sandbox' && process.env.OCR_SEED_FORCE !== '1') {
+    throw new Error(
+      `Refusing to seed environment "${activeEnv?.name ?? 'unknown'}" (type: ${activeEnv?.type ?? 'unknown'}): ` +
+        'this script rewrites the active env config and deletes every rate-limit window row. ' +
+        'Switch to a sandbox environment, or set OCR_SEED_FORCE=1 to override.'
+    );
+  }
   const tracesDir = envPaths.tracesDir;
   const dbPath = path.join(tracesDir, 'traces.db');
   const now = Date.now();
@@ -605,7 +616,7 @@ async function main(): Promise<void> {
   }
 
   for (const ev of events) eventStore.upsert(ev);
-  eventStore.trim(500);
+  eventStore.trim(EVENT_RING_CAPACITY);
   for (const row of windowRows) windowStore.save(row.key, row.data);
 
   eventStore.close();

@@ -383,13 +383,7 @@ export async function setupClient(
   const result = await adapter.setup(options);
   if (!result.success) return result;
   // A hook flip invalidates the roster snapshot: the next read rebuilds.
-  // The success moment is also the client's "接入" timestamp — the activity
-  // ledger's fallback sort key, so a freshly hooked client floats up before
-  // it has sent any traffic.
   rosterCache.at = 0;
-  // Background metadata resyncs must not make every hooked client look
-  // freshly set up (lastSetupAt drives roster ordering).
-  if (!meta?.autoResync) noteClientSetup(name);
   const replaced: ClientAdapter[] = [];
   for (const sibling of hookedSiblings) {
     const r = await teardownClient(sibling.name).catch((err: unknown) => ({
@@ -407,13 +401,23 @@ export async function setupClient(
         if (!back.success) rollbackNote = ` (rollback of ${adapter.name} also failed: ${back.message})`;
       }
       const kept = wasHooked ? 'both hooks remain enabled' : `${adapter.name} was rolled back`;
+      const removedNote = replaced.length > 0
+        ? `; already removed: ${replaced.map((s) => s.displayName).join(', ')}`
+        : '';
       return {
         success: false,
-        message: `Cannot switch to ${adapter.displayName}: removing the previous ${sibling.displayName} hook failed (${r.message}); ${kept}${rollbackNote}`,
+        message: `Cannot switch to ${adapter.displayName}: removing the previous ${sibling.displayName} hook failed (${r.message}); ${kept}${removedNote}${rollbackNote}`,
       };
     }
     replaced.push(sibling);
   }
+  // The success moment is also the client's hook-up timestamp — the activity
+  // ledger's fallback sort key, so a freshly hooked client floats up before
+  // it has sent any traffic. Stamped only after the switch completed: a
+  // failed teardown that rolled the new hook back is not a setup.
+  // Background metadata resyncs must not make every hooked client look
+  // freshly set up (lastSetupAt drives roster ordering).
+  if (!meta?.autoResync) noteClientSetup(name);
   if (replaced.length === 0) return result;
   const warnings: ClientActionWarning[] = [
     ...(result.warnings ?? []),

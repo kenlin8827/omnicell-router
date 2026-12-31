@@ -32,13 +32,15 @@
  * per-member `effortMap`, session bypass and cross-tier escalation stay
  * chat-surface semantics and are never read here.
  *
- * Health is an ORDERING input, never an admission gate (ADR-0001 §4): the
- * decision wire neither consults nor writes breaker state (`registry.execute`
- * records nothing; the breaker gate lives in the orchestrator's candidate
- * pool). A candidate whose breaker reads open is therefore tried LAST, not
- * dropped — a transient outage must not turn automatic routing into the
- * default tier. `resolveDecider` keeps the stricter head-only contract its
- * console callers rely on, where an empty tier pool stays an explicit refusal.
+ * Health is an ORDERING input here, never an admission gate (ADR-0001 §4):
+ * candidate ordering consults breaker health only to try a degraded candidate
+ * LAST, not to drop it — a transient outage must not turn automatic routing
+ * into the default tier. The executing decision call (`systemone/decide.ts`)
+ * still admits through the shared registry gate (`admitExecution`) and records
+ * its outcome (`recordSuccessScoped` / `recordFailureScoped`) like every other
+ * non-orchestrator caller. `resolveDecider` keeps the stricter head-only
+ * contract its console callers rely on, where an empty tier pool stays an
+ * explicit refusal.
  */
 
 import type { ModelRegistration } from '../config/types.js';

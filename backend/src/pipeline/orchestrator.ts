@@ -4088,7 +4088,12 @@ export class PipelineOrchestrator {
       }
       const remainingMs = earliestWaitUntilMs - Date.now();
       if (remainingMs <= 0) return { seconds: undefined, expired: true };
-      return { seconds: remainingMs / 1000, expired: false };
+      // Whole seconds rounded UP: the deadline was recorded at an earlier
+      // millisecond than this read, so exact remaining time on a stated 60 s
+      // wait is 59.999 — handing that back would break the contract that the
+      // client sees the upstream's own whole number ("hands the SAME
+      // Retry-After back") and the header renderer already ceils.
+      return { seconds: Math.ceil(remainingMs / 1000), expired: false };
     };
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;

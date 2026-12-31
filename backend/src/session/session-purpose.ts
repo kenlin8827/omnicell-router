@@ -184,8 +184,8 @@ const TEMPLATES: readonly PurposeTemplate[] = [
     purpose: 'title',
     match: /you name coding-agent sessions|write a 3-6 word title/i,
   },
-  // omp localizes that title template: the zh-CN call opens with
-  // `# 会话标题生成` and asks for a short Chinese session title.
+  // omp localizes that title template: the zh-CN call opens with its
+  // localized heading and asks for a short Chinese session title.
   {
     family: 'omp',
     purpose: 'title',

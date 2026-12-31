@@ -430,7 +430,7 @@ export class ProviderRegistry {
         this.credentialChains.delete(name);
         this.providerConfigs.delete(name);
         this.providerHosts.delete(name);
-        this.circuitBreakerManager.registerCredentialChain(name, []);
+        this.circuitBreakerManager.dropProviderState(name);
       }
     }
     for (const inst of instances) {

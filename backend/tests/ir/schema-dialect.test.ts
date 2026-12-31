@@ -158,4 +158,32 @@ describe('schema dialect across the protocol matrix', () => {
       required: ['label'],
     });
   });
+
+  it('keeps null admission when nullable widens a value-restricted schema (enum / const)', () => {
+    const canonical = canonicalJsonSchema({
+      type: 'object',
+      properties: {
+        kind: { type: 'string', nullable: true, enum: ['a', 'b'] },
+        tag: { nullable: true, enum: ['x'] },
+        level: { type: 'string', nullable: true, const: 'high' },
+      },
+    });
+    assert.deepEqual(canonical, {
+      type: 'object',
+      properties: {
+        kind: { type: ['string', 'null'], enum: ['a', 'b', null] },
+        tag: { enum: ['x', null] },
+        level: { type: ['string', 'null'], enum: ['high', null] },
+      },
+    });
+    // Gemini carries null admission on `nullable`, never as an enum member.
+    assert.deepEqual(wireSchemaFor(canonical as Record<string, unknown>, 'google-gemini'), {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', nullable: true, enum: ['a', 'b'] },
+        tag: { nullable: true, enum: ['x'] },
+        level: { type: 'string', nullable: true, enum: ['high'] },
+      },
+    });
+  });
 });

@@ -18,6 +18,7 @@ import { ModelRegistration } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, InputItem } from '../../ir/types.js';
 import { capabilitiesFor } from '../../ir/capabilities.js';
 import { IrUnsupportedError } from '../../ir/errors.js';
+import { streamErrorHttpStatus } from '../../ir/stream-error-classification.js';
 import { EFFORT_LADDER, ReasoningEffort } from '../../types/router.js';
 import { SystemoneRequest, SystemoneResponse } from './types.js';
 import { nativeSystemoneDecision } from './native.js';
@@ -26,6 +27,7 @@ import {
   canonicalOutputText,
   decisionReasoningEffort,
   synthesizeSystemoneResponse,
+  type SystemoneSynthesis,
 } from './convert.js';
 import { ClientAbortedError, ErrorClassifier, UpstreamError } from '../../resilience/error-classifier.js';
 
@@ -156,8 +158,52 @@ function plannedEffort(model: ModelRegistration): ReasoningEffort | 'omit' {
 }
 
 /**
- * Execute the decision call, downgrading a rejected pin when the upstream
- * rejects it. Three learnable pins, each with its own fallback chain:
+ * ONE consuming admission gate for a logical decision call: central credential
+ * selection, DISABLED/SUSPECT defense and the breaker gate (HALF_OPEN probe
+ * slot). The admitted credential serves every wire call of the logical call —
+ * pin repairs and the output-conversion repair included — and the caller
+ * records ONE breaker outcome for the whole logical call.
+ */
+function admitDecision(
+  registry: ProviderRegistry,
+  model: ModelRegistration,
+  onAdmitted?: (keyHashPrefix: string | undefined) => void,
+): string | undefined {
+  const admitted = registry.admitExecution(model, 'judge');
+  const credentialPrefix = admitted.keyHashPrefix;
+  onAdmitted?.(credentialPrefix);
+  return credentialPrefix;
+}
+
+/** ONE breaker failure for a logical decision call (skipped on caller abort
+ *  and breaker-exempt admission refusals, like every consuming gate). */
+function recordDecisionFailure(
+  registry: ProviderRegistry,
+  model: ModelRegistration,
+  err: unknown,
+  signal: AbortSignal | undefined,
+  credentialPrefix: string | undefined,
+): void {
+  if (signal?.aborted) return;
+  const breakerExempt =
+    err !== null && typeof err === 'object' && 'breakerExempt' in err && err.breakerExempt === true;
+  if (breakerExempt) return;
+  const diagnosis = ErrorClassifier.classify(err, model.id, model.provider);
+  registry
+    .getCircuitBreakerManager()
+    .recordFailureScoped(
+      model.id,
+      diagnosis,
+      model.provider,
+      credentialPrefix,
+      registry.getCredentialChain(model.provider)?.map((c) => c.keyHashPrefix)
+    );
+}
+
+/**
+ * Run the wire calls of one decision attempt on an ALREADY-admitted credential,
+ * downgrading a rejected pin when the upstream rejects it. Three learnable
+ * pins, each with its own fallback chain:
  * - `reasoning_effort`: the retry target is learned from the vendor's own
  *   error ("must be one of: 'low', 'high', 'max'") → its LOWEST allowed
  *   level; when the message doesn't enumerate, the conservative chain
@@ -171,7 +217,9 @@ function plannedEffort(model: ModelRegistration): ReasoningEffort | 'omit' {
  * them. Each pin gets at most one repair, so a call is bounded by the initial
  * attempt plus the effort ladder (≤2 re-pins) plus max_tokens and
  * response_format (one omit each) — at most 5 wire calls, and any rejection
- * the fallbacks do not cover rethrows immediately.
+ * the fallbacks do not cover rethrows immediately. A rejected pin is repair
+ * evidence, not a breaker failure — the caller owns the consuming admission
+ * gate and the ONE breaker outcome for the logical decision call.
  *
  * `upstreamEventContext` is the archive label for the call, or undefined
  * when capture is off. Every attempt, including pin-repair re-pins, is a
@@ -182,109 +230,77 @@ async function executeDecision(
   registry: ProviderRegistry,
   model: ModelRegistration,
   request: CanonicalRequest,
+  credentialPrefix: string | undefined,
   signal?: AbortSignal,
   upstreamEventContext?: UpstreamEventContext,
-  onAdmitted?: (keyHashPrefix: string | undefined) => void,
-): Promise<{ response: CanonicalResponse; credentialPrefix: string | undefined }> {
-  // An already-aborted caller must not consume a HALF_OPEN trial slot for a
-  // call that will never dial.
-  if (signal?.aborted) throw new ClientAbortedError();
-  // Shared admission: central credential selection + ONE consuming breaker
-  // gate per logical decision attempt. The same credential serves every
-  // pin-repair retry, and breaker accounting records ONE success/failure for
-  // the whole logical attempt — a rejected effort/max_tokens/json_mode pin is
-  // repair evidence, not a breaker failure.
-  const admitted = registry.admitExecution(model, 'judge');
-  const credentialPrefix = admitted.keyHashPrefix;
-  onAdmitted?.(credentialPrefix);
+): Promise<CanonicalResponse> {
   let attemptRequest = request;
   let rejections = 0;
-  try {
-    for (;;) {
-      try {
-        const response = await registry.execute(
-          attemptRequest,
-          model,
-          upstreamEventContext,
-          credentialPrefix,
-          undefined,
-          undefined,
-          'systemone',
-          signal
-        );
-        if (response.status === 'failed') {
-          const streamErr = new UpstreamError({
-            message: response.error?.message || response.reason || 'Upstream stream failed.',
-            status: 502,
-            provider: model.provider,
-            modelId: model.id,
-          });
-          if (credentialPrefix) {
-            streamErr.usedCredentialKeyHashPrefix = credentialPrefix;
-          }
-          throw streamErr;
+  for (;;) {
+    try {
+      const response = await registry.execute(
+        attemptRequest,
+        model,
+        upstreamEventContext,
+        credentialPrefix,
+        undefined,
+        undefined,
+        'systemone',
+        signal
+      );
+      if (response.status === 'failed') {
+        const streamErr = new UpstreamError({
+          message: response.error?.message || response.reason || 'Upstream stream failed.',
+          status: streamErrorHttpStatus(response.error?.code),
+          provider: model.provider,
+          modelId: model.id,
+        });
+        if (credentialPrefix) {
+          streamErr.usedCredentialKeyHashPrefix = credentialPrefix;
         }
-        registry
-          .getCircuitBreakerManager()
-          .recordSuccessScoped(model.id, credentialPrefix, model.provider);
-        return { response, credentialPrefix };
-      } catch (err: any) {
-        const attemptedEffort = attemptRequest.reasoning?.effort as ReasoningEffort | undefined;
-        const attemptedMaxTokens = attemptRequest.generation?.maxOutputTokens;
-        if (signal?.aborted) throw err;
-        let retry: CanonicalRequest | undefined;
-        if (attemptedEffort && isEffortRejection(err)) {
-          rejections += 1;
-          let next: ReasoningEffort | 'omit';
-          if (rejections >= 2) next = 'omit';
-          else {
-            const mentioned = parseMentionedEfforts(err.errorBody || '', attemptedEffort, model.reasoningDisableable);
-            next = mentioned.length > 0 ? mentioned[0]! : attemptedEffort === 'none' ? 'low' : 'omit';
-          }
-          // Never memoize thinking-off for an always-think model (ADR-0035): the
-          // learned pin would otherwise send `none` on every later decision call.
-          if (next === 'none' && model.reasoningDisableable === false) next = 'omit';
-          effortPreferenceByModel.set(model.id, next);
-          console.warn(`[systemone] upstream rejected reasoning_effort '${attemptedEffort}' for model '${model.id}' — downgrading the pin to '${next}'`);
-          const reasoning = { ...attemptRequest.reasoning };
-          if (next === 'omit') delete reasoning.effort;
-          else reasoning.effort = next;
-          retry = { ...attemptRequest, reasoning: Object.keys(reasoning).length ? reasoning : undefined };
-        } else if (attemptedMaxTokens !== undefined && isMaxTokensRejection(err)) {
-          rejections += 1;
-          maxTokensRejectedByModel.add(model.id);
-          console.warn(`[systemone] upstream rejected max_tokens ${attemptedMaxTokens} for model '${model.id}' — omitting the field (vendor default applies)`);
-          const generation = { ...attemptRequest.generation };
-          delete generation.maxOutputTokens;
-          retry = { ...attemptRequest, generation: Object.keys(generation).length ? generation : undefined };
-        } else if (attemptRequest.text?.format && isJsonModeRejection(err)) {
-          rejections += 1;
-          jsonModePreferenceByModel.set(model.id, false);
-          console.warn(`[systemone] upstream rejected response_format json_object for model '${model.id}' — retrying without it (the prompt carries the JSON contract)`);
-          const text = { ...attemptRequest.text };
-          delete text.format;
-          retry = { ...attemptRequest, text: Object.keys(text).length ? text : undefined };
-        }
-        if (!retry) throw err;
-        attemptRequest = retry;
+        throw streamErr;
       }
+      return response;
+    } catch (err: any) {
+      const attemptedEffort = attemptRequest.reasoning?.effort as ReasoningEffort | undefined;
+      const attemptedMaxTokens = attemptRequest.generation?.maxOutputTokens;
+      if (signal?.aborted) throw err;
+      let retry: CanonicalRequest | undefined;
+      if (attemptedEffort && isEffortRejection(err)) {
+        rejections += 1;
+        let next: ReasoningEffort | 'omit';
+        if (rejections >= 2) next = 'omit';
+        else {
+          const mentioned = parseMentionedEfforts(err.errorBody || '', attemptedEffort, model.reasoningDisableable);
+          next = mentioned.length > 0 ? mentioned[0]! : attemptedEffort === 'none' ? 'low' : 'omit';
+        }
+        // Never memoize thinking-off for an always-think model (ADR-0035): the
+        // learned pin would otherwise send `none` on every later decision call.
+        if (next === 'none' && model.reasoningDisableable === false) next = 'omit';
+        effortPreferenceByModel.set(model.id, next);
+        console.warn(`[systemone] upstream rejected reasoning_effort '${attemptedEffort}' for model '${model.id}' — downgrading the pin to '${next}'`);
+        const reasoning = { ...attemptRequest.reasoning };
+        if (next === 'omit') delete reasoning.effort;
+        else reasoning.effort = next;
+        retry = { ...attemptRequest, reasoning: Object.keys(reasoning).length ? reasoning : undefined };
+      } else if (attemptedMaxTokens !== undefined && isMaxTokensRejection(err)) {
+        rejections += 1;
+        maxTokensRejectedByModel.add(model.id);
+        console.warn(`[systemone] upstream rejected max_tokens ${attemptedMaxTokens} for model '${model.id}' — omitting the field (vendor default applies)`);
+        const generation = { ...attemptRequest.generation };
+        delete generation.maxOutputTokens;
+        retry = { ...attemptRequest, generation: Object.keys(generation).length ? generation : undefined };
+      } else if (attemptRequest.text?.format && isJsonModeRejection(err)) {
+        rejections += 1;
+        jsonModePreferenceByModel.set(model.id, false);
+        console.warn(`[systemone] upstream rejected response_format json_object for model '${model.id}' — retrying without it (the prompt carries the JSON contract)`);
+        const text = { ...attemptRequest.text };
+        delete text.format;
+        retry = { ...attemptRequest, text: Object.keys(text).length ? text : undefined };
+      }
+      if (!retry) throw err;
+      attemptRequest = retry;
     }
-  } catch (err) {
-    const breakerExempt =
-      err !== null && typeof err === 'object' && 'breakerExempt' in err && err.breakerExempt === true;
-    if (!signal?.aborted && !breakerExempt) {
-      const diagnosis = ErrorClassifier.classify(err, model.id, model.provider);
-      registry
-        .getCircuitBreakerManager()
-        .recordFailureScoped(
-          model.id,
-          diagnosis,
-          model.provider,
-          credentialPrefix,
-          registry.getCredentialChain(model.provider)?.map((c) => c.keyHashPrefix)
-        );
-    }
-    throw err;
   }
 }
 
@@ -307,30 +323,41 @@ async function convertViaChatModel(
     }
     return request;
   };
-  // The admission observer fires once for the logical call: the repair attempt
-  // re-admits the same credential, and a caller must meter one dispatch.
-  let attemptResult = await executeDecision(registry, model, build(), signal, upstreamEventContext, onAdmitted);
-  let response = attemptResult.response;
-  let synth = synthesizeSystemoneResponse(response, body, model.id);
-  for (let attempt = 0; attempt < CONVERSION_REPAIR_ATTEMPTS && !synth.ok; attempt++) {
-    if (signal?.aborted) break;
-    const truncated = response.reason === 'length';
-    attemptResult = await executeDecision(registry, model, build({
-      previousOutput: canonicalOutputText(response),
-      reason: truncated
-        ? `${synth.reason} (the output was cut off at the token limit — keep it compact)`
-        : synth.reason,
-    }), signal, upstreamEventContext);
-    response = attemptResult.response;
+  // ONE consuming admission gate and ONE breaker outcome for the logical
+  // decision call: the conversion repair reuses the admitted credential (a
+  // second admission could be refused by a HALF_OPEN probe quota the first
+  // admission just consumed) and every wire call is one logical attempt. The
+  // caller's admission observer fires once, right after the gate admits.
+  if (signal?.aborted) throw new ClientAbortedError();
+  const credentialPrefix = admitDecision(registry, model, onAdmitted);
+  let response: CanonicalResponse;
+  let synth: SystemoneSynthesis;
+  try {
+    response = await executeDecision(registry, model, build(), credentialPrefix, signal, upstreamEventContext);
     synth = synthesizeSystemoneResponse(response, body, model.id);
+    for (let attempt = 0; attempt < CONVERSION_REPAIR_ATTEMPTS && !synth.ok; attempt++) {
+      if (signal?.aborted) break;
+      const truncated = response.reason === 'length';
+      response = await executeDecision(registry, model, build({
+        previousOutput: canonicalOutputText(response),
+        reason: truncated
+          ? `${synth.reason} (the output was cut off at the token limit — keep it compact)`
+          : synth.reason,
+      }), credentialPrefix, signal, upstreamEventContext);
+      synth = synthesizeSystemoneResponse(response, body, model.id);
+    }
+  } catch (err) {
+    recordDecisionFailure(registry, model, err, signal, credentialPrefix);
+    throw err;
   }
+  registry.getCircuitBreakerManager().recordSuccessScoped(model.id, credentialPrefix, model.provider);
   if (!synth.ok) {
     const err: any = new Error(`System One conversion failed: the model output could not be converted (${synth.reason}).`);
     err.systemoneCode = 'conversion_failed';
     err.statusCode = 502;
     throw err;
   }
-  return { response: synth.response, credentialKeyHashPrefix: attemptResult.credentialPrefix };
+  return { response: synth.response, credentialKeyHashPrefix: credentialPrefix };
 }
 
 export interface SystemoneDecisionOptions {
@@ -442,6 +469,9 @@ export interface ChatJsonDecision<T> {
   credentialKeyHashPrefix?: string;
 }
 
+/** Result of `ChatJsonDecision`'s caller-supplied output parser. */
+export type ChatJsonParseResult<T> = { ok: true; value: T } | { ok: false; reason: string };
+
 export interface ChatJsonDecisionOptions {
   /** Caller-side cancellation; suppresses the repair retry once given up. */
   signal?: AbortSignal;
@@ -462,7 +492,7 @@ export async function runChatJsonDecision<T>(
   model: ModelRegistration,
   system: string,
   user: string,
-  parse: (text: string) => { ok: true; value: T } | { ok: false; reason: string },
+  parse: (text: string) => ChatJsonParseResult<T>,
   options?: ChatJsonDecisionOptions,
 ): Promise<ChatJsonDecision<T>> {
   const build = (repair?: { previousOutput: string; reason: string }): CanonicalRequest => {
@@ -495,21 +525,32 @@ export async function runChatJsonDecision<T>(
     }
     return request;
   };
-  let attemptResult = await executeDecision(registry, model, build(), options?.signal, options?.upstreamEventContext);
-  let response = attemptResult.response;
-  let parsed = parse(canonicalOutputText(response));
-  for (let attempt = 0; attempt < CONVERSION_REPAIR_ATTEMPTS && !parsed.ok; attempt++) {
-    if (options?.signal?.aborted) break;
-    const truncated = response.reason === 'length';
-    attemptResult = await executeDecision(registry, model, build({
-      previousOutput: canonicalOutputText(response),
-      reason: truncated
-        ? `${parsed.reason} (the output was cut off at the token limit — keep it compact)`
-        : parsed.reason,
-    }), options?.signal, options?.upstreamEventContext);
-    response = attemptResult.response;
+  // ONE consuming admission gate and ONE breaker outcome for the logical
+  // decision call, same contract as convertViaChatModel: the repair reuses the
+  // admitted credential instead of consuming a second breaker gate.
+  if (options?.signal?.aborted) throw new ClientAbortedError();
+  const credentialPrefix = admitDecision(registry, model);
+  let response: CanonicalResponse;
+  let parsed: ChatJsonParseResult<T>;
+  try {
+    response = await executeDecision(registry, model, build(), credentialPrefix, options?.signal, options?.upstreamEventContext);
     parsed = parse(canonicalOutputText(response));
+    for (let attempt = 0; attempt < CONVERSION_REPAIR_ATTEMPTS && !parsed.ok; attempt++) {
+      if (options?.signal?.aborted) break;
+      const truncated = response.reason === 'length';
+      response = await executeDecision(registry, model, build({
+        previousOutput: canonicalOutputText(response),
+        reason: truncated
+          ? `${parsed.reason} (the output was cut off at the token limit — keep it compact)`
+          : parsed.reason,
+      }), credentialPrefix, options?.signal, options?.upstreamEventContext);
+      parsed = parse(canonicalOutputText(response));
+    }
+  } catch (err) {
+    recordDecisionFailure(registry, model, err, options?.signal, credentialPrefix);
+    throw err;
   }
+  registry.getCircuitBreakerManager().recordSuccessScoped(model.id, credentialPrefix, model.provider);
   if (!parsed.ok) {
     const err: any = new Error(`Decision output could not be used (${parsed.reason}).`);
     err.statusCode = 502;
@@ -522,6 +563,6 @@ export async function runChatJsonDecision<T>(
       output_tokens: response.usage?.outputTokens ?? 0,
     },
     upstreamKind: 'converted',
-    credentialKeyHashPrefix: attemptResult.credentialPrefix,
+    credentialKeyHashPrefix: credentialPrefix,
   };
 }

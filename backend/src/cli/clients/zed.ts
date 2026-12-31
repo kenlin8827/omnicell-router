@@ -178,7 +178,7 @@ export class ZedClientAdapter implements ClientAdapter {
         display_name: hookDisplayName(id, m),
         max_tokens: maxTokens,
         ...(m?.maxTokens ? { max_output_tokens: m.maxTokens } : {}),
-        capabilities: { tools: true, chat_completions: true },
+        capabilities: { tools: m?.toolCall ?? true, chat_completions: true },
       };
     });
 
