@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Github,
   RefreshCw,
+  ScrollText,
   TriangleAlert,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -20,6 +21,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { ScrollTable } from '../components/ScrollTable';
 import { PluginFamilyNav } from '../components/PluginFamilyNav';
+import { PluginChangelogDrawer } from '../components/PluginChangelogDrawer';
 import { FONT_MONO } from '../lib/fonts';
 import { useSwr, primeSwr } from '../lib/swr-store';
 import { ICON_SIZE } from '../lib/icon-size';
@@ -85,6 +87,8 @@ export function PluginsUpdatesPage(): React.ReactElement {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [runningAll, setRunningAll] = useState(false);
+  /** The update whose repository manifest declared a release history. */
+  const [changelogTarget, setChangelogTarget] = useState<PluginUpdateInfo | null>(null);
 
   const load = useCallback(
     async (refresh = false): Promise<void> => {
@@ -232,7 +236,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
                 { key: 'installed', label: t('pluginUpdates.colInstalled'), width: 120 },
                 { key: 'available', label: t('pluginUpdates.colAvailable'), width: 120 },
                 { key: 'source', label: t('pluginUpdates.colSource'), width: 220 },
-                { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 220 },
+                { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 320 },
               ]}
               minWidth={980}
               empty={t('pluginUpdates.noUpdates')}
@@ -253,7 +257,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
                     </div>
                   </td>
                   <td style={CELL}>
-                    <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
                       <button
                         className="btn btn-sm btn-primary"
                         onClick={() => void upgradeOne(update)}
@@ -263,6 +267,18 @@ export function PluginsUpdatesPage(): React.ReactElement {
                         <ArrowUpCircle size={ICON_SIZE['xs']} aria-hidden />
                         {busy === update.id ? t('pluginPage.installing') : t('pluginUpdates.upgrade')}
                       </button>
+                      {/* What the upgrade lands, read from the remote manifest
+                          already carried by `update.row`. */}
+                      {update.row.changelog?.length ? (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setChangelogTarget(update)}
+                          title={t('pluginPage.changelog')}
+                        >
+                          <ScrollText size={ICON_SIZE['xs']} aria-hidden />
+                          {t('pluginPage.changelog')}
+                        </button>
+                      ) : null}
                       <button className="btn btn-sm" onClick={() => openExternal(`https://github.com/${update.repo}`)}>
                         <Github size={ICON_SIZE['xs']} aria-hidden />
                         {t('pluginMarket.source')}
@@ -311,6 +327,15 @@ export function PluginsUpdatesPage(): React.ReactElement {
           ) : null}
         </>
       )}
+      {changelogTarget ? (
+        <PluginChangelogDrawer
+          name={changelogTarget.name}
+          version={changelogTarget.availableVersion}
+          changelog={changelogTarget.row.changelog ?? []}
+          currentVersion={changelogTarget.installedVersion}
+          onClose={() => setChangelogTarget(null)}
+        />
+      ) : null}
     </>
   );
 }
