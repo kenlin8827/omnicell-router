@@ -89,7 +89,8 @@ import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
 import { isUsageGroupBy, USAGE_GROUP_BYS, type TraceTracker, type UsageFilters, type UsageGroupBy } from '../trace/tracker.js';
 import type { OpenCodeProviderView } from '../opencode/user-config.js';
-import { maskSecret, isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById } from '../opencode/user-config.js';
+import { maskSecret, isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById, getProviderModelDefs } from '../opencode/user-config.js';
+import { findModelReferences } from '../opencode/model-references.js';
 import { listOpenCodeAgentsLive } from '../opencode/agents.js';
 import {
   listApiKeys,
@@ -5713,6 +5714,24 @@ export function registerConsoleRoutes(
       return { status: 'ok', success: true, model: modelId };
     },
 
+    /** Config references to one maintained model — the delete confirmation's
+     *  warning list. Advisory: the delete route never blocks on it. */
+    modelReferences: async (req: any, reply: any) => {
+      const { id, modelId } = req.params as { id: string; modelId: string };
+      const defs = getProviderModelDefs(id);
+      if (defs === undefined || !(modelId in defs)) {
+        return reply.status(404).send({
+          success: false,
+          error:
+            defs === undefined
+              ? `Provider '${id}' is not defined in the provider defs file`
+              : `Model '${modelId}' is not defined for provider '${id}'`,
+        });
+      }
+      const model = `${id}/${modelId}`;
+      return { status: 'ok', model, references: findModelReferences(loadConfig(), model) };
+    },
+
     /**
      * Reorder one provider's model map. Body: `{ ids: string[] }` — the target
      * order of the models this provider owns (unknown ids ignored, omitted ids
@@ -6399,6 +6418,7 @@ export function registerConsoleRoutes(
 
     // Per-provider model maintenance (config-defined providers only)
     app.get(`${prefix}/providers/:id/models`, ocHandlers.modelsGet);
+    app.get(`${prefix}/providers/:id/models/:modelId/references`, ocHandlers.modelReferences);
     app.post(`${prefix}/providers/:id/models`, withPoolSync(registry, ocHandlers.modelAdd));
     app.patch(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelUpdate));
     app.delete(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelRemove));

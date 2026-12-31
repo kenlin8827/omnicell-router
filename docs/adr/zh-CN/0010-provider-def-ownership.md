@@ -55,7 +55,7 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 - **绑定清扫检查原始 defs 文件而非归一化视图**。归一化视图会丢弃 retired-shape 节点（Decision 9），只有原始检查能避免把此类节点"复活"为全新可路由节点。retired 节点保持启动时的响亮排除，直到操作员显式迁移（重连即有意重建——密钥刚入 store，无损失）。
 - **`ocr.json` 版本 4**：3 被本修订案烧毁（聚合失去了 `custom` 源）；单调递增、永不复用。`custom` CatalogSourceId 随之消失：source 标签永远是配置中该 source 自己的 `src.def.id`，从不硬编码类别，因此退役成员已无生产者。（`catalog.sources[].type: 'custom'` 是另一个概念——用户可配置的模型清单 SOURCE 类型——继续存在。）
 - 环境书集（ADR-0007）：`catalog/custom.json` 彻底移出 payload 集——不导出，导入也**不接受**。仍带着它的修订前书集会被白名单错误直接拒绝（`Unsupported payload key`，错误信息会回显允许的键），而不是「导入成功但文件被悄悄丢掉」：不存在迁移面，因为它所属的 store 已经不存在了。
-- **控制台按平面分离**。`/models` = 仅已维护的物理模型（defs 支撑的行，可编辑/测试/锁定）；聚合目录移到模型来源页的只读 tab（发现/参考，无维护动作）。虚拟引用（auto/梯队别名、combo、变体）绝不出现在 `/models`——它们有自己的页面，这让"已维护"没有歧义。
+- **控制台按平面分离**。`/models` = 仅已维护的物理模型（defs 支撑的行，可编辑/测试/锁定/删除）；聚合目录移到模型来源页的只读 tab（发现/参考，无维护动作）。虚拟引用（auto/梯队别名、combo、变体）绝不出现在 `/models`——它们有自己的页面，这让"已维护"没有歧义。行的删除（模型编辑器底部的危险动作，与提供商对话框的行内删除写的是同一个 `providers.json`）会先读 `GET /api/admin/providers/:id/models/:modelId/references`，在确认框中列出仍在引用完整 `provider/model` id 的配置载体——手动梯队成员规则（含指向包含该模型的 combo 的 `combo:<id>` 引用）、combo、API 密钥的模型访问条目（精确 / `*` 通配；梯队别名指向池而非单个模型）、路由判官、翻译默认模型和 System One 默认模型。该清单仅为**提示**：删除本身从不阻塞（孤立的梯队 pattern 已在梯队保存检查中提示）。
 
 ## 修订案 —— defs 写入路径加固（2026-12）
 

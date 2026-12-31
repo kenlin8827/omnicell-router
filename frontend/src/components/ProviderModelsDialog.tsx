@@ -12,6 +12,7 @@ import { useToast } from '../components/ToastProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { useModelTest, apiErrorText } from '../lib/useModelTest';
+import { deleteModelReferenceWarning } from '../lib/model-references';
 import { Combobox } from '../components/Combobox';
 import { EgressIcon } from './EgressIcon';
 import { Switch } from './Switch';
@@ -514,8 +515,16 @@ export const ProviderModelsDialog: React.FC<{
     });
 
   const handleDelete = async (mid: string) => {
+    let warning: string | undefined;
+    try {
+      const res = await opencodeApi.modelReferences(providerId, mid);
+      warning = deleteModelReferenceWarning(res.references || [], t);
+    } catch {
+      /* the reference read is advisory — a failed read never blocks the delete */
+    }
     const ok = await confirmDialog({
       title: t('op.pmDeleteConfirm', { id: mid }),
+      description: warning,
       danger: true,
       confirmLabel: t('common.delete'),
     });

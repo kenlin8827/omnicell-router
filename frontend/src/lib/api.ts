@@ -10426,6 +10426,16 @@ export interface OpenCodeModelView {
   source: string;
 }
 
+/** Where a maintained model id is still referenced by config (mirrors
+ *  backend opencode/model-references.ts). Advisory delete-confirm warning. */
+export type ModelReference =
+  | { kind: 'tier'; tier: string; pattern: string }
+  | { kind: 'combo'; comboId: string }
+  | { kind: 'apiKey'; keyId: string; keyName: string; mode: 'allow' | 'deny' }
+  | { kind: 'judge' }
+  | { kind: 'defaultModel'; field: string }
+  | { kind: 'systemone' };
+
 // -- Bound credential store — mirrors backend credentials/types.ts + factory.ts.
 // Backend serves machine-readable codes ONLY; all user-visible copy lives in i18n.
 
@@ -12202,6 +12212,14 @@ export const opencodeApi = {
       await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
         method: 'DELETE',
       })
+    );
+  },
+
+  /** Config references to one maintained model — the delete confirmation's
+   *  warning list (advisory; the delete route never blocks on it). */
+  async modelReferences(id: string, modelId: string): Promise<{ status: string; model: string; references: ModelReference[] }> {
+    return ocJson(
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}/references`)
     );
   },
 

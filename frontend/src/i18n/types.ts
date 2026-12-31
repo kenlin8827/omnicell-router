@@ -1036,6 +1036,15 @@ export interface TranslationDict {
     pmAddTitle: string;
     pmEditTitle: string;
     pmDeleteConfirm: string;
+    pmDeleteRefApiKeyAllow: string;
+    pmDeleteRefApiKeyDeny: string;
+    pmDeleteRefCombo: string;
+    pmDeleteRefDefaultModel: string;
+    pmDeleteRefJudge: string;
+    pmDeleteRefSystemone: string;
+    pmDeleteRefTier: string;
+    pmDeleteRefsIntro: string;
+    pmDeleted: string;
     pmPattern: string;
     pmPatternShort: string;
     pmPullSection: string;
