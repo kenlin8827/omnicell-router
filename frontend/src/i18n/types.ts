@@ -705,7 +705,8 @@ export interface TranslationDict {
     membershipManualHint: string;
     switchToManualTitle: string;
     switchToManualDesc: string;
-    switchToManualOverwrite: string;
+    /** Switch-to-manual confirm when no saved member list exists (rung ends up empty). */
+    switchToManualEmpty: string;
     switchToAutoTitle: string;
     switchToAutoDesc: string;
     switchedToManual: string;
@@ -730,8 +731,6 @@ export interface TranslationDict {
     autoExcluded: string;
     autoReasonLocal: string;
     autoReasonExclude: string;
-    autoReasonNoTools: string;
-    autoReasonDeprecated: string;
     autoReasonSystemone: string;
     autoReasonConfigTierOther: string;
     autoNoteWindow: string;
@@ -740,6 +739,33 @@ export interface TranslationDict {
     autoNotePriceUnknown: string;
     autoNotePriceUnknownShort: string;
     autoNoteConfigTier: string;
+    autoNotePriceLabel: string;
+    autoNoteLabelSkip: string;
+    autoNoteLabelsUnavailable: string;
+    autoNoteLabelsUnavailableShort: string;
+    priceLabelsBtn: string;
+    priceLabelsTitle: string;
+    priceLabelsHint: string;
+    priceLabelFree: string;
+    priceLabelUnknown: string;
+    priceLabelEconomy: string;
+    priceLabelStandard: string;
+    priceLabelFlagship: string;
+    priceLabelFreeRule: string;
+    priceLabelUnknownRule: string;
+    priceLabelOpenTop: string;
+    priceLabelsOrderError: string;
+    priceLabelName: string;
+    priceLabelMaxInput: string;
+    priceLabelAnd: string;
+    priceLabelMaxOutput: string;
+    priceLabelAdd: string;
+    priceLabelRemove: string;
+    priceLabelTierMapping: string;
+    priceLabelTierEmpty: string;
+    priceLabelAddToTier: string;
+    priceLabelsRestore: string;
+    priceLabelsSaved: string;
     addedToExcludeAuto: string;
     removedFromExcludeAuto: string;
     chipLocateHint: string;
@@ -748,25 +774,26 @@ export interface TranslationDict {
     matrixSearch: string;
     matrixEmpty: string;
     matrixFilterAll: string;
-    matrixFilterOverlap: string;
-    matrixFilterUnpooled: string;
-    matrixRank: string;
+    matrixFilterAuto: string;
+    matrixFilterManual: string;
+    matrixFilterUnassigned: string;
+    matrixColStatus: string;
     diffVsPrev: string;
     diffVsPrevSame: string;
     diffVsPrevHint: string;
     matrixDiffFocus: string;
     matrixFocusHint: string;
     matrixFocusClear: string;
-    unpooledTitle: string;
-    unpooledHint: string;
-    unpooledEmpty: string;
-    joinUnpooled: string;
-    joinUnpooledTo: string;
-    joinUnpooledHint: string;
-    joinTargetLabel: string;
-    joinNeedManual: string;
-    joinBusyEdit: string;
-    joinedUnpooled: string;
+    assignHint: string;
+    assignLockedExclude: string;
+    assignLockedRule: string;
+    assignLockedCombo: string;
+    assignRestore: string;
+    assignRestoreHint: string;
+    assignBusyEdit: string;
+    assignAdded: string;
+    assignRemoved: string;
+    assignRestored: string;
   };
   op: {
     title: string;
@@ -1313,6 +1340,7 @@ export interface TranslationDict {
     showInCatalog: string;
     /** Row badge for a model hidden from the catalog. */
     hiddenBadge: string;
+    priceLabelHint: string;
     /** Toast after toggling the hide flag (the pool is rebuilt at boot). */
     hiddenToast: string;
     shownToast: string;
@@ -1322,6 +1350,7 @@ export interface TranslationDict {
     badgeTemperature: string;
     /** Kind filter label ("All Kinds"). */
     filterAllTypes: string;
+    filterAllLabels: string;
     /** Capability facet: chip tooltip with the number of models declaring it. */
     capHint: string;
     /** Capability facet: the label of the switch that keeps undeclared rows. */

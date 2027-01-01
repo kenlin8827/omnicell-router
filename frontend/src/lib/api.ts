@@ -1,4 +1,5 @@
 import type { Lang } from '../i18n/types';
+import type { PriceLabel } from './defaults';
 import type { ReasoningEffort } from './effort';
 import type { SelectionStrategy } from './selection';
 
@@ -2452,7 +2453,7 @@ export interface TierPoolModel {
   outputPrice?: number;
   healthy: boolean;
   weight: number;
-  reason?: { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] };
+  reason?: { admitted: boolean; excludeReason?: string; priceLabel?: string; notes: string[]; tiers: string[] };
 }
 
 export interface TierPoolInfo {
@@ -2464,7 +2465,7 @@ export interface TierPoolsResponse {
   status: string;
   pools: Record<string, TierPoolInfo>;
   membershipModes?: Record<string, 'auto' | 'manual'>;
-  autoVerdicts?: { id: string; admitted: boolean; excludeReason?: string; tiers: string[]; notes: string[] }[];
+  autoVerdicts?: { id: string; admitted: boolean; excludeReason?: string; priceLabel?: string; tiers: string[]; notes: string[] }[];
   /** resolved member lists (post-sanitize) — the routing source of truth */
   members?: Record<string, TierMemberRule[]>;
 }
@@ -6710,6 +6711,8 @@ export const api = {
     return res.json();
   },
 
+  /** Flips one rung's membership mode. Never writes members: a list already on
+   *  disk becomes that rung's manual list, an absent one leaves the rung empty. */
   async setTierMembershipMode(tier: string, mode: 'auto' | 'manual'): Promise<{ status: string; tier: string; membershipMode: 'auto' | 'manual'; membershipModes?: Record<string, 'auto' | 'manual'>; tiers?: unknown }> {
     const res = await fetch('/api/admin/tiers/membership-mode', {
       method: 'POST',
@@ -10771,6 +10774,8 @@ export interface OpenCodeModelView {
   disabled?: boolean;
   /** provider-level operator takedown: listed (aggregate) but not routable */
   providerDisabled?: boolean;
+  /** Price label under the saved `tiers.priceLabels` table (backend-computed). */
+  priceLabel?: string;
   source: string;
 }
 
@@ -12201,6 +12206,7 @@ export const opencodeApi = {
     source: string;
     total: number;
     models: OpenCodeModelView[];
+    priceLabels?: PriceLabel[];
   }> {
     const qs = new URLSearchParams();
     if (params?.provider) qs.set('provider', params.provider);

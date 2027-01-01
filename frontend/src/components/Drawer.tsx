@@ -100,7 +100,9 @@ export const Drawer: React.FC<DrawerProps> = ({
           flexDirection: 'column',
           animation: 'ocr-slide-in-right 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
           boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.28)',
-          background: 'var(--card-bg)',
+          // `--card-bg` is translucent; the page behind would ghost through a
+          // full-height drawer. Stack it over the opaque page ground.
+          background: 'linear-gradient(var(--card-bg), var(--card-bg)), var(--bg)',
         }}
       >
         {/* Header */}

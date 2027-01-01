@@ -1,29 +1,79 @@
 import React, { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
-import { Combobox } from '../../components/Combobox';
+import { Check, RefreshCw, Search } from 'lucide-react';
 import { ScrollTable } from '../../components/ScrollTable';
 import { useI18n } from '../../i18n/I18nContext';
 import { TierModelMark } from './TierModelMark';
 import { ProviderChip } from '../../components/ProviderChip';
 import { modelRefParts } from '../../lib/model-options';
+import { memberRuleMatch } from '../../lib/glob';
 import {
   BOARD_TIERS,
-  matrixRows,
-  unpooledIds,
+  assignmentStatus,
+  membershipOf,
+  overrideKeyOf,
+  rankInPool,
+  type AssignmentStatus,
   type BoardTier,
   type PoolLike,
 } from '../../lib/tier-board';
+import type { PriceLabel } from '../../lib/defaults';
+import { autoReasonTip } from './auto-verdict-text';
 import { ICON_SIZE } from '../../lib/icon-size';
 
-export type MatrixFilter = 'all' | 'overlap' | 'unpooled';
+export type MatrixFilter = 'all' | AssignmentStatus;
 
+const FILTERS: MatrixFilter[] = ['all', 'auto', 'manual', 'unassigned'];
+const FILTER_KEY: Record<MatrixFilter, string> = {
+  all: 'tierPolicy.matrixFilterAll',
+  auto: 'tierPolicy.matrixFilterAuto',
+  manual: 'tierPolicy.matrixFilterManual',
+  unassigned: 'tierPolicy.matrixFilterUnassigned',
+};
+
+interface AssignmentRow {
+  id: string;
+  /** Live pool membership per rung — what the ticks show. */
+  member: Record<BoardTier, boolean>;
+  status: AssignmentStatus;
+  /** A `tiers.overrides` entry pins this model's auto rungs by hand. */
+  overridden: boolean;
+  /** In the global denylist: no toggle can put it in a pool. */
+  denied: boolean;
+  /** Manual rungs where only a glob / combo rule claims the model: the
+   *  claiming pattern, or null when it comes from a `combo:` reference. */
+  locked: Partial<Record<BoardTier, string | null>>;
+  /** Why the auto policy did (or did not) assign it — the status tooltip. */
+  tip: string;
+}
+
+/**
+ * One row per registered model: what the auto policy assigned, and a tick per
+ * rung to assign it by hand. A tick saves immediately — an AUTO rung writes
+ * `tiers.overrides` (that model's auto rungs become exactly the ticked ones),
+ * a MANUAL rung adds / removes an exact-id rule in its member list.
+ */
 export const TierMembershipMatrix: React.FC<{
   modelIds: string[];
+  /** LIVE pools — the single source of what routing uses. */
   pools: Partial<Record<BoardTier, PoolLike>>;
+  modes: Record<BoardTier, 'auto' | 'manual'>;
+  /** `tiers.overrides` as on disk: exact id → auto rungs. */
+  overrides: Record<string, BoardTier[]>;
+  /** Global denylist patterns (`tiers.exclude`). */
   excludedIds: string[];
-  manualTiers: BoardTier[];
-  joiningId: string | null;
-  onJoin: (modelId: string, tier: BoardTier) => void;
+  /** Auto-policy verdicts (live) — the "why" behind an automatic assignment. */
+  verdicts: { id: string; admitted: boolean; excludeReason?: string; notes: string[] }[];
+  labels: readonly PriceLabel[];
+  /** Committed member patterns per rung (lock detection in manual rungs). */
+  memberPatterns: Record<BoardTier, string[]>;
+  /** Model whose row is saving; every tick waits for it (no lost updates). */
+  busyId: string | null;
+  onToggle: (modelId: string, tier: BoardTier, next: boolean) => void;
+  onRestore: (modelId: string) => void;
+  /** Re-run the auto policy over fresh catalog facts (rebuilds the direct
+   *  pool). Always provided — the button must not vanish on a mode flip. */
+  onRecompute?: () => void;
+  recomputing?: boolean;
   /** Catalog fetch finished. Until then an empty id list is "still loading". */
   catalogReady?: boolean;
   logoMap?: Record<string, string>;
@@ -32,8 +82,6 @@ export const TierMembershipMatrix: React.FC<{
    *  with the name and the id rides the hover title — the same rule the model
    *  pickers follow. Absent (or no entry) → id inline, unchanged. */
   modelNames?: Record<string, string>;
-  /** Drawer chrome already carries the title and the standing hint. */
-  embedded?: boolean;
   initialFilter?: MatrixFilter;
   focusIds?: string[];
   focusLabel?: string;
@@ -41,14 +89,20 @@ export const TierMembershipMatrix: React.FC<{
 }> = ({
   modelIds,
   pools,
+  modes,
+  overrides,
   excludedIds,
-  manualTiers,
-  joiningId,
-  onJoin,
+  verdicts,
+  labels,
+  memberPatterns,
+  busyId,
+  onToggle,
+  onRestore,
+  onRecompute,
+  recomputing = false,
   catalogReady = true,
   logoMap = {},
   modelNames = {},
-  embedded = false,
   initialFilter = 'all',
   focusIds,
   focusLabel,
@@ -57,13 +111,56 @@ export const TierMembershipMatrix: React.FC<{
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<MatrixFilter>(initialFilter);
-  const [joinTier, setJoinTier] = useState<BoardTier | ''>(manualTiers[0] ?? '');
 
-  const rows = useMemo(() => matrixRows(modelIds, pools), [modelIds, pools]);
-  const unpooled = useMemo(
-    () => unpooledIds(modelIds, pools, excludedIds),
-    [modelIds, pools, excludedIds],
-  );
+  const rows = useMemo<AssignmentRow[]>(() => {
+    const verdictById = new Map(verdicts.map((v) => [v.id, v]));
+    const autoTiers = BOARD_TIERS.filter((tier) => modes[tier] === 'auto');
+    // Member rules evaluate exactly as the backend does: a no-wildcard pattern
+    // that names a registered full id is an exact pin, anything else is a
+    // substring match, and `combo:` refs never match a bare id.
+    const registered = new Set(modelIds.map((x) => x.trim().toLowerCase()));
+    const seen = new Set<string>();
+    const out: AssignmentRow[] = [];
+    for (const id of modelIds) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const member = {} as Record<BoardTier, boolean>;
+      for (const tier of BOARD_TIERS) member[tier] = rankInPool(pools[tier], id) !== undefined;
+      // The denylist is unconditional — the backend matches it as a plain glob
+      // (no exact pin), which is `memberRuleMatch` with nothing registered.
+      const denied = excludedIds.some((pattern) => memberRuleMatch(pattern, id, () => false))
+        || BOARD_TIERS.some((tier) => pools[tier]?.excluded?.some((e) => e.id === id));
+      const overridden = !denied && overrideKeyOf(overrides, id) !== undefined;
+      const locked: Partial<Record<BoardTier, string | null>> = {};
+      if (!denied) {
+        for (const tier of BOARD_TIERS) {
+          if (modes[tier] !== 'manual' || !member[tier]) continue;
+          const patterns = memberPatterns[tier] ?? [];
+          if (patterns.some((p) => p.toLowerCase() === id.toLowerCase())) continue;
+          locked[tier] = patterns.find((p) => memberRuleMatch(p, id, (x) => registered.has(x.trim().toLowerCase()))) ?? null;
+        }
+      }
+      out.push({
+        id,
+        member,
+        denied,
+        overridden,
+        locked,
+        status: denied ? 'unassigned' : assignmentStatus(membershipOf(id, pools), autoTiers, overridden),
+        // The "why" rides the tooltip only: inline it wrapped the status column
+        // onto a second line for every long reason.
+        tip: autoReasonTip(t, labels, verdictById.get(id)),
+      });
+    }
+    out.sort((a, b) => a.id.localeCompare(b.id));
+    return out;
+  }, [modelIds, pools, modes, overrides, excludedIds, verdicts, labels, memberPatterns, t]);
+
+  const counts = useMemo(() => {
+    const out: Record<MatrixFilter, number> = { all: rows.length, auto: 0, manual: 0, unassigned: 0 };
+    for (const row of rows) out[row.status] += 1;
+    return out;
+  }, [rows]);
   const focusSet = useMemo(
     () => (focusIds && focusIds.length > 0 ? new Set(focusIds) : null),
     [focusIds],
@@ -75,70 +172,63 @@ export const TierMembershipMatrix: React.FC<{
       // Search matches either spelling — the row shows a name but the id is
       // still what a user pastes from a log.
       if (q && !row.id.toLowerCase().includes(q) && !(modelNames[row.id] ?? '').toLowerCase().includes(q)) return false;
-      if (filter === 'overlap') return row.tiers.length > 1;
-      return true;
+      return filter === 'all' || row.status === filter;
     });
   }, [rows, query, filter, focusSet, modelNames]);
 
-  const unpooledVisible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q
-      ? unpooled.filter((id) => id.toLowerCase().includes(q) || (modelNames[id] ?? '').toLowerCase().includes(q))
-      : unpooled;
-  }, [unpooled, query, modelNames]);
-
-  const joinTarget = (manualTiers.includes(joinTier as BoardTier) ? joinTier : manualTiers[0]) as
-    | BoardTier
-    | undefined;
   const tierLabel = (tier: BoardTier) => t(
     tier === 'lite' ? 'tierPolicy.tierLite'
       : tier === 'plus' ? 'tierPolicy.tierPlus'
         : tier === 'pro' ? 'tierPolicy.tierPro'
           : 'tierPolicy.tierUltra',
   );
+  const busy = busyId !== null;
+  const showAction = rows.some((row) => row.overridden);
   const emptyText = !catalogReady
     ? t('common.loading')
     : modelIds.length === 0
       ? t('tierPolicy.autoEmptyNoModels')
       : t('tierPolicy.matrixEmpty');
-  // Unpooled rows belong to the unpooled tab's own list: there the table would
-  // just mirror the list underneath it (four blank rung columns), so the table
-  // and the list are mutually exclusive views instead of two stacked copies.
-  const unpooledView = filter === 'unpooled';
   const columns = [
     { key: 'model', label: t('tierPolicy.colModel') },
+    { key: 'status', label: t('tierPolicy.matrixColStatus'), width: 190 },
     ...BOARD_TIERS.map((tier) => ({
       key: tier,
-      label: tierLabel(tier),
+      label: (
+        // The full tier name ("Ultra · 顶级") is wider than a tick column, so
+        // the id carries the header and the name rides the tooltip.
+        <span className="tiers-matrix-rung" data-tip={tierLabel(tier)}>
+          {tier}
+          <small>{t(modes[tier] === 'auto' ? 'tierPolicy.membershipAuto' : 'tierPolicy.membershipManual')}</small>
+        </span>
+      ),
       align: 'center' as const,
-      width: 96,
+      width: 92,
     })),
+    ...(showAction ? [{ key: 'action', label: '', width: 108, align: 'right' as const }] : []),
   ];
 
   return (
     <section
-      className={embedded ? 'tiers-matrix tiers-matrix-embedded' : 'tiers-matrix'}
+      className="tiers-matrix tiers-matrix-embedded"
       id="tiers-matrix"
       data-testid="tiers-matrix"
     >
       <div className="tiers-matrix-head">
-        {!embedded && (
-          <div className="tiers-matrix-title">
-            <strong>{t('tierPolicy.matrixTitle')}</strong>
-            <span>{t('tierPolicy.matrixHint')}</span>
-          </div>
-        )}
         <div className="tiers-matrix-tools">
           <div className="tiers-matrix-filters" role="tablist" aria-label={t('tierPolicy.matrixTitle')}>
-            <button type="button" className={filter === 'all' ? 'btn btn-primary' : 'btn'} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-              {t('tierPolicy.matrixFilterAll')}
-            </button>
-            <button type="button" className={filter === 'overlap' ? 'btn btn-primary' : 'btn'} aria-pressed={filter === 'overlap'} onClick={() => setFilter('overlap')}>
-              {t('tierPolicy.matrixFilterOverlap')}
-            </button>
-            <button type="button" className={filter === 'unpooled' ? 'btn btn-primary' : 'btn'} aria-pressed={filter === 'unpooled'} onClick={() => setFilter('unpooled')}>
-              {t('tierPolicy.matrixFilterUnpooled')}
-            </button>
+            {FILTERS.map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={filter === f ? 'btn btn-primary' : 'btn'}
+                aria-pressed={filter === f}
+                onClick={() => setFilter(f)}
+              >
+                {t(FILTER_KEY[f])}
+                <span className="chip-count" aria-hidden>{counts[f]}</span>
+              </button>
+            ))}
           </div>
           <label className="tiers-matrix-search">
             <Search
@@ -152,10 +242,22 @@ export const TierMembershipMatrix: React.FC<{
               placeholder={t('tierPolicy.matrixSearch')}
             />
           </label>
+          {onRecompute && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || recomputing}
+              data-tip={t('tierPolicy.recomputeHint')}
+              onClick={onRecompute}
+            >
+              <RefreshCw size={ICON_SIZE['sm']} />
+              <span>{t('tierPolicy.recomputeBtn')}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {!unpooledView && focusSet && (
+      {focusSet && (
         <div className="tiers-matrix-focus">
           <span>{focusLabel || t('tierPolicy.matrixFocusHint', { n: focusSet.size })}</span>
           {onClearFocus && (
@@ -166,98 +268,75 @@ export const TierMembershipMatrix: React.FC<{
         </div>
       )}
 
-      {!unpooledView && (
-        <div className="tiers-matrix-scroll">
-          <ScrollTable
-            maxHeight={embedded ? 520 : 420}
-            minWidth={560}
-            empty={emptyText}
-            columns={columns}
-          >
-            {visible.map((row) => {
-              const dn = modelNames[row.id];
-              const parts = modelRefParts(row.id);
-              return (
+      <div className="tiers-matrix-scroll">
+        <ScrollTable maxHeight={520} minWidth={620} empty={emptyText} columns={columns}>
+          {visible.map((row) => {
+            const dn = modelNames[row.id];
+            const parts = modelRefParts(row.id);
+            const rowName = dn ?? parts.model;
+            return (
               <tr key={row.id}>
                 <td>
                   <div className="tiers-matrix-id" data-tip={row.id}>
                     <TierModelMark id={row.id} name={dn} logoMap={logoMap} size={18} />
-                    <span>{dn ?? parts.model}</span>
+                    <span>{rowName}</span>
                     {parts.provider && <ProviderChip ns={parts.provider} />}
                   </div>
                 </td>
-                {BOARD_TIERS.map((tier) => (
-                  <td key={tier} className="tiers-matrix-rank">
-                    {row.ranks[tier] != null ? t('tierPolicy.matrixRank', { n: row.ranks[tier]! }) : null}
+                <td>
+                  <span className={`tiers-matrix-status is-${row.status}`} data-tip={row.tip || undefined}>
+                    {t(FILTER_KEY[row.status])}
+                  </span>
+                </td>
+                {BOARD_TIERS.map((tier) => {
+                  const on = row.member[tier];
+                  const lockedBy = row.locked[tier];
+                  const isLocked = lockedBy !== undefined;
+                  const disabled = busy || row.denied || isLocked;
+                  const tip = row.denied
+                    ? t('tierPolicy.assignLockedExclude')
+                    : lockedBy
+                      ? t('tierPolicy.assignLockedRule', { pattern: lockedBy })
+                      : isLocked
+                        ? t('tierPolicy.assignLockedCombo')
+                        : t('tierPolicy.assignHint');
+                  return (
+                    <td key={tier} className="tiers-matrix-cell">
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={on}
+                        aria-label={`${rowName} → ${tierLabel(tier)}`}
+                        className={on ? 'tiers-matrix-toggle is-on' : 'tiers-matrix-toggle'}
+                        disabled={disabled}
+                        data-tip={tip}
+                        onClick={() => onToggle(row.id, tier, !on)}
+                      >
+                        {on && <Check size={ICON_SIZE['sm']} strokeWidth={3} />}
+                      </button>
+                    </td>
+                  );
+                })}
+                {showAction && (
+                  <td className="tiers-matrix-action">
+                    {row.overridden && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        data-tip={t('tierPolicy.assignRestoreHint')}
+                        onClick={() => onRestore(row.id)}
+                      >
+                        {t('tierPolicy.assignRestore')}
+                      </button>
+                    )}
                   </td>
-                ))}
-              </tr>
-              );
-            })}
-          </ScrollTable>
-        </div>
-      )}
-
-      {unpooledView && (
-        <div className="tiers-unpooled">
-          <div className="tiers-unpooled-head">
-            <div className="tiers-unpooled-copy">
-              <div className="tiers-unpooled-title">
-                {t('tierPolicy.unpooledTitle', { n: unpooled.length })}
-              </div>
-              <div className="tiers-unpooled-hint">
-                {manualTiers.length === 0 ? t('tierPolicy.joinNeedManual') : t('tierPolicy.unpooledHint')}
-              </div>
-            </div>
-            {manualTiers.length > 1 && joinTarget && (
-              <div className="tiers-unpooled-target">
-                <span>{t('tierPolicy.joinTargetLabel')}</span>
-                <Combobox
-                  value={joinTarget}
-                  onChange={(v) => setJoinTier(v as BoardTier)}
-                  options={manualTiers.map((tier) => ({
-                    value: tier,
-                    label: tierLabel(tier),
-                  }))}
-                  style={{ width: 160, fontSize: 'var(--text-sm)' }}
-                />
-              </div>
-            )}
-          </div>
-          {!catalogReady || modelIds.length === 0 ? (
-            <div className="tiers-unpooled-empty">{emptyText}</div>
-          ) : unpooled.length === 0 ? (
-            <div className="tiers-unpooled-empty">{t('tierPolicy.unpooledEmpty')}</div>
-          ) : unpooledVisible.length === 0 ? (
-            <div className="tiers-unpooled-empty">{t('tierPolicy.matrixEmpty')}</div>
-          ) : (
-            unpooledVisible.map((id) => {
-              const dn = modelNames[id];
-              const parts = modelRefParts(id);
-              return (
-              <div key={id} className="tiers-unpooled-row">
-                <TierModelMark id={id} name={dn} logoMap={logoMap} size={18} />
-                <span className="tiers-unpooled-id" data-tip={id}>{dn ?? parts.model}</span>
-                {parts.provider && <ProviderChip ns={parts.provider} />}
-                {manualTiers.length > 0 && joinTarget && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    data-tip={t('tierPolicy.joinUnpooledHint')}
-                    disabled={joiningId !== null}
-                    onClick={() => onJoin(id, joinTarget)}
-                  >
-                    {manualTiers.length === 1
-                      ? t('tierPolicy.joinUnpooledTo', { tier: tierLabel(joinTarget) })
-                      : t('tierPolicy.joinUnpooled')}
-                  </button>
                 )}
-              </div>
-              );
-            })
-          )}
-        </div>
-      )}
+              </tr>
+            );
+          })}
+        </ScrollTable>
+      </div>
     </section>
   );
 };
