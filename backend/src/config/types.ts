@@ -372,6 +372,19 @@ export interface TierMemberRule {
 
 export type TierMembershipMode = 'auto' | 'manual';
 
+/**
+ * One price-range label (ADR-0003 §2). Bounds are USD per 1M tokens,
+ * inclusive; an absent bound does not constrain. A model matches when BOTH
+ * its input and output rates fit. `name` is the operator's display name;
+ * factory ids render a localized name when it is absent.
+ */
+export interface PriceLabel {
+  id: string;
+  name?: string;
+  maxInput?: number;
+  maxOutput?: number;
+}
+
 export interface TierPolicy {
   /**
    * This rung's membership MODE (ADR-0003). `manual` = `members` is the only
@@ -381,6 +394,13 @@ export interface TierPolicy {
   membershipMode?: TierMembershipMode;
   /** Manual-mode member list. Auto membership ignores this and does not rewrite it. */
   members?: TierMemberRule[];
+  /**
+   * Auto-mode price-label admission for THIS rung (ADR-0003 §2): ordered
+   * label ids; a model joins only when its price label is listed, and the
+   * list order is the rung's chain preference. Absent = the factory table
+   * (`DEFAULT_TIER_PRICE_LABELS`). Ignored while the rung is manual.
+   */
+  autoPriceLabels?: string[];
   selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // primary-pick strategy (see ProviderRegistry.pickPrimary)
 }
 
@@ -399,6 +419,25 @@ export interface TiersConfig {
    * backend merges `tiers` by whole-object replacement).
    */
   exclude?: string[];
+  /**
+   * Price-range labels the auto policy assigns (ADR-0003 §2), cheapest first;
+   * both bounds `maxInput`/`maxOutput` must relax row by row (an omitted bound
+   * counts as unbounded; a save that tightens a later row is rejected), the
+   * first matching row wins and the LAST entry is the open top range. The
+   * fixed `free` / `unknown` labels are implicit and never listed. Absent =
+   * the factory table (`DEFAULT_PRICE_LABELS`).
+   */
+  priceLabels?: PriceLabel[];
+  /**
+   * Per-model manual assignment for AUTO rungs (exact model id → the rungs it
+   * joins, case-insensitive id). An entry REPLACES the declared policy for
+   * that one model: it joins exactly the listed rungs — no local / systemone /
+   * tools / deprecated veto, no configTier pin, no capability floor, no price
+   * label. `exclude` still wins. `[]` = in no auto rung; an absent id = back
+   * to the policy. Manual rungs ignore this (their `members` list is the only
+   * source).
+   */
+  overrides?: Record<string, TierLevel[]>;
   lite?: TierPolicy;
   plus?: TierPolicy;
   pro?: TierPolicy;

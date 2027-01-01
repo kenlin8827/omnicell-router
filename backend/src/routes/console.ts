@@ -3502,10 +3502,10 @@ export function registerConsoleRoutes(
   // without a restart.
   const autoReasonById = (policies: any) => {
     const decision = registry.previewAutoDecision(policies);
-    const map = new Map<string, { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] }>();
+    const map = new Map<string, { admitted: boolean; excludeReason?: string; priceLabel: string; notes: string[]; tiers: string[] }>();
     if (!decision) return map;
     for (const row of decision.verdicts) {
-      map.set(row.id, { admitted: row.admitted, excludeReason: row.excludeReason, notes: row.notes, tiers: row.tiers });
+      map.set(row.id, { admitted: row.admitted, excludeReason: row.excludeReason, priceLabel: row.priceLabel, notes: row.notes, tiers: row.tiers });
     }
     return map;
   };
@@ -3707,10 +3707,10 @@ export function registerConsoleRoutes(
   };
   app.post('/api/admin/tiers/check', handleTiersCheck);
 
-  // Switch ONE rung's membership mode. auto → manual freezes THAT rung's
-  // CURRENT live pool snapshot into exact-id members; manual → auto leaves
-  // disk members dormant. Other rungs keep their own mode. Neither path
-  // invents combo refs.
+  // Switch ONE rung's membership mode. The switch NEVER writes members: a
+  // dormant list on disk becomes that rung's manual list verbatim, a rung
+  // without one is empty until the membership table ticks models into it;
+  // manual → auto leaves disk members dormant. Other rungs keep their own mode.
   app.post('/api/admin/tiers/membership-mode', async (req: any, reply: any) => {
     const body = req.body as { tier?: unknown; mode?: unknown };
     const tier = body?.tier;
@@ -3722,18 +3722,7 @@ export function registerConsoleRoutes(
       return reply.status(400).send({ success: false, message: 'mode must be auto or manual' });
     }
     const current = materializeTiersForMutation(loadConfig().tiers);
-    const next = { ...current };
-    const policy = { ...(current[tier] ?? {}) };
-    if (mode === 'manual') {
-      const { pool } = registry.resolveTierPool(tier);
-      next[tier] = {
-        ...policy,
-        membershipMode: 'manual',
-        members: pool.map(({ model, weight }) => ({ pattern: model.id, weight })),
-      };
-    } else {
-      next[tier] = { ...policy, membershipMode: 'auto' };
-    }
+    const next = { ...current, [tier]: { ...(current[tier] ?? {}), membershipMode: mode } };
     const result = saveConfig({ tiers: next });
     if (!result.success) return reply.status(400).send(result);
     registry.applyCombos(loadConfig().combos);
@@ -4477,6 +4466,10 @@ export function registerConsoleRoutes(
         return models && typeof models === 'object' ? models : {};
       };
       const unified = await catalogRepository.list();
+      // Price labels come from the saved tiers config so the /models page shows
+      // the same dynamic classification the auto tier policy uses.
+      const { priceLabelOf, resolvePriceLabels } = await import('../providers/price-labels.js');
+      const priceLabels = resolvePriceLabels(loadConfig().tiers);
       // The AGGREGATE is the base: it is the only source that carries the whole
       // fact set per model (`type`, `modalities`, cost, overrides), and it is
       // keyed by the BARE def id. Registrations cannot be the base — their id is
@@ -4503,11 +4496,12 @@ export function registerConsoleRoutes(
               // (aggregate truth), but the badge says it cannot route.
               providerDisabled: takedowns.isDisabled(p.id),
               maintained: Object.prototype.hasOwnProperty.call(defs, m.id),
+              priceLabel: priceLabelOf({ pricing: m.cost }, priceLabels),
             }))
             .filter((m) => !maintainedOnly || m.maintained)
             .filter((m) => !typeFilter || (m.type ?? 'chat') === typeFilter);
         });
-      return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models };
+      return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models, priceLabels };
     },
 
     create: async (req: any, reply: any) => {

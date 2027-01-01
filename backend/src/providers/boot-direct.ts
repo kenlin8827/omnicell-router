@@ -836,7 +836,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
   // substring patterns. Auto rules are already exact ids.
   const manualTiers = markExactFullIds(expanded.tiers, (id) => registeredLower.has(id.toLowerCase()));
   const autoTiers = hasAnyAutoTier(cfgTiers)
-    ? autoMembersToRules(computeAutoTierMembership(models, (m) => lookupCatalogFacts(catalogFacts, m), cfgTiers.exclude))
+    ? autoMembersToRules(computeAutoTierMembership(models, (m) => lookupCatalogFacts(catalogFacts, m), cfgTiers))
     : manualTiers;
   const resolved = {
     dead: expanded.dead.filter((d) => !isAutoTier(cfgTiers, d.tier)),

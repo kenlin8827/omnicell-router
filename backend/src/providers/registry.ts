@@ -863,7 +863,7 @@ export class ProviderRegistry {
       computeAutoTierMembership(
         this.models.values(),
         (model) => lookupCatalogFacts(this.catalogFacts, model),
-        resolved.exclude,
+        resolved,
       ),
     );
     return { dead: manual.dead, tiers: overlayMembershipRules(resolved, manual.tiers, auto) };
@@ -889,7 +889,7 @@ export class ProviderRegistry {
     return computeAutoTierMembership(
       this.models.values(),
       (model) => lookupCatalogFacts(this.catalogFacts, model),
-      policies?.exclude,
+      policies,
     );
   }
 
@@ -906,7 +906,7 @@ export class ProviderRegistry {
       ? computeAutoTierMembership(
           this.models.values(),
           (model) => lookupCatalogFacts(this.catalogFacts, model),
-          policies.exclude,
+          policies,
         )
       : null;
     const fingerprint = MEMBER_TIER_ORDER.map((tier) =>
@@ -1544,8 +1544,9 @@ export class ProviderRegistry {
    * rule weight (desc) then member-list order; entries carry the claiming
    * rule's weight (default 1). `'unclassified'` is the diagnostic fourth state:
    * models claimed by NO tier (it is never hidden by the denylist — the
-   * console must show it for the unpooled view / one-click join). A model is
-   * in this view exactly when its home tier is undefined.
+   * console's membership table lists it under the "unassigned" filter, where a
+   * tick assigns it by hand). A model is in this view exactly when its home
+   * tier is undefined.
    */
   public resolveTierPool(
     tier: PoolMembership,

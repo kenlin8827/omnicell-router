@@ -6,9 +6,10 @@ import { AUTO_PLUS_MIN_CONTEXT, AUTO_PRO_MIN_CONTEXT } from '../../src/providers
 import { createServer } from '../../src/server.js';
 
 /**
- * Auto membership through the registry commit path: first-boot routing,
- * freeze-to-manual snapshot, exclude/local/window/configTier, pin stay on
- * reorder, and an unchanged fingerprint does not reset the rotation cursor.
+ * Auto membership through the registry commit path: first-boot routing, a
+ * mode switch that writes no members, exclude/local/window/configTier, pin
+ * stay on reorder, and an unchanged fingerprint does not reset the rotation
+ * cursor.
  */
 
 const AUTO_TIERS: TiersConfig = {
@@ -30,7 +31,7 @@ const chat = (id: string, extra: Partial<ModelRegistration> = {}): ModelRegistra
   provider: extra.provider ?? 'acme',
   upstreamModel: id.split('/')[1] ?? id,
   autoTier: extra.configTier ? undefined : true,
-  pricing: extra.pricing ?? { input: 1, output: 2, cacheRead: 0 },
+  pricing: extra.pricing ?? { input: 0.2, output: 0.8, cacheRead: 0 },
   contextWindow: extra.contextWindow ?? AUTO_PLUS_MIN_CONTEXT,
   ...extra,
 });
@@ -61,7 +62,7 @@ describe('auto tier membership commit', () => {
     expect(registry.getModelForTier('plus', false).id).toBe('acme/daily');
   });
 
-  it('freezes the live snapshot into exact ids and then ignores later models', () => {
+  it('keeps a manual list of exact ids fixed and ignores later models', () => {
     const first = [chat('acme/a'), chat('acme/b')];
     const registry = makeRegistry(first, AUTO_TIERS);
     const frozen: TiersConfig = { ...MANUAL_SHELLS };
@@ -100,7 +101,7 @@ describe('auto tier membership commit', () => {
     expect(registry.getCandidateModelsForTier('lite', false).map((m) => m.id)).not.toContain('acme/pin');
   });
 
-  it('keeps a pin candidate in its serving pool after a pure price reorder', () => {
+  it('reorders plus candidates by price within one price label after a pure price reorder', () => {
     saveConfig({
       tiers: {
         lite: { membershipMode: 'auto' },
@@ -109,8 +110,10 @@ describe('auto tier membership commit', () => {
         ultra: { membershipMode: 'auto' },
       },
     });
-    const cheap = chat('acme/cheap', { pricing: { input: 0.2, output: 0.4, cacheRead: 0 }, contextWindow: AUTO_PRO_MIN_CONTEXT, supportedReasoningEfforts: ['high'] });
-    const dear = chat('acme/dear', { pricing: { input: 9, output: 18, cacheRead: 0 }, contextWindow: AUTO_PRO_MIN_CONTEXT, supportedReasoningEfforts: ['high'] });
+    // Both stay in the `standard` label (input ≤ 3 AND output ≤ 15), the only
+    // range label plus admits besides `economy`.
+    const cheap = chat('acme/cheap', { pricing: { input: 2, output: 10, cacheRead: 0 }, contextWindow: AUTO_PRO_MIN_CONTEXT, supportedReasoningEfforts: ['high'] });
+    const dear = chat('acme/dear', { pricing: { input: 2.5, output: 12, cacheRead: 0 }, contextWindow: AUTO_PRO_MIN_CONTEXT, supportedReasoningEfforts: ['high'] });
     const registry = makeRegistry([cheap, dear], loadConfig().tiers || AUTO_TIERS);
     registry.setCatalogFactsFromProviders([
       {
@@ -124,12 +127,12 @@ describe('auto tier membership commit', () => {
     registry.applyTierConfigNow();
     expect(registry.getCandidateModelsForTier('plus', false).map((m) => m.id)).toContain('acme/dear');
 
-    cheap.pricing = { input: 20, output: 40, cacheRead: 0 };
+    cheap.pricing = { input: 2.8, output: 14, cacheRead: 0 };
     registry.applyTierConfigNow();
     const plus = registry.getCandidateModelsForTier('plus', false).map((m) => m.id);
     expect(plus).toContain('acme/dear');
-    // Same window and reasoning: price is only the tiebreak, so the dearer
-    // model leads after the cheaper one is repriced above it.
+    // Same label, window and reasoning: price is only the tiebreak, so the
+    // dearer model leads after the cheaper one is repriced above it.
     expect(plus[0]).toBe('acme/dear');
   });
 
@@ -143,9 +146,9 @@ describe('auto tier membership commit', () => {
       },
     });
     const models = [
-      chat('acme/m1', { pricing: { input: 1, output: 1, cacheRead: 0 } }),
-      chat('acme/m2', { pricing: { input: 1, output: 1, cacheRead: 0 } }),
-      chat('acme/m3', { pricing: { input: 1, output: 1, cacheRead: 0 } }),
+      chat('acme/m1', { pricing: { input: 0.2, output: 0.8, cacheRead: 0 } }),
+      chat('acme/m2', { pricing: { input: 0.2, output: 0.8, cacheRead: 0 } }),
+      chat('acme/m3', { pricing: { input: 0.2, output: 0.8, cacheRead: 0 } }),
     ];
     const registry = makeRegistry(models, loadConfig().tiers || AUTO_TIERS);
     registry.applyTierConfigNow();
@@ -156,7 +159,7 @@ describe('auto tier membership commit', () => {
     expect(new Set([first, second, third]).size).toBe(3);
   });
 
-  it('POST membership-mode manual freezes only that rung and leaves the others auto', async () => {
+  it('POST membership-mode manual flips only that rung, writes no members, and leaves the others auto', async () => {
     saveConfig({
       tiers: {
         lite: { membershipMode: 'auto' },
@@ -186,18 +189,59 @@ describe('auto tier membership commit', () => {
     const saved = loadConfig().tiers;
     expect(saved?.plus?.membershipMode).toBe('manual');
     expect(saved?.lite?.membershipMode).toBe('auto');
-    expect((saved?.plus?.members ?? []).map((m) => m.pattern).sort()).toEqual(['acme/a', 'acme/b']);
-    expect(saved?.plus?.members?.every((m) => !m.pattern.includes('*'))).toBe(true);
+    // No snapshot: the switch never writes members, so the rung starts empty.
+    expect(saved?.plus?.members ?? []).toEqual([]);
 
     // The route rebuilds the live pool from provider defs; this fixture seeds
     // models in memory instead of the defs book, so re-seed them after the
-    // post-save refresh before asserting the frozen/manual + auto split.
+    // post-save refresh before asserting the manual + auto split.
     registry.registerModel(chat('acme/a'), false);
     registry.registerModel(chat('acme/b'), false);
     registry.registerModel(chat('acme/c'), false);
     registry.applyTierConfigNow();
-    expect(registry.getCandidateModelsForTier('plus', false).map((m) => m.id).sort()).toEqual(['acme/a', 'acme/b']);
+    expect(registry.getCandidateModelsForTier('plus', false)).toHaveLength(0);
     expect(registry.getCandidateModelsForTier('lite', false).map((m) => m.id)).toContain('acme/c');
+  });
+
+  it('POST membership-mode never writes members: a dormant list comes back verbatim, an absent one stays absent', async () => {
+    const curated = [
+      { pattern: 'acme/*', weight: 3, effortMap: { high: 'medium' } },
+      { pattern: 'combo:team' },
+    ];
+    saveConfig({
+      tiers: {
+        lite: { membershipMode: 'manual' },
+        plus: { membershipMode: 'manual', members: curated },
+        pro: { membershipMode: 'manual' },
+        ultra: { membershipMode: 'manual' },
+      },
+    });
+    const config = {
+      ...(loadConfig() as RouterConfig),
+      models: [chat('acme/a'), chat('acme/b')],
+      webAuth: { enabled: false },
+    };
+    const { app, registry } = createServer(config, false);
+    const post = (payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: '/api/admin/tiers/membership-mode', payload });
+
+    // manual → auto leaves the list dormant.
+    expect((await post({ tier: 'plus', mode: 'auto' })).statusCode).toBe(200);
+    expect(loadConfig().tiers?.plus?.members).toEqual(curated);
+
+    const back = await post({ tier: 'plus', mode: 'manual' });
+    expect(back.statusCode).toBe(200);
+    expect(loadConfig().tiers?.plus?.members).toEqual(curated);
+
+    // No list on this rung: the switch must not invent one from the live pool.
+    await post({ tier: 'ultra', mode: 'auto' });
+    expect((await post({ tier: 'ultra', mode: 'manual' })).statusCode).toBe(200);
+    expect(loadConfig().tiers?.ultra?.members ?? []).toEqual([]);
+
+    for (const id of ['acme/a', 'acme/b']) registry.registerModel(chat(id), false);
+    registry.applyTierConfigNow();
+    expect(registry.getCandidateModelsForTier('ultra', false)).toHaveLength(0);
+    expect(registry.getCandidateModelsForTier('plus', false).map((m) => m.id).sort()).toEqual(['acme/a', 'acme/b']);
   });
 
   it('keeps a stamped local model out of auto pools and lets a manual list claim it', () => {

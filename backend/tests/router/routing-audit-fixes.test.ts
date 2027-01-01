@@ -742,12 +742,14 @@ describe('Routing audit self-proved fixes', () => {
     registry.registerModel(
       mkModel('pFlag/pro', 'pFlag', {
         contextWindow: 400_000,
-        pricing: { input: 10, output: 20, cacheRead: 1 },
+        // standard price label: admitted by plus and pro, so its home tier
+        // (first claim, lite→plus→…) is plus while it still serves pro.
+        pricing: { input: 2, output: 10, cacheRead: 1 },
         supportedReasoningEfforts: ['high'],
       }),
     );
     registry.applyTierConfigNow();
-    expect(registry.getModel('pFlag/pro')?.tier).toBe('lite');
+    expect(registry.getModel('pFlag/pro')?.tier).toBe('plus');
     expect(registry.tiersOf(registry.getModel('pFlag/pro')!)).toContain('pro');
 
     const orch = new PipelineOrchestrator(config, registry, new FinOpsTracker());
@@ -757,7 +759,7 @@ describe('Routing audit self-proved fixes', () => {
     expect(r1.modelUsed).toBe('pFlag/pro');
     expect(orch.getSessionManager().getSession(sid)?.pinnedModel).toBe('pFlag/pro');
 
-    // Turn 2 (cost mode -> modeTier 'lite', costOrder true): must NOT reuse expensive pFlag/pro just because m.tier === 'lite'.
+    // Turn 2 (cost mode -> modeTier 'lite', costOrder true): must NOT reuse expensive pFlag/pro just because m.tier === 'plus'.
     config.routing!.mode = 'cost';
     const r2 = await processIR(
       orch,
@@ -774,7 +776,7 @@ describe('Routing audit self-proved fixes', () => {
     expect(r2.modelUsed).toBe('pCheap/lite');
     expect(orch.getSessionManager().getSession(sid)?.pinnedModel).toBe('pFlag/pro');
 
-    // Turn 3 (quality mode -> modeTier 'pro'): must follow pFlag/pro (live member of pro pool) despite m.tier === 'lite'.
+    // Turn 3 (quality mode -> modeTier 'pro'): must follow pFlag/pro (live member of pro pool) despite m.tier === 'plus'.
     config.routing!.mode = 'quality';
     const r3 = await processIR(
       orch,

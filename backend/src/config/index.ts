@@ -12,6 +12,7 @@ import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
 import { completeTiersForWrite, invalidMembershipModeError, withResolvedMembershipMode } from '../providers/tier-membership-mode.js';
+import { priceLabelOrderError, sanitizeTiersPriceLabels } from '../providers/price-labels.js';
 import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import {
   sanitizeMihomoDnsDirectCountry,
@@ -213,8 +214,10 @@ const DEFAULT_CONFIG: RouterConfig = {
   // empty member shell. defaultConfigYaml() writes this into every brand-new
   // config.yaml and the loadConfig() fallback re-applies it when a file has
   // no `tiers:` section. Auto mode projects that rung from the live universe
-  // and does not write members; switching a rung to manual freezes its
-  // current snapshot. Models stay directly callable by full id.
+  // and does not write members; switching a rung to manual never writes
+  // members either — a saved member list on disk becomes that rung's manual
+  // list verbatim, and a rung without one stays empty until models are ticked
+  // in the membership map. Models stay directly callable by full id.
   tiers: {
     lite: { membershipMode: 'auto' },
     plus: { membershipMode: 'auto' },
@@ -2067,7 +2070,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         // and is resolved as manual empty pools. Otherwise each rung's
         // membershipMode is filled in when omitted. Cloned so a future
         // in-place edit cannot poison the module template.
-        tiers: withResolvedMembershipMode(flat.tiers || structuredClone(DEFAULT_CONFIG.tiers)),
+        tiers: sanitizeTiersPriceLabels(withResolvedMembershipMode(flat.tiers || structuredClone(DEFAULT_CONFIG.tiers))),
         routing: sanitizeRoutingInput(flat.routing),
         fallback: { ...DEFAULT_CONFIG.fallback, ...flat.fallback },
         // Retired judge vendor keys (`provider` / `baseUrl` / `apiKey` — the
@@ -2496,6 +2499,19 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
       rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers) ? rawTiers as TiersConfig : undefined,
     );
     if (modeError) return { success: false, error: modeError };
+    // Price-label lists are normalized at the write boundary too (ADR-0003
+    // §2): a malformed table or stale label reference must not be written back
+    // verbatim. A change forces the canonical regroup write below.
+    let canonicalizedPriceLabels = false;
+    if (rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers)) {
+      const clean = sanitizeTiersPriceLabels(rawTiers as TiersConfig);
+      const orderError = priceLabelOrderError(clean.priceLabels);
+      if (orderError) return { success: false, error: orderError };
+      if (JSON.stringify(clean) !== JSON.stringify(rawTiers)) {
+        (disk.routing as { tiers?: unknown }).tiers = clean;
+        canonicalizedPriceLabels = true;
+      }
+    }
     const parsedGitHub = parseGitHubMirrors(
       (disk.github as { mirrors?: unknown } | undefined)?.mirrors,
     );
@@ -2520,7 +2536,7 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // canonical regroup, which rewrites it first with the current version.
     const firstIsVersion = parsed.schemaVersion === SCHEMA_VERSION && Object.keys(parsed)[0] === 'schemaVersion';
     const writeVerbatim =
-      fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection && !canonicalizedBreakerScopes;
+      fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection && !canonicalizedBreakerScopes && !canonicalizedPriceLabels;
     fs.writeFileSync(configPath, writeVerbatim ? yamlContent : stringify(disk), 'utf8');
     writeDowngradeShadow(configPath, disk as Record<string, unknown>);
     if (warnings.length > 0) {
@@ -2714,7 +2730,10 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
           };
         }
       }
-      merged.tiers = nextTiers;
+      const cleanTiers = sanitizeTiersPriceLabels(nextTiers);
+      const orderError = priceLabelOrderError(cleanTiers.priceLabels);
+      if (orderError) return { success: false, error: orderError };
+      merged.tiers = cleanTiers;
     }
     // A combo member's `effortMap` is the same trust boundary as a tier
     // member rule's table: a hand-built PUT / stale console tab must never

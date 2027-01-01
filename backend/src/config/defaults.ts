@@ -1,4 +1,4 @@
-import type { EffortFallback, ReasoningEffort, WorkProfile } from '../types/router.js';
+import type { EffortFallback, ReasoningEffort, TierLevel, WorkProfile } from '../types/router.js';
 import type {
   CapabilityMediaFallbackPolicy,
   CapabilityPinSwitchPolicy,
@@ -8,6 +8,7 @@ import type {
   InterceptPosture,
   MihomoCustomRule,
   MihomoRuleProvider,
+  PriceLabel,
 } from './types.js';
 
 /**
@@ -1109,3 +1110,39 @@ export const DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB = 64;
 export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB = 32;
 export const DEFAULT_NATIVE_CHAIN_MAX_NODE_MB = 4;
 export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES = 2048;
+
+/**
+ * Fixed price labels of the auto tier policy (ADR-0003 §2). `free` = input
+ * AND output rates both declared as 0; `unknown` = no complete, valid price.
+ * Neither is editable or listed in `tiers.priceLabels`.
+ */
+export const PRICE_LABEL_FREE = 'free';
+export const PRICE_LABEL_UNKNOWN = 'unknown';
+
+/**
+ * Factory price-range labels (USD per 1M tokens, inclusive bounds), cheapest
+ * first; the last one is the open top range. Calibrated to current market
+ * pricing: the low band sits near the median declared rate ($0.3/$1.2) so
+ * budget/fast models land in `economy`, while cheaper flagship-class models
+ * such as DeepSeek V4 Pro ($0.66/$1.98) land in `standard`; the mid band is
+ * the 90th percentile ($3/$15) and `flagship` is the open top. Used when
+ * `tiers.priceLabels` is absent. Mirrored in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_PRICE_LABELS: readonly PriceLabel[] = [
+  { id: 'economy', maxInput: 0.3, maxOutput: 1.2 },
+  { id: 'standard', maxInput: 3, maxOutput: 15 },
+  { id: 'flagship' },
+];
+
+/**
+ * Factory rung ↔ label admission for auto rungs; list order is the rung's
+ * chain preference. Used when `tiers.<tier>.autoPriceLabels` is absent.
+ * Free models stay lite-only: they are usually rate-limited and must not
+ * carry the default plus traffic. Mirrored in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_TIER_PRICE_LABELS: Readonly<Record<TierLevel, readonly string[]>> = {
+  lite: ['economy', 'free'],
+  plus: ['economy', 'standard'],
+  pro: ['standard', 'flagship', 'unknown'],
+  ultra: ['flagship', 'standard', 'unknown'],
+};
