@@ -2915,7 +2915,7 @@ export const deDE: TranslationDict = {
     modelsCollapse: 'Zuklappen',
     reset: 'Letztes Setup wiederherstellen',
     autoSetup: 'Auto-Setup',
-    autoSetupTip: 'Füllt die Slot-Entwürfe mit der Standardzuordnung (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Prüfen, dann über „Übernahme“ festschreiben.',
+    autoSetupTip: 'Füllt die Slot-Entwürfe mit der Standardzuordnung (main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Prüfen, dann über „Übernahme“ festschreiben.',
     slotsTitle: 'Modell-Slots',
     smartBtn: 'Smarte Zuweisung',
     smartTitle: 'Smarte Modellzuweisung',

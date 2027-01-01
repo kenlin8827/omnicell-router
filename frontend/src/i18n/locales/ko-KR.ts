@@ -2915,7 +2915,7 @@ export const koKR: TranslationDict = {
     modelsCollapse: '접기',
     reset: '마지막 적용으로 되돌리기',
     autoSetup: '자동 설정',
-    autoSetupTip: '슬롯 초안을 기본 매핑(main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra)으로 채웁니다. 검토 후 "인수"로 확정하세요.',
+    autoSetupTip: '슬롯 초안을 기본 매핑(main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra)으로 채웁니다. 검토 후 "인수"로 확정하세요.',
     slotsTitle: '모델 슬롯',
     smartBtn: '스마트 배정',
     smartTitle: '스마트 모델 배정',

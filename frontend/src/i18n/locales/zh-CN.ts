@@ -2907,7 +2907,7 @@ export const zhCN: TranslationDict = {
     modelsCollapse: '收起',
     reset: '还原上次提交',
     autoSetup: '自动设置',
-    autoSetupTip: '一键填充槽位草稿为默认映射（main=auto，Haiku→lite，Sonnet→plus，Opus→pro，Fable→ultra）。核对后点「一键接管」提交。',
+    autoSetupTip: '一键填充槽位草稿为默认映射（main=plus，Haiku→lite，Sonnet→plus，Opus→pro，Fable→ultra）。核对后点「一键接管」提交。',
     slotsTitle: '模型槽位',
     smartBtn: '智能分配',
     smartTitle: '智能分配模型',

@@ -2913,7 +2913,7 @@ export const esES: TranslationDict = {
     modelsCollapse: 'Contraer',
     reset: 'Revertir al último aplicado',
     autoSetup: 'Configuración automática',
-    autoSetupTip: 'Rellena los borradores de los slots con la asignación predeterminada (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Revísalos y confirma con «Tomar control».',
+    autoSetupTip: 'Rellena los borradores de los slots con la asignación predeterminada (main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Revísalos y confirma con «Tomar control».',
     slotsTitle: 'Ranuras de modelo',
     smartBtn: 'Asignación inteligente',
     smartTitle: 'Asignación inteligente de modelos',

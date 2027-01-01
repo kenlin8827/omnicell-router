@@ -2915,7 +2915,7 @@ export const jaJP: TranslationDict = {
     modelsCollapse: '折りたたむ',
     reset: '前回の適用に戻す',
     autoSetup: '自動設定',
-    autoSetupTip: 'スロットのドラフトを既定の割り当て（main=auto、Haiku=lite、Sonnet=plus、Opus=pro、Fable=ultra）で埋めます。確認して「引き継ぎ」で確定してください。',
+    autoSetupTip: 'スロットのドラフトを既定の割り当て（main=plus、Haiku=lite、Sonnet=plus、Opus=pro、Fable=ultra）で埋めます。確認して「引き継ぎ」で確定してください。',
     slotsTitle: 'モデルスロット',
     smartBtn: 'スマート割り当て',
     smartTitle: 'スマートモデル割り当て',

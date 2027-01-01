@@ -3513,7 +3513,7 @@ export const enUS: TranslationDict = {
     reset: 'Revert to last applied',
     /** Claude one-click slot fill (auto + the four role-stage defaults) */
     autoSetup: 'Auto setup',
-    autoSetupTip: 'Fill the slot drafts with the default mapping (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Review, then commit with "Take Over".',
+    autoSetupTip: 'Fill the slot drafts with the default mapping (main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Review, then commit with "Take Over".',
     /** Claude/clients slot-section header */
     slotsTitle: 'Model slots',
     /** Smart-assign dialog (decider model picks slot/role models) */

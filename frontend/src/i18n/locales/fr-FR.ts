@@ -2915,7 +2915,7 @@ export const frFR: TranslationDict = {
     modelsCollapse: 'Replier',
     reset: 'Restaurer la dernière application',
     autoSetup: 'Configuration auto',
-    autoSetupTip: 'Remplit les brouillons des emplacements avec la répartition par défaut (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Relisez, puis validez via « Prendre le contrôle ».',
+    autoSetupTip: 'Remplit les brouillons des emplacements avec la répartition par défaut (main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Relisez, puis validez via « Prendre le contrôle ».',
     slotsTitle: 'Emplacements de modèles',
     smartBtn: 'Affectation intelligente',
     smartTitle: 'Affectation intelligente des modèles',

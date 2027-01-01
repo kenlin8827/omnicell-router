@@ -2915,7 +2915,7 @@ export const ptBR: TranslationDict = {
     modelsCollapse: 'Recolher',
     reset: 'Restaurar última aplicação',
     autoSetup: 'Configuração automática',
-    autoSetupTip: 'Preenche os rascunhos dos slots com o mapeamento padrão (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Revise e confirme via "Tomar controle".',
+    autoSetupTip: 'Preenche os rascunhos dos slots com o mapeamento padrão (main=plus, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Revise e confirme via "Tomar controle".',
     slotsTitle: 'Slots de modelo',
     smartBtn: 'Atribuição inteligente',
     smartTitle: 'Atribuição inteligente de modelos',
