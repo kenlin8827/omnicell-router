@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented — 2026-10-15 (amended 2026-12-31). Scope: how the gateway learns and displays the remaining allowance of every (providerId × keyHashPrefix) provider credential, what a probe may look like, where probe knowledge lives, what a probe failure may and may not do, and which surfaces consume it. (2026-12-29 amendment: 429 backoff moved from engine-wide to per-provider with intra-tick gating and `Retry-After` honoring, §7; 2026-12-31 amendment: operator-disabled providers are excluded from quota tracking.) Credential identity / key-exit discipline = ADR-0006; breaker vocabulary = ADR-0004; environment layout = ADR-0007; trace attribution = ADR-0005/0008.
+Implemented — 2026-10-15 (amended 2026-12-31, 2027-01-01). Scope: how the gateway learns and displays the remaining allowance of every (providerId × keyHashPrefix) provider credential, what a probe may look like, where probe knowledge lives, what a probe failure may and may not do, and which surfaces consume it. (2026-12-29 amendment: 429 backoff moved from engine-wide to per-provider with intra-tick gating and `Retry-After` honoring, §7; 2026-12-31 amendment: operator-disabled providers are excluded from quota tracking; 2027-01-01 amendment: every quota transport follows provider-scoped model egress rules via `proxy.modelRules`.) Credential identity / key-exit discipline = ADR-0006; breaker vocabulary = ADR-0004; environment layout = ADR-0007; trace attribution = ADR-0005/0008.
 
 ## Decision
 

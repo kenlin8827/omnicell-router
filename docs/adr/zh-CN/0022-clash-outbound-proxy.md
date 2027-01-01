@@ -274,3 +274,9 @@ URL 模式原先只有一个 `proxy.url`。为满足「多 URL 维护、每条�
 **端点名与分组名共用一个命名空间。** `proxy.routes[].endpoint` 在 URL 模式下引用端点名，在 mihomo 模式下引用分组名。两种名称均允许 1–64 个字符，包括中文、空格和标点，但不允许英文逗号或控制字符；英文逗号是 mihomo 规则分隔符。首尾空白会被去除，匹配不区分大小写，名称必须唯一。切换模式后另一侧存在同名目标时分流继续命中；目标不存在时回落默认。磁盘已有端点名仍保留。认证用户名使用分组名的 ASCII SHA-256 摘要，避免特殊字符进入 URL 凭据和规则用户名。
 
 **修订（2026-12-31）—— mihomo 模式的目标是代理分组，不是单个节点。** 每条走代理规则都显式指定出口：`@ocr,primary`（即主分组，显示为「主代理」）或已配置的目标——mihomo 模式为自定义分组（`proxy.mihomo.groups`），URL 模式为命名端点；不再有「模式默认」选项。已存的空出口行（v27 `includes` 迁移产物）以及写着主分组名（`PROXY` 或选中的主分组自身名称）的行，按 `@ocr,primary` 显示并保存；在 mihomo 模式下这会把该行从「交给核心规则」改为显式指向主分组（`IN-USER` 规则）。订阅节点不可选：mihomo 在加载时按已知代理解析规则，规则直接写订阅节点名会被拒绝（`proxy [name] not found`），因此节点级分流要表达为选中该节点的自定义分组。模型分流页在「出口」列标题旁的 InfoTip 说明该范围，并链接到代理内核的「分组」页（`/proxy/egress/mihomo/groups`）以创建该分组。
+
+## 修订（2027-01-01）—— 所有额度传输通道按 provider 作用域走模型出站规则
+
+所有额度 HTTP 请求都走 `quota/transport.ts` 中的共享 provider 作用域传输：内置与运营者 DSL 条目、MiniMax adapter（含每个回退 URL），以及注入的插件 adapter——无论是否声明了 `egressOrigins`。这些调用携带 `{ provider }`，从不猜测 model。与推理相同的 `proxy.modelRules` 解析器决定出口：`provider/*` 覆盖额度探测，模型级规则不覆盖；直连规则优先；未命中则直连。走代理规则若没有可用端点，会在拨号前被拒绝。插件自持的拨号经 `host.fetch` 保留其显式插件设置；默认同样遵循上述 provider 规则。直连判定保留共享传输的 TUN 绕过与运行时环境语义；本次修订不改变 TLS 信任，也不关闭证书校验。注入的测试传输仍为显式覆盖。请求输入在传给 adapter 时保留其 method、headers、body、取消信号与 init 覆盖项。
+
+回归：`resilience/quota-egress.test.ts` 覆盖所有内置 DSL provider、运营者条目、MiniMax 回退尝试、带与不带 origin 声明的插件 adapter、仅模型级不匹配、直连优先、命名代理目标、不可用代理拒绝，以及 Request 保留。

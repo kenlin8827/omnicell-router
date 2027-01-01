@@ -22,7 +22,7 @@ import { ruleSetFileName, ruleSetFilePath } from './mihomo-rulesets.js';
 const MRS_MAGIC = 'MRS\x01';
 const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
 const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
-const MAX_DECODED_ENTRIES = 2_000_000;
+export const MAX_DECODED_ENTRIES = 2_000_000;
 const MAX_DOMAIN_LENGTH = 255;
 const PREVIEW_TIMEOUT_MS = 15_000;
 const USER_AGENT = 'omnicell-router';
@@ -356,20 +356,38 @@ export function parseRuleSetContent(
     return { entries: decoded.entries, declaredCount: decoded.count };
   }
   const text = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('utf8').replace(/^\uFEFF/, '');
+  // Every format obeys the same decoded-entry ceiling as `.mrs`: a 32 MB file
+  // of minimal lines would otherwise materialize millions of entries that the
+  // page reader keeps in its LRU caches and re-filters per request.
+  const entries: string[] = [];
+  const pushEntry = (raw: string): void => {
+    const entry = raw.trim();
+    if (!entry) return;
+    if (entries.length >= MAX_DECODED_ENTRIES) {
+      throw new Error(`decoded rule-set exceeds ${MAX_DECODED_ENTRIES} entries limit`);
+    }
+    entries.push(entry);
+  };
   if (format === 'yaml') {
     const doc = parseYaml(text);
     if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray((doc as Record<string, unknown>).payload)) {
       throw new Error('YAML rule-set must define a payload array');
     }
-    const entries = ((doc as Record<string, unknown>).payload as unknown[])
-      .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
-      .filter((item) => item.length > 0);
+    for (const item of (doc as Record<string, unknown>).payload as unknown[]) {
+      pushEntry(typeof item === 'string' ? item : String(item ?? ''));
+    }
     return { entries };
   }
-  const entries = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
+  // Scan lines in place so an oversized text set never builds the full
+  // split array before the ceiling rejects it.
+  let start = 0;
+  while (start <= text.length) {
+    let end = text.indexOf('\n', start);
+    if (end === -1) end = text.length;
+    const line = text.slice(start, end).trim();
+    if (line && !line.startsWith('#')) pushEntry(line);
+    start = end + 1;
+  }
   return { entries };
 }
 

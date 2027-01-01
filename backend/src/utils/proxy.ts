@@ -3,7 +3,8 @@ import { applyOutboundIdentity } from './client-identity.js';
 import { globMatch } from './glob.js';
 import { nodeProxiedFetch } from './proxy-node.js';
 import { mihomoMixedProxyEndpoint, mihomoRouteProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
-import { DEFAULT_MIHOMO_GROUP, PRIMARY_PROXY_TARGET } from '../config/defaults.js';
+import { resolveRenderableGroups } from '../egress-proxy/mihomo-groups.js';
+import { PRIMARY_PROXY_TARGET } from '../config/defaults.js';
 import { ingressUdpProxyEndpointFrom } from './proxy-endpoint.js';
 import { modelRulesFromLists } from '../config/model-egress-rules.js';
 import {
@@ -238,22 +239,32 @@ function namedProxyEndpoint(name: string): { url: string; origin: string } | und
 /**
  * Mihomo-mode route target → the mixed port authenticated as the group's route
  * user. Resolves the name exactly as the renderer does (symbolic `PROXY` or the
- * main group's actual name → main group; otherwise a custom group), so both sides
- * derive the same credential. A dangling or unencodable name falls back to the
- * default mixed port, where the core's own rules decide the egress.
+ * main group's actual name → main group; otherwise a custom group the rendered
+ * config actually carries), so both sides derive the same credential. A
+ * dangling, pruned (its providers come only from disabled subscriptions) or
+ * unencodable name falls back to the default mixed port, where the core's own
+ * rules decide the egress — the core's `authentication` list holds no entry for
+ * a group it was never given.
  */
 function mihomoGroupEndpoint(name: string): { url: string; origin: string } | undefined {
-  const cfg = activeConfig;
+  const mihomo = activeConfig?.mihomo;
   const trimmed = name.trim();
   const lower = trimmed.toLowerCase();
-  const mainGroup = cfg?.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
-  const custom = (cfg?.mihomo?.groups ?? []).find((g) => g.name.toLowerCase() === lower)?.name;
+  const { mainGroup, groups } = resolveRenderableGroups({
+    selectedGroup: mihomo?.selectedGroup,
+    groupType: mihomo?.groupType,
+    mainGroupGroups: mihomo?.mainGroupGroups,
+    groups: mihomo?.groups,
+    subscriptions: mihomo?.subscriptions,
+    manualNodes: mihomo?.manualNodes,
+  });
+  const custom = groups.find((g) => g.name.toLowerCase() === lower)?.name;
   const target = (name === PRIMARY_PROXY_TARGET || lower === 'proxy' || lower === mainGroup.toLowerCase()) ? mainGroup : custom;
   if (!target || target.includes(',')) return globalProxyEndpoint();
-  const port = cfg?.mihomo?.mixedPort;
-  const controller = cfg?.mihomo?.controllerPort;
+  const port = mihomo?.mixedPort;
+  const controller = mihomo?.controllerPort;
   if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
-  return mihomoRouteProxyEndpoint(port!, cfg?.mihomo?.controllerSecret, target);
+  return mihomoRouteProxyEndpoint(port!, mihomo?.controllerSecret, target);
 }
 
 /**

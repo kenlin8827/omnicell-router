@@ -13,6 +13,7 @@ import {
   priceLabelOf,
   priceLabelOrderError,
   resolvePriceLabels,
+  sanitizeAutoPriceLabels,
   sanitizePriceLabels,
   sanitizeTiersPriceLabels,
 } from '../../src/providers/price-labels.js';
@@ -138,6 +139,21 @@ describe('price labels', () => {
     // Explicit empty list admits nothing to plus.
     expect(decision.members.plus).toEqual([]);
     expect(resolvePriceLabels(custom).map((l) => l.id)).toEqual(['cheap', 'top']);
+  });
+
+  it('treats a rung label list whose ids are all deleted as absent (factory table), unlike an explicit empty list', () => {
+    const known = new Set(['free', 'cheap']);
+    expect(sanitizeAutoPriceLabels(['deleted-id'], known)).toBeUndefined();
+    expect(sanitizeAutoPriceLabels([], known)).toEqual([]);
+    const sanitized = sanitizeTiersPriceLabels({
+      priceLabels: [{ id: 'cheap', maxInput: 1, maxOutput: 4 }],
+      lite: { membershipMode: 'auto', autoPriceLabels: ['deleted-id'] },
+      plus: { membershipMode: 'auto', autoPriceLabels: [] },
+      pro: { membershipMode: 'auto' },
+      ultra: { membershipMode: 'auto' },
+    });
+    expect(sanitized.lite?.autoPriceLabels).toBeUndefined();
+    expect(sanitized.plus?.autoPriceLabels).toEqual([]);
   });
 
   it('changes the fingerprint when labels or rung mappings change', () => {

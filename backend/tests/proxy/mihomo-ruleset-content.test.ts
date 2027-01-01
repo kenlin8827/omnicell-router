@@ -6,6 +6,7 @@ import type { MihomoRuleProvider } from '../../src/config/types.js';
 import {
   decodeMrsRuleSet,
   evictExpiredRuleSetContentCacheForTests,
+  MAX_DECODED_ENTRIES,
   parseRuleSetContent,
   previewMihomoCatalogRuleSetPage,
   readMihomoRuleSetPage,
@@ -130,6 +131,13 @@ describe('mihomo offline rule-set content viewer', () => {
 
     const text = parseRuleSetContent(Buffer.from('\uFEFF# comment\n\n+.alpha.dev\nbeta.dev\n'), 'text');
     expect(text.entries).toEqual(['+.alpha.dev', 'beta.dev']);
+  });
+
+  test('refuses a text rule-set above the decoded-entry ceiling', () => {
+    const text = 'a\n'.repeat(MAX_DECODED_ENTRIES + 1);
+    expect(() => parseRuleSetContent(Buffer.from(text), 'text')).toThrow(/decoded rule-set exceeds/);
+    // The yaml path shares the same per-entry ceiling (pushEntry).
+    expect(parseRuleSetContent(Buffer.from('payload:\n  - a\n'), 'yaml').entries).toEqual(['a']);
   });
 
   test('searches, paginates, handles missing files, and invalidates LRU cache on rewrite', () => {

@@ -27,7 +27,9 @@ const DEFAULT_TIER: TierLevel = 'plus';
  * The whole auto policy (ADR-0001 §1): an explicit decision never reaches this
  * function, and there is no evidence ledger. A judge answer serves its tier
  * only above `judge.adoptThreshold` AND inside `routing.auto.allowedTiers`;
- * every other turn serves the plus default tier.
+ * every other turn serves the baseline tier — `plus`, or the lowest permitted
+ * tier above it when `plus` is excluded. An explicit empty `allowedTiers`
+ * permits nothing (no judge adoption).
  */
 export function decideAutoTier(input: {
   routing?: RoutingConfig;
@@ -38,9 +40,9 @@ export function decideAutoTier(input: {
   const { routing, judge } = input;
   const adoptThreshold = input.judgeAdoptThreshold ?? DEFAULT_JUDGE_ADOPT_THRESHOLD;
   const configuredAllowed = routing?.auto?.allowedTiers;
-  const allowed = new Set<TierLevel>(
-    configuredAllowed && configuredAllowed.length > 0 ? configuredAllowed : TIERS
-  );
+  // An explicit empty list means "no judge adoption" (config/index.ts keeps
+  // it); only an omitted key falls back to all four tiers.
+  const allowed = new Set<TierLevel>(configuredAllowed ?? TIERS);
   const baselineTier: TierLevel = allowed.has(DEFAULT_TIER)
     ? DEFAULT_TIER
     : (TIERS.find((t) => TIER_RANK[t] > TIER_RANK[DEFAULT_TIER] && allowed.has(t))

@@ -15,7 +15,7 @@ export function sanitizeModelEgressRules(value: unknown): ModelEgressRule[] {
   return result;
 }
 
-/** Convert the v24 lists in their actual precedence order. */
+/** Convert the pre-v28 proxy lists in their actual precedence order. */
 export function modelRulesFromLists(proxy: Record<string, unknown>): ModelEgressRule[] {
   const rows: unknown[] = [];
   if (Array.isArray(proxy.excludes)) {

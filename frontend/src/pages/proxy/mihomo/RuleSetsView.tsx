@@ -306,7 +306,7 @@ export const RuleSetsView: React.FC<{ active: boolean }> = ({ active }) => {
                         {provider.id}
                       </span>
                       {savedTargets.map(target => (
-                        <span key={`saved-${target}`} className="badge badge-primary">
+                        <span key={`saved-${target}`} className="badge badge-info">
                           → {target}
                         </span>
                       ))}
@@ -654,14 +654,14 @@ export const RuleSetsView: React.FC<{ active: boolean }> = ({ active }) => {
                   <button
                     className="btn btn-sm"
                     disabled={ruleSetContentLoading || content.offset === 0}
-                    onClick={() => setRuleSetContentOffset(Math.max(0, content.offset - 200))}
+                    onClick={() => setRuleSetContentOffset(Math.max(0, content.offset - content.limit))}
                   >
                     {t('proxy.ruleSetViewPrev')}
                   </button>
                   <button
                     className="btn btn-sm"
                     disabled={ruleSetContentLoading || content.offset + content.entries.length >= content.filtered}
-                    onClick={() => setRuleSetContentOffset(content.offset + 200)}
+                    onClick={() => setRuleSetContentOffset(content.offset + content.limit)}
                   >
                     {t('proxy.ruleSetViewNext')}
                   </button>

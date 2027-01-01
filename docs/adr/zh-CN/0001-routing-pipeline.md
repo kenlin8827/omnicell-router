@@ -35,11 +35,11 @@
 
 ### 2b. 自适应 Auto 策略——默认兜底梯队 + judge 采纳
 
-零配置策略是硬编码的 plus 默认兜底梯队，不是分类器、规则表，也不是学习模型。所有没有 judge 采纳的 auto 轮次都服务 `plus`：
+零配置策略是硬编码的基线兜底梯队，不是分类器、规则表，也不是学习模型。所有没有 judge 采纳的 auto 轮次都服务基线梯队——`plus`（除非 `allowedTiers` 将其排除）：
 
 - 提示词长度、模式与结构桶都不会移动默认兜底梯队：`cost` / `quality` 在策略之前就作为模式钉解析（§1）。
 - 判官只是提示，绝非神谕：置信度达到 `judge.adoptThreshold`（默认 0.65）才服务它的档位。低于门槛时答案只以 `priorSignal` 留痕，默认兜底梯队回答；不存在伪观测折算，也没有别的证据消费者。
-- `routing.auto` 只剩 `allowedTiers`，用于限定 auto/judge 的可选梯队（例如让 `ultra` 仅手动可用）；没有开关，因为「关闭」过去的意思就是这条默认兜底梯队。当高置信判官答案高于基线档位（`plus`，若 `plus` 被排除则为最低允许档位）且该档位不在 `allowedTiers` 内时，`decideAutoTier` 会将其夹紧至不超过它的最高允许档位（例如 `['plus', 'pro']` 且判官选 `ultra` → 采纳 `pro`），而不是直接退回 `plus`；若无更高的允许档位则退回基线。已保存的 `starter: false` 在 schema v15 迁移为 `judge.adoptThreshold: 0`——正是它当年实际产生的行为。
+- `routing.auto` 只剩 `allowedTiers`，用于限定 auto/judge 的可选梯队（例如让 `ultra` 仅手动可用）；显式空列表表示不采纳任何 judge 答案（基线梯队仍然服务），省略该键则视为全部四个。没有开关，因为「关闭」过去的意思就是这条默认兜底梯队。基线是 `plus`；若 `plus` 被排除，则为高于 `plus` 的最低允许档位（否则为最低允许档位）。当高置信判官答案高于基线且其选中档位不在 `allowedTiers` 内时，`decideAutoTier` 会将其夹紧至不超过它的最高允许档位、且绝不低于基线（例如 `['plus', 'pro']` 且判官选 `ultra` → 采纳 `pro`），而不是直接退回基线；若该范围内没有允许档位，则退回基线。已保存的 `starter: false` 在 schema v15 迁移为 `judge.adoptThreshold: 0`——正是它当年实际产生的行为。
 - schema v16 移除梯队选择学习层（ADR-0016）：`routing.learning` 与 `routing.judge.priorWeight` 被删除，`data/routing.db` 永不再打开，也不存在 shadow/exploration 反事实。低于 plus 的档位只能由显式选择抵达（客户端梯队钉、经验表、指令、cost 模式）——自动策略永不抵达。
 
 梯队学习被删除，是因为它从未有一条值得其成本的 serving 路径：选择需要按桶结算的观测，出厂 `shadow` 模式什么都不服务，账本却为每个轮次写一行决策，而那个决策本来就是硬编码默认值确定性给出的。判官仍是唯一可选的「近似学习」组件，且是运营者显式开启的一次决策器调用——一个名字可以代表一串模型（§4）。

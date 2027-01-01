@@ -126,6 +126,40 @@ const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> =
   SECTION_MOVES_V28,
 ];
 
+/**
+ * True when every value a v28 mihomo section carries is expressible in the
+ * v27 reader (ADR-0016 amendment 2026-12-29). A v27 build drops `groups`,
+ * `mainGroupGroups`, `ruleProviders` and `matchTarget`, collapses
+ * `groupType: 'load-balance'` to `select`, drops `RULE-SET` rules, rewrites an
+ * unknown rule target to `PROXY`, and ignores DNS `splitMode` / `directCountry`
+ * — each of those silently changes the egress, so such a config gets no v27
+ * shadow.
+ */
+function mihomoExpressibleInV27(mihomo: Record<string, unknown>): boolean {
+  const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
+  if (nonempty(mihomo.groups) || nonempty(mihomo.mainGroupGroups) || nonempty(mihomo.ruleProviders)) return false;
+  if (mihomo.groupType === 'load-balance') return false;
+  if (typeof mihomo.matchTarget === 'string' && mihomo.matchTarget.trim() && mihomo.matchTarget.trim() !== 'PROXY') return false;
+  const rules = Array.isArray(mihomo.rules) ? mihomo.rules : [];
+  for (const rule of rules) {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) continue;
+    const row = rule as Record<string, unknown>;
+    const type = typeof row.type === 'string' ? row.type.trim().toUpperCase() : '';
+    if (type === 'RULE-SET') return false;
+    const target = typeof row.target === 'string' ? row.target.trim() : '';
+    if (target && target !== 'PROXY' && target !== 'DIRECT' && target !== 'REJECT') return false;
+  }
+  const dns = mihomo.dns;
+  if (dns && typeof dns === 'object' && !Array.isArray(dns)) {
+    const d = dns as Record<string, unknown>;
+    const splitMode = typeof d.splitMode === 'string' ? d.splitMode.trim() : '';
+    if (splitMode && splitMode !== 'off') return false;
+    const directCountry = typeof d.directCountry === 'string' ? d.directCountry.trim() : '';
+    if (directCountry) return false;
+  }
+  return true;
+}
+
 export interface PreviousVersionProjection {
   version: number;
   /** Disk shape at `version`, `schemaVersion` first key included. */
@@ -158,8 +192,11 @@ export function projectDiskToPreviousVersion(disk: Record<string, unknown>): Pre
     // empty. A v27 reader would instead apply those fields.
     if ('modelRules' in row && (nonempty(row.includes) || nonempty(row.excludes))) return null;
     const mihomo = row.mihomo;
-    if (row.mode === 'url' && mihomo && typeof mihomo === 'object' && !Array.isArray(mihomo)
-      && (mihomo as Record<string, unknown>).enabled === true) return null;
+    if (mihomo && typeof mihomo === 'object' && !Array.isArray(mihomo)) {
+      const section = mihomo as Record<string, unknown>;
+      if (row.mode === 'url' && section.enabled === true) return null;
+      if (!mihomoExpressibleInV27(section)) return null;
+    }
   }
   const flat = toRuntimeConfigWith(LATEST_LAYOUT, disk);
   const projected = toDiskConfigWith(moves, flat);

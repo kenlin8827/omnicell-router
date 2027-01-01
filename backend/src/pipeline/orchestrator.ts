@@ -1369,10 +1369,9 @@ export class PipelineOrchestrator {
       if (!policy) return [];
       const rank = TIER_RANK;
       const targetRank = rank[targetTier] ?? 9;
-      const allowedTierSet =
-        capabilityAllowedTiers && capabilityAllowedTiers.length > 0
-          ? new Set<TierLevel>(capabilityAllowedTiers)
-          : undefined;
+      const allowedTierSet = capabilityAllowedTiers
+        ? new Set<TierLevel>(capabilityAllowedTiers)
+        : undefined;
       const tiersForSort = (m: ModelRegistration): readonly TierLevel[] => {
         const claimed = this.registry.tiersOf(m) as readonly TierLevel[];
         if (claimed.length > 0) return claimed;

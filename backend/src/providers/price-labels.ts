@@ -100,7 +100,9 @@ export function knownPriceLabelIds(labels: PriceLabel[]): Set<string> {
 
 /**
  * Normalize a rung's label list against the known ids: unknown ids and
- * duplicates drop, order is kept. An empty result is a legal "admit none".
+ * duplicates drop, order is kept. An explicit empty list is a legal "admit
+ * none"; a non-empty list that resolves to nothing (every id unknown) collapses
+ * to absent so the factory preset applies instead of silently admitting none.
  */
 export function sanitizeAutoPriceLabels(input: unknown, known: Set<string>): string[] | undefined {
   if (!Array.isArray(input)) return undefined;
@@ -110,6 +112,7 @@ export function sanitizeAutoPriceLabels(input: unknown, known: Set<string>): str
     const id = raw.trim().toLowerCase();
     if (known.has(id) && !out.includes(id)) out.push(id);
   }
+  if (out.length === 0 && input.length > 0) return undefined;
   return out;
 }
 

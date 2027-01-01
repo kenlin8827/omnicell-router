@@ -1598,9 +1598,10 @@ set — that shape predates `mode` and still asks for the core.
 >   route (`subscriptions[].proxy`) in the same write; deleting one drops its
 >   memberships and clears every remembered pick and subscription download
 >   route that named it. Subscription node picks are names too and are left
->   untouched by a manual-node rename. Groups do not nest. A group with no
->   surviving member is dropped rather than emitted as an empty group mihomo
->   would refuse to load.
+>   untouched by a manual-node rename. Groups do not nest *(superseded by the
+>   2026-12-26 amendment below: custom groups may nest in an acyclic DAG)*. A
+>   group with no surviving member is dropped rather than emitted as an empty
+>   group mihomo would refuse to load.
 > - Rule targets are `PROXY`, `DIRECT`, `REJECT` or a configured custom group
 >   name. Custom entries are matched case-insensitively and rewritten to the
 >   canonical group spelling; an unknown or stale target falls back to `PROXY`.

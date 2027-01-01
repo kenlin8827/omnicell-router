@@ -178,6 +178,32 @@ describe('config downgrade recovery (ADR-0016)', () => {
     } } })).not.toBeNull();
   });
 
+  it('does not project v28-only mihomo features into v27', () => {
+    const project = (mihomo: Record<string, unknown>) => projectDiskToPreviousVersion({
+      schemaVersion: SCHEMA_VERSION,
+      upstream: { proxy: { mode: 'mihomo', mihomo } },
+    });
+    // A plain select config with standard targets is expressible at v27.
+    expect(project({
+      groupType: 'select',
+      matchTarget: 'PROXY',
+      rules: [{ type: 'DOMAIN-SUFFIX', payload: 'example.com', target: 'DIRECT' }],
+      dns: { splitMode: 'off', directCountry: '' },
+    })).not.toBeNull();
+    // Fields v27 drops or rewrites must not be labeled v27.
+    expect(project({ groups: [{ name: 'Gaming', type: 'select', proxies: ['DIRECT'] }] })).toBeNull();
+    expect(project({ mainGroupGroups: ['Gaming'] })).toBeNull();
+    expect(project({
+      ruleProviders: [{ id: 'p', name: 'P', behavior: 'domain', format: 'yaml', url: 'https://example.com/p.yaml' }],
+    })).toBeNull();
+    expect(project({ groupType: 'load-balance' })).toBeNull();
+    expect(project({ matchTarget: 'DIRECT' })).toBeNull();
+    expect(project({ rules: [{ type: 'RULE-SET', payload: 'p', target: 'DIRECT' }] })).toBeNull();
+    expect(project({ rules: [{ type: 'DOMAIN-SUFFIX', payload: 'example.com', target: 'Gaming' }] })).toBeNull();
+    expect(project({ dns: { splitMode: 'rules', directCountry: '' } })).toBeNull();
+    expect(project({ dns: { splitMode: 'off', directCountry: 'CN' } })).toBeNull();
+  });
+
   it('keeps model_credential and provider_credential trip scopes in the previous-version layout (renamed at v27)', () => {
     const projected = projectDiskToPreviousVersion({
       schemaVersion: SCHEMA_VERSION,

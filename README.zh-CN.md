@@ -92,8 +92,8 @@
   - **入站日志**标签页 —— 带可选正文抓取的逐连接访问日志，可搜索的流量检视、插件流量解码视图、有界内存环与持久化分段。
   - **入站主机**标签页 —— 按目标主机汇总经过入站代理的全部流量（访问日志 + 被拦截的插件流量）：分类型请求数、错误数、字节量、首次/最后活跃时间，支持主机名搜索（子串/glob）、范围/类型过滤与可排序列。
   - **全局代理**（`/proxy/global`）——「代理」分组第一项：以「系统代理 / TUN 模式」选择开场。两种模式都进入入站代理规则表；系统代理接管遵循 OS 代理的应用，TUN 经出站核心捕获整机 TCP 流量（带封口回环直连旁路，需管理员 / root 权限），机器无法运行时会给出具体原因，同时提供 PAC 端点。
-- **出站代理**（`/proxy/egress`）—— 总开关加 `manual` URL 或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **代理内核**（mihomo）sidecar：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。选择 `mihomo` 后下方即显示「代理内核面板」（章节地址为 `/proxy/egress/mihomo/<section>`；旧地址 `/proxy/egress/clash/*` 与 `/proxy/clash` 重定向至此）。
-- **模型分流**（`/proxy/model-egress-rules`）—— 按供应商/模型作用域的包含/排除 glob，以及「模型 → 端点」分流规则表，决定哪些上游调用走网络出站代理。
+- **出站代理**（`/proxy/egress`）—— 总开关，再选 `url` 模式（代理 URL / 命名端点）或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **代理内核**（mihomo）sidecar：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。选择 `mihomo` 后下方即显示「代理内核面板」（章节地址为 `/proxy/egress/mihomo/<section>`；旧地址 `/proxy/egress/clash/*` 与 `/proxy/clash` 重定向至此）。
+- **模型分流**（`/proxy/model-egress-rules`）—— 「模型 → 出站」分流规则表（直连/走代理规则，可指定命名代理目标），决定哪些上游调用走网络出站代理。
 - **GitHub 镜像**（ADR-0048）—— 有序 `github.mirrors` 列表，用于匿名 GitHub 读取/克隆，在设置页配置并带探测操作。
 
 ### 7. 客户端中心与 CLI 挂接

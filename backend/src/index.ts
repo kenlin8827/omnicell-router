@@ -116,10 +116,10 @@ function pluginQuotaAdapterFor(providerId: string): QuotaCodeAdapter | undefined
   const plugin = entry?.plugin;
   const check = plugin?.quotaCheck;
   if (!plugin || !check || !entry) return undefined;
-  // The plugin names the origins it dials for this entry; the core turns them
-  // into a proxy-guarded transport. Without them the adapter would inherit the
-  // raw global `fetch` and `proxy.includes` would silently not apply — the
-  // exact gap that made plugin-wire providers unreachable through a split.
+  // The plugin names the origins it dials for this entry (diagnostics only):
+  // the quota engine hands every adapter a provider-scoped `fetchImpl`
+  // governed by `proxy.modelRules`, so a plugin without origin declarations
+  // still follows the provider's egress rules.
   const egressOrigins = plugin.egressOrigins?.bind(plugin);
   return {
     id: `plugin:${entry.view.id}`,

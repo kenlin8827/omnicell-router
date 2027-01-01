@@ -2201,6 +2201,70 @@ describe('mihomo admin routes', () => {
     }
   });
 
+  test('rule-providers refuses drafts the config sanitizer drops and flags behavior edits for sync', async () => {
+    const rulesetDir = path.join(mihomoWorkDir(), 'rulesets');
+    await fs.mkdir(rulesetDir, { recursive: true });
+    const keepFile = path.join(rulesetDir, 'keep-me.yaml');
+    const prevProxy = loadConfig().proxy;
+    try {
+      // A control character survives `new URL()` but not the config boundary
+      // sanitizer: refuse instead of echoing a provider that was never saved.
+      const control = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'bad-control', name: 'Bad', behavior: 'domain', format: 'yaml', url: 'https://example.com/a\u0001.yaml' },
+      });
+      expect(control.statusCode).toBe(400);
+      expect(loadConfig().proxy?.mihomo?.ruleProviders?.some((p) => p.id === 'bad-control')).toBe(false);
+
+      const tooLong = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'bad-long', name: 'Bad', behavior: 'domain', format: 'yaml', url: `https://example.com/${'a'.repeat(2050)}.yaml` },
+      });
+      expect(tooLong.statusCode).toBe(400);
+      expect(loadConfig().proxy?.mihomo?.ruleProviders?.some((p) => p.id === 'bad-long')).toBe(false);
+
+      const added = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'keep-me', name: 'Keep', behavior: 'domain', format: 'yaml', url: 'https://example.com/keep.yaml' },
+      });
+      expect(added.statusCode).toBe(200);
+
+      // A bad PUT must not silently delete the stored provider.
+      const badPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'domain', format: 'yaml', url: 'https://example.com/keep\u0001.yaml' },
+      });
+      expect(badPut.statusCode).toBe(400);
+      expect((loadConfig().proxy?.mihomo?.ruleProviders ?? []).some((p) => p.id === 'keep-me')).toBe(true);
+
+      // A behavior edit on a referenced provider changes the file contract even
+      // when the format stays the same: require a sync before the core loads it.
+      await fs.writeFile(keepFile, 'payload:\n  - example.com\n', 'utf8');
+      saveConfig({ proxy: { mihomo: { dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'off', directCountry: '' } } } });
+      const setRuleRes = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [{ type: 'RULE-SET', payload: 'keep-me', target: 'DIRECT' }] },
+      });
+      expect(setRuleRes.statusCode).toBe(200);
+      const behaviorPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'classical', format: 'yaml', url: 'https://example.com/keep.yaml' },
+      });
+      expect(behaviorPut.statusCode).toBe(200);
+      expect(behaviorPut.json().needsSync).toBe(true);
+    } finally {
+      saveConfig({ proxy: prevProxy });
+      await fs.rm(keepFile, { force: true });
+      await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/rule-providers/keep-me?force=true' });
+    }
+  });
+
   test('POST /api/admin/config rejects rules referencing missing RULE-SET files without overwriting config', async () => {
     const adminApp = Fastify();
     const registry = new ProviderRegistry(loadConfig(), true);

@@ -69,7 +69,10 @@ describe('session deletion confirmation', () => {
     let deleted: string[] = [];
     await act(async () => { deleted = await result.current.deleteSelected(['one', 'two']); });
     expect(deleted).toEqual(['one']);
-    expect(error).toHaveBeenCalledTimes(2);
+    // One toast for the partial result: the failure is reported by the partial
+    // message, not by an error toast plus a partial toast.
+    expect(error).toHaveBeenCalledOnce();
+    expect(error.mock.calls[0]![0]).toContain('sessions.deleteSelectedPartial');
     expect(onChanged).toHaveBeenCalledOnce();
   });
 

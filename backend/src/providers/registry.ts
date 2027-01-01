@@ -1088,7 +1088,9 @@ export class ProviderRegistry {
       admits?: (model: ModelRegistration) => boolean;
     },
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean; tier: TierLevel } | null {
-    const allowedSet = opts?.allowedTiers && opts.allowedTiers.length > 0 ? new Set<TierLevel>(opts.allowedTiers) : undefined;
+    // An explicit empty list allows no cross-tier walk (same as
+    // findCapableModelsAcrossTiers); only an omitted list widens.
+    const allowedSet = opts?.allowedTiers ? new Set<TierLevel>(opts.allowedTiers) : undefined;
     const filterAllowed = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
       let out = entries;
       if (opts?.modelAccess) {

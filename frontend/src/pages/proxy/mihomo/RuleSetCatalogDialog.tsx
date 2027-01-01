@@ -88,7 +88,7 @@ export const RuleSetCatalogDialog: React.FC<{ onClose: () => void }> = ({ onClos
 
   const renderBadges = (entry: MihomoRuleCatalogEntry, added: boolean) => (
     <>
-      {entry.featured && <span className="badge badge-primary">{t('proxy.ruleSetCatalogFeatured')}</span>}
+      {entry.featured && <span className="badge badge-info">{t('proxy.ruleSetCatalogFeatured')}</span>}
       <span className="badge">{entry.behavior}</span>
       <span className="badge">{entry.format}</span>
       {added && <span className="badge">{t('proxy.ruleSetAdded')}</span>}

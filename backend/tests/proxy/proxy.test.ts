@@ -6,7 +6,7 @@ import { PRIMARY_PROXY_TARGET } from '../../src/config/defaults.js';
 import { ProxyConfig } from '../../src/config/types.js';
 import { parse } from 'yaml';
 import { renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
-import { mihomoMixedAuthEntry, mihomoRouteAuthEntry, mihomoRouteProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
+import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint, mihomoRouteAuthEntry, mihomoRouteProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 
 describe('isLoopbackUrl', () => {
   test('matches loopback hosts', () => {
@@ -44,6 +44,40 @@ describe('mode-independent primary route', () => {
     const credential = mihomoRouteAuthEntry('secret', 'MAIN');
     expect(doc.authentication).toContain(credential);
     expect(doc.rules).toContain(`IN-USER,${credential.split(':')[0]},MAIN`);
+  });
+});
+
+describe('mihomo route targets resolve against the RENDERED groups', () => {
+  const caller = { provider: 'openai', model: 'gpt-test' };
+
+  test('an enabled custom group authenticates as that group', () => {
+    initProxyConfig({
+      enabled: true,
+      mode: 'mihomo',
+      routes: [{ pattern: 'openai/*', endpoint: 'Live' }],
+      mihomo: {
+        mixedPort: 7890, controllerPort: 9090, controllerSecret: 'secret', selectedGroup: 'MAIN',
+        subscriptions: [{ id: 'sub-on', name: 'On', url: 'https://example.com/on' }],
+        groups: [{ name: 'Live', type: 'select', use: ['sub-on'] }],
+      },
+    } as ProxyConfig);
+    const verdict = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(verdict.mode === 'proxy' && verdict.url).toBe(mihomoRouteProxyEndpoint(7890, 'secret', 'Live').url);
+  });
+
+  test('a group whose providers all come from disabled subscriptions is pruned by the renderer, so the route falls back to the mixed port', () => {
+    initProxyConfig({
+      enabled: true,
+      mode: 'mihomo',
+      routes: [{ pattern: 'openai/*', endpoint: 'Pruned' }],
+      mihomo: {
+        mixedPort: 7890, controllerPort: 9090, controllerSecret: 'secret', selectedGroup: 'MAIN',
+        subscriptions: [{ id: 'sub-off', name: 'Off', url: 'https://example.com/off', enabled: false }],
+        groups: [{ name: 'Pruned', type: 'select', use: ['sub-off'] }],
+      },
+    } as ProxyConfig);
+    const verdict = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(verdict.mode === 'proxy' && verdict.url).toBe(mihomoMixedProxyEndpoint(7890, 'secret').url);
   });
 });
 
@@ -687,7 +721,9 @@ describe('proxy.endpoints / proxy.routes (ADR-0022 amendment)', () => {
       controllerPort: 9090,
       controllerSecret: secret,
       selectedGroup: 'MAIN',
-      groups: [{ name: 'Asia', type: 'select' }],
+      // A renderable group: the renderer prunes an empty group, and the route
+      // resolver follows the rendered set (shared `resolveRenderableGroups`).
+      groups: [{ name: 'Asia', type: 'select', proxies: ['DIRECT'] }],
     };
     const mihomoCfg = {
       enabled: true,
@@ -717,7 +753,7 @@ describe('proxy.endpoints / proxy.routes (ADR-0022 amendment)', () => {
       ], routes } as ProxyConfig);
       const urlMode = resolveEgress('https://api.openai.com/v1/x', openai);
       expect(urlMode.mode === 'proxy' && urlMode.url).toBe('http://127.0.0.1:8080');
-      initProxyConfig({ ...mihomoCfg, mihomo: { ...mihomo, groups: [{ name, type: 'select' }] }, routes } as unknown as ProxyConfig);
+      initProxyConfig({ ...mihomoCfg, mihomo: { ...mihomo, groups: [{ name, type: 'select', proxies: ['DIRECT'] }] }, routes } as unknown as ProxyConfig);
       const coreMode = resolveEgress('https://api.openai.com/v1/x', openai);
       expect(coreMode.mode === 'proxy' && coreMode.url).toBe(mihomoRouteProxyEndpoint(7890, secret, name).url);
     });

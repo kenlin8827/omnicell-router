@@ -106,6 +106,10 @@ const RULE_PROVIDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RULE_PROVIDER_BEHAVIORS = new Set<MihomoRuleProviderBehavior>(['domain', 'ipcidr', 'classical']);
 const RULE_PROVIDER_FORMATS = new Set<MihomoRuleProviderFormat>(['mrs', 'yaml', 'text']);
 
+/** Refusal when the config-boundary sanitizer drops a rule-set provider draft. */
+const RULE_PROVIDER_REJECTED_MESSAGE =
+  'rule-set provider was rejected: url must be a valid http(s) URL of at most 2048 characters without control characters, and name must be non-empty';
+
 function parseRuleProviderDraft(
   body: Record<string, unknown>,
   fallback?: MihomoRuleProvider,
@@ -1144,11 +1148,17 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       return reply.status(409).send({ status: 'error', message: `rule-set provider "${parsed.provider.id}" already exists` });
     }
     const merged = mergeProxyConfig(proxy, { mihomo: { ruleProviders: [...list, parsed.provider] } });
+    // The config boundary sanitizer decides what persists: a draft it dropped
+    // must be refused, never echoed back as saved.
+    const saved = merged.mihomo?.ruleProviders?.find((item) => item.id === parsed.provider!.id);
+    if (!saved) {
+      return reply.status(400).send({ status: 'error', message: RULE_PROVIDER_REJECTED_MESSAGE });
+    }
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     return {
       status: 'ok',
-      provider: parsed.provider,
+      provider: saved,
       ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
     };
   });
@@ -1199,17 +1209,27 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     }
     const nextList = list.map((item) => (item.id === id ? parsed.provider! : item));
     const merged = mergeProxyConfig(proxy, { mihomo: { ruleProviders: nextList } });
+    // A draft the sanitizer dropped would silently delete the existing provider
+    // (and dangle its RULE-SET references), so refuse before persisting.
+    const saved = merged.mihomo?.ruleProviders?.find((item) => item.id === existing.id);
+    if (!saved) {
+      return reply.status(400).send({ status: 'error', message: RULE_PROVIDER_REJECTED_MESSAGE });
+    }
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
-    // Keep the previous format's file on disk until the new format downloads
+    // Keep the previous format's file on disk until the new contract downloads
     // cleanly (or the provider is deleted), so a network failure during sync
-    // still permits instant rollback to the previous format.
-    if (referenced && parsed.provider.format !== existing.format) {
+    // still permits instant rollback to the previous format. A behavior edit
+    // changes the file contract too: the local file still encodes the previous
+    // behavior, so require a sync (whose validator checks the new declaration)
+    // before the core loads it.
+    const behaviorChanged = saved.behavior !== existing.behavior;
+    if (referenced && (saved.format !== existing.format || behaviorChanged)) {
       const missingSets = missingRuleSets(mihomoWorkDir(), merged.mihomo?.ruleProviders, merged.mihomo?.rules);
-      if (missingSets.length > 0) {
+      if (missingSets.length > 0 || behaviorChanged) {
         return {
           status: 'ok',
-          provider: parsed.provider,
+          provider: saved,
           ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
           needsSync: true,
         };
@@ -1219,14 +1239,14 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       const sidecar = await reconcileMihomoSidecar();
       return {
         status: 'ok',
-        provider: parsed.provider,
+        provider: saved,
         ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
         sidecar: opBody(sidecar),
       };
     }
     return {
       status: 'ok',
-      provider: parsed.provider,
+      provider: saved,
       ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
     };
   });

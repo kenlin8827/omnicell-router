@@ -106,7 +106,10 @@ export function useSessionMutations({ onChanged, onCleared }: SessionMutationsOp
       for (const plan of roots) {
         const result = await api.deleteSession(plan.id, plan.revision);
         if (result.status !== 'ok') {
-          toast.error(result.status === 'conflict' ? t('sessions.deleteConflict') : result.message || t('common.failed'));
+          // A partial delete reports once, through the partial toast below.
+          if (removed.size === 0) {
+            toast.error(result.status === 'conflict' ? t('sessions.deleteConflict') : result.message || t('common.failed'));
+          }
           break;
         }
         for (const id of plan.ids) removed.add(id);
@@ -114,8 +117,8 @@ export function useSessionMutations({ onChanged, onCleared }: SessionMutationsOp
       if (removed.size === allIds.size) toast.success(t('sessions.deleteSelectedDone', { count: removed.size }));
       else if (removed.size) toast.error(t('sessions.deleteSelectedPartial', { count: removed.size }));
     } catch (err: any) {
-      toast.error(err.message || t('common.failed'));
       if (removed.size) toast.error(t('sessions.deleteSelectedPartial', { count: removed.size }));
+      else toast.error(err.message || t('common.failed'));
     } finally {
       if (removed.size) onChanged();
     }

@@ -36,7 +36,7 @@ import {
   sanitizeMihomoDnsNameservers,
   sanitizeMihomoDnsSplitMode,
 } from './mihomo-dns.js';
-import { resolveMihomoGroupGraph, sanitizeGroupType, sanitizeLoadBalanceStrategy } from './mihomo-groups.js';
+import { renderableSubscriptionIds, resolveRenderableGroups, sanitizeGroupType, sanitizeLoadBalanceStrategy } from './mihomo-groups.js';
 import { manualNodeMapping } from './manual-node-spec.js';
 import { mihomoAuthParts, mihomoMixedAuthEntry, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoTunUpstreamAuthParts, MIHOMO_ROUTE_USER_PREFIX } from './mihomo-auth.js';
 import { ruleSetRelativePath } from './mihomo-rulesets.js';
@@ -428,28 +428,23 @@ function filterPatternForNode(name: string): string {
 }
 
 /**
- * Defensive DAG resolution and empty-group pruning on the render boundary.
- * Only enabled subscriptions contribute providers here; if a nested group's
- * sole member chain was backed by disabled subscriptions, fixpoint pruning
- * drops the whole dead chain so mihomo never rejects the document.
+ * Defensive empty-group pruning on the render boundary. Only enabled
+ * subscriptions contribute providers (resolveRenderableGroups, shared with the
+ * runtime route resolver); if a nested group's sole member chain was backed by
+ * disabled subscriptions, fixpoint pruning drops the whole dead chain so mihomo
+ * never rejects the document.
  */
 function prepareCustomGroups(
   input: RenderMihomoInput,
   mainGroup: string,
-  enabledProviders: ReadonlySet<string>,
-  allSubscriptionIds: ReadonlySet<string>,
-  manualNames: readonly string[],
 ): { customGroups: PreparedCustomGroup[]; mainGroupGroups: string[] } {
-  const mainGroupType: MihomoGroupType = sanitizeGroupType(input.groupType);
-  const resolved = resolveMihomoGroupGraph({
-    mainGroup,
-    mainGroupType,
-    rawMainGroupGroups: input.mainGroupGroups,
-    rawGroups: input.groups,
-    allowedSubscriptionIds: enabledProviders,
-    allSubscriptionIdsForReserved: allSubscriptionIds,
-    manualNames,
-    symbolicProxyMode: 'resolved',
+  const resolved = resolveRenderableGroups({
+    selectedGroup: mainGroup,
+    groupType: input.groupType,
+    mainGroupGroups: input.mainGroupGroups,
+    groups: input.groups,
+    subscriptions: input.subscriptions,
+    manualNodes: input.manualNodes,
   });
   const customGroups: PreparedCustomGroup[] = [];
   for (const group of resolved.groups) {
@@ -468,7 +463,7 @@ function prepareCustomGroups(
     const use: string[] = [];
     const filterParts: string[] = [];
     const picks = group.subscriptionNodes ?? {};
-    for (const id of enabledProviders) {
+    for (const id of renderableSubscriptionIds(input.subscriptions)) {
       const names = picks[id];
       if (!names || names.length === 0) continue;
       use.push(id);
@@ -697,8 +692,7 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
   const manual = input.manualNodes ?? [];
   const proxies = manual.map(renderManualProxy);
   const manualNames = manual.map((node) => node.name);
-  const allSubIds = new Set((input.subscriptions ?? []).map((sub) => sub.id));
-  const { customGroups, mainGroupGroups } = prepareCustomGroups(input, group, new Set(use), allSubIds, manualNames);
+  const { customGroups, mainGroupGroups } = prepareCustomGroups(input, group);
   const customGroupNames = customGroups.map((custom) => custom.name);
   let tun: RenderedMihomoConfig['tun'];
   let tunFields: Record<string, unknown> = {};

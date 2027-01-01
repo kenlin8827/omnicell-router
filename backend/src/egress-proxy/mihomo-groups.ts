@@ -7,7 +7,7 @@
  * on the main group), whole-subscription `use` with regex `filter` /
  * `exclude-filter`, and `load-balance` groups.
  */
-import { MIHOMO_GROUPS_MAX } from '../config/defaults.js';
+import { DEFAULT_MIHOMO_GROUP, MIHOMO_GROUPS_MAX } from '../config/defaults.js';
 import type {
   MihomoGroupType,
   MihomoLoadBalanceStrategy,
@@ -239,6 +239,48 @@ export interface ResolveMihomoGroupGraphInput {
 export interface ResolveMihomoGroupGraphResult {
   groups: MihomoProxyGroupConfig[];
   mainGroupGroups: string[];
+}
+
+/** The mihomo proxy-section fields that decide which custom groups render. */
+export interface RenderableGroupInput {
+  selectedGroup?: string;
+  groupType?: MihomoGroupType;
+  mainGroupGroups?: readonly string[];
+  groups?: readonly MihomoProxyGroupConfig[];
+  subscriptions?: readonly MihomoSubscription[];
+  manualNodes?: readonly MihomoManualNode[];
+}
+
+/** Ids of the subscriptions that contribute providers to a rendered config. */
+export function renderableSubscriptionIds(
+  subscriptions: readonly MihomoSubscription[] | undefined,
+): Set<string> {
+  return new Set((subscriptions ?? []).filter((sub) => sub.enabled !== false).map((sub) => sub.id));
+}
+
+/**
+ * Resolve the custom groups a rendered config actually carries: only ENABLED
+ * subscriptions contribute providers, and dead chains are fixpoint-pruned.
+ * Single source for the renderer AND the runtime route resolver, so a route
+ * target can never authenticate as a group the core never got.
+ */
+export function resolveRenderableGroups(
+  input: RenderableGroupInput,
+): { mainGroup: string; groups: MihomoProxyGroupConfig[]; mainGroupGroups: string[] } {
+  const mainGroup = input.selectedGroup && input.selectedGroup.trim() ? input.selectedGroup.trim() : DEFAULT_MIHOMO_GROUP;
+  const subscriptions = input.subscriptions ?? [];
+  const enabled = renderableSubscriptionIds(subscriptions);
+  const resolved = resolveMihomoGroupGraph({
+    mainGroup,
+    mainGroupType: sanitizeGroupType(input.groupType),
+    rawMainGroupGroups: input.mainGroupGroups,
+    rawGroups: input.groups,
+    allowedSubscriptionIds: enabled,
+    allSubscriptionIdsForReserved: new Set(subscriptions.map((sub) => sub.id)),
+    manualNames: (input.manualNodes ?? []).map((node) => node.name),
+    symbolicProxyMode: 'resolved',
+  });
+  return { mainGroup, groups: resolved.groups, mainGroupGroups: resolved.mainGroupGroups };
 }
 
 interface GroupCandidate {

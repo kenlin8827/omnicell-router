@@ -1471,7 +1471,9 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       if (addedIds.length > 0) {
         toast.success(t('proxy.ruleSetCatalogAdded', { n: addedIds.length }));
         if (syncAfter) {
-          syncRuleProviders(addedIds.length === 1 ? addedIds[0] : undefined, false, ruleSetRoute);
+          // One transfer per added provider: an omitted id syncs EVERY enabled
+          // provider, not just the picked set the button promises.
+          for (const addedId of addedIds) syncRuleProviders(addedId, false, ruleSetRoute);
         }
       }
       return { addedCount: addedIds.length, failedCount };

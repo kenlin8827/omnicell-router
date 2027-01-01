@@ -58,8 +58,13 @@ interface DiskCatalog {
   etags?: CatalogEtags;
 }
 
+interface CatalogRefreshOutcome {
+  ok: boolean;
+  error?: string;
+}
+
 interface CatalogState {
-  inflight: Map<string, Promise<void>>;
+  inflight: Map<string, Promise<CatalogRefreshOutcome>>;
   lastError?: string;
   lastFailedAt?: number;
 }
@@ -349,11 +354,11 @@ function startRefreshJob(
   workDir: string,
   resolveFetch: () => Promise<typeof fetch>,
   routeKey: 'direct' | 'node' = 'direct',
-): Promise<void> {
+): Promise<CatalogRefreshOutcome> {
   const state = stateFor(workDir);
   const existing = state.inflight.get(routeKey);
   if (existing) return existing;
-  let job!: Promise<void>;
+  let job!: Promise<CatalogRefreshOutcome>;
   job = (async () => {
     try {
       const fetchImpl = testFetchImpl ?? await resolveFetch();
@@ -362,9 +367,12 @@ function startRefreshJob(
       writeCachedCatalog(workDir, items, Date.now(), etags);
       state.lastError = undefined;
       state.lastFailedAt = undefined;
+      return { ok: true };
     } catch (err) {
-      state.lastError = err instanceof Error ? err.message : String(err);
+      const error = err instanceof Error ? err.message : String(err);
+      state.lastError = error;
       state.lastFailedAt = Date.now();
+      return { ok: false, error };
     } finally {
       if (state.inflight.get(routeKey) === job) {
         state.inflight.delete(routeKey);
@@ -427,14 +435,12 @@ export async function refreshRuleSetCatalog(
   workDir: string,
   opts: { fetchImpl?: typeof fetch; fetchFactory?: () => Promise<typeof fetch>; routeKey?: 'direct' | 'node' } = {},
 ): Promise<MihomoRuleCatalogResult & { ok: boolean; error?: string }> {
-  const state = stateFor(workDir);
   const resolveFetch = opts.fetchFactory ?? (async () => opts.fetchImpl ?? fetch);
-  await startRefreshJob(workDir, resolveFetch, opts.routeKey ?? 'direct');
+  const outcome = await startRefreshJob(workDir, resolveFetch, opts.routeKey ?? 'direct');
   const next = snapshotOf(workDir);
-  const ok = state.lastError === undefined;
   return {
-    ok,
+    ok: outcome.ok,
     ...next,
-    ...(state.lastError ? { error: state.lastError } : {}),
+    ...(outcome.error ? { error: outcome.error } : {}),
   };
 }

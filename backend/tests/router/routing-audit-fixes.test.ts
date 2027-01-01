@@ -501,6 +501,35 @@ describe('Routing audit self-proved fixes', () => {
     expect(orch.getSessionManager().getSession(sid)?.pinnedModel).toBe('p2/plus-b');
   });
 
+  it('8a. treats an explicit empty allowedTiers as no judge adoption and never clamps below the baseline', () => {
+    const blocked = decideAutoTier({
+      routing: { mode: 'smart', costEscalation: 'to_fallback_tier', auto: { allowedTiers: [] } },
+      judge: { tier: 'ultra', confidence: 0.99 },
+      judgeAdoptThreshold: 0.65,
+    });
+    expect(blocked.policy).toBe('default');
+    expect(blocked.judge?.adopted).toBe(false);
+    expect(blocked.targetTier).toBe('plus');
+
+    // Omitting the key still means all four tiers.
+    const omitted = decideAutoTier({
+      routing: { mode: 'smart', costEscalation: 'to_fallback_tier' },
+      judge: { tier: 'ultra', confidence: 0.99 },
+      judgeAdoptThreshold: 0.65,
+    });
+    expect(omitted.policy).toBe('judge_prior');
+    expect(omitted.targetTier).toBe('ultra');
+
+    // plus excluded -> baseline is the lowest permitted tier above plus.
+    const baseline = decideAutoTier({
+      routing: { mode: 'smart', costEscalation: 'to_fallback_tier', auto: { allowedTiers: ['lite', 'pro'] } },
+      judge: { tier: 'lite', confidence: 0.99 },
+      judgeAdoptThreshold: 0.65,
+    });
+    expect(baseline.policy).toBe('default');
+    expect(baseline.targetTier).toBe('pro');
+  });
+
   it('8. clamps judge tier inside allowedTiers, spreads judge credentials, and keeps RouteEntry clean', async () => {
     const clamped = decideAutoTier({
       routing: { mode: 'smart', costEscalation: 'to_fallback_tier', auto: { allowedTiers: ['plus', 'pro'] } },

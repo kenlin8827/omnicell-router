@@ -283,5 +283,11 @@ readable snapshot exists, the existing downgrade refusal applies. Empty tables
 without conflicting pre-v28 fields can use the ordinary projection. The same
 guard applies to URL mode combined with `mihomo.enabled: true`: v27 does not
 recognize the `url` spelling and would infer Mihomo mode from that flag.
+The same guard covers the mihomo fields v27 cannot express: custom `groups` or
+`mainGroupGroups`, `groupType: 'load-balance'`, `ruleProviders`, a `matchTarget`
+other than `PROXY`, a rule of type `RULE-SET` or one targeting a custom group or
+manual node, and DNS `splitMode` (other than `off`) or `directCountry`. v27
+drops or rewrites each of those, so a non-default value suppresses the shadow
+the same way.
 This exception preserves the no-inverse-migration rule. Operators must review
 the restored configuration after a downgrade.
