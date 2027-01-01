@@ -27,6 +27,7 @@ import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFO
 import { FONT_MONO } from '../lib/fonts';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
 import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
+import { useDragSort } from '../lib/use-drag-sort';
 import { type SelectionStrategy, normalizeSelection } from '../lib/selection';
 import { readProviderPriority } from '../lib/provider-priority';
 import {
@@ -206,6 +207,20 @@ const realMembers = (models: readonly MemberDraft[]): MemberDraft[] => models.sl
 const asEditorList = (models: readonly MemberDraft[]): MemberDraft[] =>
   withAddRow(models.length > 0 && models[models.length - 1].id.trim() === '' ? models.slice(0, -1) : models);
 
+/** Occurrence-stable keys: drag identity must survive a live reorder. */
+const keysWithOccurrence = (ids: readonly string[]): string[] => {
+  const seen = new Map<string, number>();
+  return ids.map((id) => {
+    const occ = seen.get(id) ?? 0;
+    seen.set(id, occ + 1);
+    return `${id}#${occ}`;
+  });
+};
+const memberRowKeys = (models: readonly Pick<MemberDraft, 'id'>[]): string[] =>
+  keysWithOccurrence(models.map((m) => m.id));
+const comboRowKeys = (list: readonly Pick<ComboDraft, 'id'>[]): string[] =>
+  keysWithOccurrence(list.map((c) => c.id.trim()));
+
 /** Centered editor dialog for one combo (portal, Esc/backdrop close). */
 const ComboDialog: React.FC<{
   draft: ComboDraft;
@@ -258,6 +273,18 @@ const ComboDialog: React.FC<{
     return names;
   }, [models]);
   const [work, setWork] = useState<ComboDraft>(() => ({ ...draft, models: asEditorList(draft.models) }));
+  const { startDrag: startMemberDrag } = useDragSort((_group, fromKey, toKey) => {
+    setWork(prev => {
+      const next = realMembers(prev.models);
+      const keys = memberRowKeys(next);
+      const from = keys.indexOf(fromKey);
+      const to = keys.indexOf(toKey);
+      if (from < 0 || to < 0 || from === to) return prev;
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved!);
+      return { ...prev, models: withAddRow(next) };
+    });
+  });
   const [pattern, setPattern] = useState('');
   /**
    * Wildcard bulk-add lives in a popover anchored to the add-row button, not in the
@@ -287,12 +314,6 @@ const ComboDialog: React.FC<{
     setPattern('');
   }, []);
   const [saving, setSaving] = useState(false);
-  // Native HTML5 drag-and-drop for member rows. A row is only draggable while
-  // its grip handle is held (gripIdx), so text selection inside the member
-  // Combobox inputs keeps working.
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
-  const [gripIdx, setGripIdx] = useState<number | null>(null);
   // Index (into the real member list) whose per-member map dialog is open.
   const [mapIdx, setMapIdx] = useState<number | null>(null);
   useBodyScrollLock(true);
@@ -421,16 +442,6 @@ const ComboDialog: React.FC<{
       [next[idx], next[target]] = [next[target], next[idx]];
       return { ...prev, models: withAddRow(next) };
     });
-  /** Drag-and-drop reorder: move the member at `from` to position `to`. */
-  const reorderMember = (from: number, to: number) =>
-    setWork(prev => {
-      const next = realMembers(prev.models);
-      const [moved] = next.splice(from, 1);
-      // Clamped so dropping on the add-row means "move to the end", and the
-      // phantom row can never be pushed into the middle of the chain.
-      next.splice(Math.min(to, next.length), 0, moved);
-      return { ...prev, models: withAddRow(next) };
-    });
 
   /**
    * A model already in the chain is not offered again. `ModelPicker` is
@@ -514,6 +525,7 @@ const ComboDialog: React.FC<{
   };
 
   const mouseDownOnOverlay = React.useRef(false);
+  const memberKeys = memberRowKeys(realMembers(work.models));
 
   return createPortal(
     <div
@@ -531,7 +543,6 @@ const ComboDialog: React.FC<{
         mouseDownOnOverlay.current = e.target === e.currentTarget && !quickOpen;
       }}
       onMouseUp={e => {
-        setGripIdx(null); // disable even if the pointer left the grip handle
         if (!quickOpen && mouseDownOnOverlay.current && e.target === e.currentTarget) onClose();
       }}
     >
@@ -612,49 +623,23 @@ const ComboDialog: React.FC<{
                 {t('combos.memberCount', { count: members.length })}
               </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div data-drag-list="" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {work.models.map((member, mIdx) => {
                 const isAddRow = mIdx === work.models.length - 1;
+                const dragKey = isAddRow ? null : memberKeys[mIdx];
                 const known = registeredIds.has(member.id);
                 return (
                   <div
-                    key={mIdx}
-                    draggable={gripIdx === mIdx}
-                    onDragStart={e => {
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', String(mIdx)); // Firefox requires data to start a drag
-                      setDragIdx(mIdx);
-                    }}
-                    onDragOver={e => {
-                      if (dragIdx === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (overIdx !== mIdx) setOverIdx(mIdx);
-                    }}
-                    onDrop={e => {
-                      e.preventDefault();
-                      if (dragIdx !== null && dragIdx !== mIdx) reorderMember(dragIdx, mIdx);
-                      setDragIdx(null);
-                      setOverIdx(null);
-                      setGripIdx(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragIdx(null);
-                      setOverIdx(null);
-                      setGripIdx(null);
-                    }}
+                    key={isAddRow ? 'add-row' : dragKey!}
+                    data-drag-item={isAddRow ? undefined : ''}
+                    data-drag-id={dragKey ?? undefined}
                     style={{
                       display: 'flex',
                       gap: '6px',
                       alignItems: 'center',
                       flexWrap: 'wrap',
                       borderRadius: '6px',
-                      border: dragIdx !== null && overIdx === mIdx && dragIdx !== mIdx
-                        ? '1px dashed var(--accent)'
-                        : isAddRow
-                          ? '1px dashed var(--divider)'
-                          : '1px solid transparent',
-                      opacity: dragIdx === mIdx ? 0.4 : 1,
+                      border: isAddRow ? '1px dashed var(--divider)' : '1px solid transparent',
                     }}
                   >
                     <span
@@ -673,9 +658,10 @@ const ComboDialog: React.FC<{
                       {isAddRow ? <Plus size={ICON_SIZE['sm']} /> : (
                         <span
                           title={t('combos.dragSort')}
-                          onMouseDown={() => setGripIdx(mIdx)}
-                          onMouseUp={() => setGripIdx(null)}
-                          style={{ cursor: 'grab', display: 'inline-flex' }}
+                          onPointerDown={(e) => {
+                            if (dragKey) startMemberDrag('members', dragKey, e);
+                          }}
+                          style={{ cursor: 'grab', display: 'inline-flex', touchAction: 'none' }}
                         >
                           <GripVertical size={ICON_SIZE['sm']} />
                         </span>
@@ -1630,12 +1616,8 @@ export const CombosPage: React.FC = () => {
   const [testingCombos, setTestingCombos] = useState<Set<string>>(new Set());
   const [testResults, setTestResults] = useState<Record<string, ComboTestResult>>({});
 
-  // Card-list drag-and-drop (same grip-drag pattern as the member rows in
-  // ComboDialog): a card is only draggable while its grip is held, so text
-  // selection on the cards keeps working.
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
-  const [gripIdx, setGripIdx] = useState<number | null>(null);
+  // Card-list drag-sort uses the shared pointer hook (grip only, so text
+  // selection on the cards keeps working).
   // Create picker mode: deterministic name groups or an AI regrouping.
   const [createMode, setCreateMode] = useState<'auto' | 'ai' | null>(null);
   /** Existing combo ids (lower-cased) → stored id; a regroup updates these in
@@ -1818,6 +1800,15 @@ export const CombosPage: React.FC = () => {
     [combos, persist]
   );
 
+  const { startDrag: startCardDrag } = useDragSort((_group, fromKey, toKey) => {
+    if (!combos) return;
+    const keys = comboRowKeys(combos);
+    const from = keys.indexOf(fromKey);
+    const to = keys.indexOf(toKey);
+    if (from < 0 || to < 0 || from === to) return;
+    void reorderCombo(from, to);
+  });
+
   /** One real minimal completion through the production pipeline. Precondition
    * throws (the id went inactive between render and click) localize via the
    * reasonCode; genuine chain failures show the gateway's own message. */
@@ -1862,6 +1853,7 @@ export const CombosPage: React.FC = () => {
   if (combos === null) {
     return <div style={{ color: 'var(--text-dim)' }}>Loading...</div>;
   }
+  const comboKeys = comboRowKeys(combos);
 
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -1897,12 +1889,13 @@ export const CombosPage: React.FC = () => {
         // chip + weight must fit, and an ellipsis here eats the model tail,
         // which is the differentiating part of the id. auto-fill still
         // degrades to one column on narrow panes.
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '14px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}>
+        <div data-drag-list="" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '14px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}>
           {combos
             .slice((combosPage - 1) * combosPageSize, combosPage * combosPageSize)
             .map((combo, rel) => {
             // idx must stay the ABSOLUTE index into `combos` — edit/delete address by it.
             const idx = (combosPage - 1) * combosPageSize + rel;
+            const cardKey = comboKeys[idx]!;
             const comboMeta = meta[combo.id.trim()];
             const membersMeta = comboMeta?.members || [];
             const inactive = comboMeta ? comboMeta.active === false : false;
@@ -1921,50 +1914,26 @@ export const CombosPage: React.FC = () => {
             const shownMembers = collapsed ? combo.models.slice(0, COMBO_PREVIEW_MEMBERS) : combo.models;
             return (
               <div
-                key={idx}
+                key={cardKey}
                 className="card"
-                draggable={gripIdx === idx}
-                onDragStart={e => {
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', String(idx)); // Firefox requires data to start a drag
-                  setDragIdx(idx);
-                }}
-                onDragOver={e => {
-                  if (dragIdx === null) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (overIdx !== idx) setOverIdx(idx);
-                }}
-                onDrop={e => {
-                  e.preventDefault();
-                  if (dragIdx !== null && dragIdx !== idx) void reorderCombo(dragIdx, idx);
-                  setDragIdx(null);
-                  setOverIdx(null);
-                  setGripIdx(null);
-                }}
-                onDragEnd={() => {
-                  setDragIdx(null);
-                  setOverIdx(null);
-                  setGripIdx(null);
-                }}
+                data-drag-item=""
+                data-drag-id={cardKey}
                 style={{
                   padding: '14px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '10px',
                   margin: 0,
-                  opacity: isDisabled ? 0.55 : dragIdx === idx ? 0.4 : 1,
-                  borderColor: dragIdx !== null && overIdx === idx && dragIdx !== idx ? 'var(--accent)' : warn || inactive ? 'var(--accent-rose)' : undefined,
-                  borderStyle: dragIdx !== null && overIdx === idx && dragIdx !== idx ? 'dashed' : undefined,
+                  opacity: isDisabled ? 0.55 : 1,
+                  borderColor: warn || inactive ? 'var(--accent-rose)' : undefined,
                 }}
               >
                 {/* Card head: grip + id + strategy badge */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span
                     title={t('combos.dragSort')}
-                    onMouseDown={() => setGripIdx(idx)}
-                    onMouseUp={() => setGripIdx(null)}
-                    style={{ cursor: 'grab', color: 'var(--text-dim)', display: 'inline-flex', flexShrink: 0 }}
+                    onPointerDown={(e) => startCardDrag('cards', cardKey, e)}
+                    style={{ cursor: 'grab', color: 'var(--text-dim)', display: 'inline-flex', flexShrink: 0, touchAction: 'none' }}
                   >
                     <GripVertical size={ICON_SIZE['sm']} />
                   </span>

@@ -32,6 +32,7 @@ import { CREDENTIAL_WEIGHT_MAX, DEFAULT_PROVIDER_PROTOCOL, PROVIDER_LOGO_MAX_BYT
 import { pickLogoFile } from '../lib/logo-pick';
 import { isDesktopShell } from '../lib/download';
 import { moveProviderToPriority, normalizeProviderPriority, readProviderPriority, writeProviderPriority } from '../lib/provider-priority';
+import { useDragSort } from '../lib/use-drag-sort';
 import {
   LimitsEditor,
   compileLimitDrafts,
@@ -1474,10 +1475,19 @@ const ProviderPriorityDialog: React.FC<{
   /** Empty draft = the default (id-sorted) order. The initial draft is the
    * order the page currently shows, so opening the dialog reveals the truth. */
   const [draft, setDraft] = useState<string[]>(() => [...order]);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  /** Insertion gap in `displayedIds` (0..length) while a row is dragged. */
-  const [dropAt, setDropAt] = useState<number | null>(null);
   const displayedIds = draft.length > 0 ? draft : defaultIds;
+  const { startDrag: startPriorityDrag } = useDragSort((_group, fromId, toId) => {
+    setDraft((prev) => {
+      const ids = prev.length > 0 ? prev : defaultIds;
+      const from = ids.indexOf(fromId);
+      const to = ids.indexOf(toId);
+      if (from < 0 || to < 0 || from === to) return prev;
+      const next = [...ids];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved!);
+      return next;
+    });
+  });
   const displayed = displayedIds
     .map((id) => byId.get(id))
     .filter((row): row is PriorityDialogRow => Boolean(row));
@@ -1514,59 +1524,24 @@ const ProviderPriorityDialog: React.FC<{
         </>
       )}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '52vh', overflowY: 'auto' }}>
+      <div data-drag-list="" style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '52vh', overflowY: 'auto' }}>
         {displayed.map((row, index) => (
           <div
             key={row.id}
-            data-priority-row=""
-            onDragOver={(e) => {
-              if (!draggingId) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
-              const rect = e.currentTarget.getBoundingClientRect();
-              const next = index + (e.clientY > rect.top + rect.height / 2 ? 1 : 0);
-              setDropAt((prev) => (prev === next ? prev : next));
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const id = draggingId;
-              const gap = dropAt;
-              setDraggingId(null);
-              setDropAt(null);
-              if (!id || gap === null) return;
-              const from = displayedIds.indexOf(id);
-              if (from < 0) return;
-              setDraft(moveProviderToPriority(displayedIds, id, gap > from ? gap - 1 : gap));
-            }}
+            data-drag-item=""
+            data-drag-id={row.id}
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 6,
               padding: '3px 0',
-              opacity: draggingId === row.id ? 0.45 : undefined,
-              boxShadow: draggingId && dropAt === index
-                ? 'inset 0 2px 0 var(--accent)'
-                : draggingId && dropAt === displayed.length && index === displayed.length - 1
-                  ? 'inset 0 -2px 0 var(--accent)'
-                  : undefined,
             }}
           >
             <span
-              draggable
               aria-hidden="true"
               title={t('op.providerPriorityDrag')}
-              onDragStart={(e) => {
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', row.id);
-                setDraggingId(row.id);
-                const rowEl = e.currentTarget.closest('[data-priority-row]');
-                if (rowEl) e.dataTransfer.setDragImage(rowEl, 12, 12);
-              }}
-              onDragEnd={() => {
-                setDraggingId(null);
-                setDropAt(null);
-              }}
-              style={{ display: 'inline-flex', flexShrink: 0, cursor: 'grab', color: 'var(--text-dim)', userSelect: 'none' }}
+              onPointerDown={(e) => startPriorityDrag('priority', row.id, e)}
+              style={{ display: 'inline-flex', flexShrink: 0, cursor: 'grab', color: 'var(--text-dim)', userSelect: 'none', touchAction: 'none' }}
             >
               <GripVertical size={ICON_SIZE['sm']} />
             </span>
