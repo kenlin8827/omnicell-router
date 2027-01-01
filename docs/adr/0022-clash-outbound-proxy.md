@@ -1587,9 +1587,11 @@ set — that shape predates `mode` and still asks for the core.
 >   emits the provider id in `use` plus a group-level `filter` regex made of
 >   one anchored exact-name pattern (`^escaped$`) per picked node, joined with
 >   backticks (mihomo splits `filter` on backticks). Regex metacharacters are
->   escaped and a backtick becomes `\x60`. A disabled subscription keeps its
->   picks in the stored config but contributes no provider to the generated
->   group until re-enabled (never silently erased). One `filter` applies to
+>   escaped and a backtick becomes `\x60`. The same escaping applies to an
+>   operator-authored group `filter` / `excludeFilter`, so a raw backtick can
+>   never split an operator regex into OR'd patterns. A disabled subscription
+>   keeps its picks in the stored config but contributes no provider to the
+>   generated group until re-enabled (never silently erased). One `filter` applies to
 >   every provider in `use`, so when two picked subscriptions share a node name
 >   the generated filter matches that name in both — a limitation of mihomo's
 >   single group-level filter, not a per-provider mapping. Because those
@@ -1695,6 +1697,10 @@ set — that shape predates `mode` and still asks for the core.
 >   (decoding Zstandard `MRS\x01` domain LOUDS Tries and IPv4/IPv6 IPCIDR ranges
 >   as well as `.yaml` and `.list` files) with server-side search, pagination,
 >   and a small mtime/size-keyed LRU cache with 5-minute idle TTL eviction.
+>   Decoding runs on a worker thread (and the cache keeps repeated searches
+>   instant) so a multi-second `.mrs` decode never blocks the gateway event
+>   loop; a preview response above the 32 MB cap keeps its own
+>   `ruleset-download-failed` message instead of the generic fetch failure.
 > - **SWR live rule-set catalog.** `GET /api/admin/proxy/mihomo/rule-providers/catalog`
 >   and `POST /api/admin/proxy/mihomo/rule-providers/catalog/refresh` maintain a
 >   disk-cached catalog of MetaCubeX `.mrs` rule-sets fetched from the
@@ -1725,8 +1731,10 @@ set — that shape predates `mode` and still asks for the core.
 > - **Whole-subscription `use` + regex filters.** Each custom group may pick
 >   whole subscriptions (`use`) with optional Go/mihomo `filter` and
 >   `excludeFilter` regexes (not JS-`RegExp` gated so flags like `(?i)` pass).
->   Mixing whole-subscription `use` with `subscriptionNodes` from a different
->   subscription is refused on save (`400 group-mixed-subscription`).
+>   Mixing whole-subscription `use` with any `subscriptionNodes` picks (same or
+>   another subscription) is refused on save (`400 group-mixed-subscription`):
+>   the resolver drops picks whenever `use` is non-empty, so accepting the mix
+>   would silently ignore them.
 > - **`load-balance` group type.** Supported on both the main group
 >   (`groupType: 'load-balance'`, `groupStrategy`) and custom groups
 >   (`strategy: 'consistent-hashing' | 'round-robin'`). Like other automatic
@@ -1905,6 +1913,11 @@ Mihomo does not preserve the authenticated user on UDP datagrams; the UDP
 forwarding plane therefore uses the primary endpoint only. Its separate
 credential is bound to the current primary URL, and a UDP request for any other
 endpoint is refused. The listener's UDP rule selects that primary outbound.
+The per-URL `IN-USER` rows are gateway-injected: the live rule table marks
+them `system: true` (`isGatewayTunRule`, matching the `ocr-upstream-` user
+prefix) so the console groups them apart from editable rules. An upstream URL
+whose host contains a comma is refused at render (the `DOMAIN` sub-rule of the
+TUN DIRECT exemption is comma-delimited).
 
 **Amendment (2026-12-29) — one model egress rule table.** Schema version 28
 replaces the separate model `excludes`, `routes` and `includes` arrays with

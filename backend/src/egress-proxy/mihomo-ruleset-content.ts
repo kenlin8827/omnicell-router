@@ -9,14 +9,19 @@
  *
  * Decoding and filtering stay server-side with a small mtime/size-keyed LRU cache
  * so inspecting large sets (e.g. 100k+ entries) never stalls the browser or
- * re-decompresses on every search keystroke.
+ * re-decompresses on every search keystroke. Decoding runs on a worker thread:
+ * a 500 KB `.mrs` geosite set takes seconds of inflate + LOUDS decoding, which
+ * on the gateway thread would stall every in-flight proxied request.
  */
 import fs from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import zlib from 'node:zlib';
 import { parse as parseYaml } from 'yaml';
+import { compiledSnapshotExe } from '../cli/paths.js';
 import { MIHOMO_RULESET_MAX_BYTES } from '../config/defaults.js';
 import type { MihomoRuleProvider, MihomoRuleProviderFormat } from '../config/types.js';
 import { githubFetch } from '../utils/github.js';
+import type { RuleSetDecodeRequest, RuleSetDecodeResponse } from './mihomo-ruleset-decode.worker.js';
 import { ruleSetFileName, ruleSetFilePath } from './mihomo-rulesets.js';
 
 const MRS_MAGIC = 'MRS\x01';
@@ -432,7 +437,57 @@ export function evictExpiredRuleSetContentCacheForTests(now: number): number {
   return contentCache.size + previewCache.size;
 }
 
-function getCachedEntries(fullPath: string, stat: fs.Stats, format: MihomoRuleProviderFormat): string[] {
+/**
+ * Compiled sidecar: a plain path resolved against the compiled ENTRY ROOT — a
+ * snapshot cannot resolve a worker through `import.meta.url` (Bun issue
+ * #16869), so the worker ships as a SECOND entrypoint
+ * (`desktop/scripts/build-sidecar.ts`), and the root is the entries' common
+ * directory (`backend/src`). Dev / `node dist`: the URL form, which Bun maps
+ * `.js` → `.ts`.
+ */
+function createRuleSetDecodeWorker(request: RuleSetDecodeRequest): Worker {
+  if (compiledSnapshotExe()) {
+    return new Worker('./egress-proxy/mihomo-ruleset-decode.worker.ts', { workerData: request });
+  }
+  return new Worker(new URL('./mihomo-ruleset-decode.worker.js', import.meta.url), { workerData: request });
+}
+
+/** Decode a rule-set on a worker thread so a multi-second `.mrs` decode never
+ *  blocks the gateway's event loop. The worker also performs the file read. */
+function decodeEntriesOffThread(request: RuleSetDecodeRequest): Promise<string[]> {
+  return new Promise<string[]>((resolve, reject) => {
+    let worker: Worker;
+    try {
+      worker = createRuleSetDecodeWorker(request);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+    let settled = false;
+    const finish = (settle: () => void): void => {
+      if (settled) return;
+      settled = true;
+      worker.removeAllListeners();
+      void Promise.resolve(worker.terminate()).catch(() => undefined);
+      settle();
+    };
+    worker.once('message', (message: RuleSetDecodeResponse) => {
+      if (message?.ok && Array.isArray(message.entries)) {
+        finish(() => resolve(message.entries as string[]));
+        return;
+      }
+      finish(() => reject(new Error(message?.message || 'rule-set decode failed')));
+    });
+    worker.once('error', (err) => {
+      finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+    });
+    worker.once('exit', (code) => {
+      if (!settled) finish(() => reject(new Error(`rule-set decode worker exited without a result (code ${code})`)));
+    });
+  });
+}
+
+async function getCachedEntries(fullPath: string, stat: fs.Stats, format: MihomoRuleProviderFormat): Promise<string[]> {
   const now = Date.now();
   evictExpiredCacheEntries(now);
   const existing = contentCache.get(fullPath);
@@ -443,11 +498,11 @@ function getCachedEntries(fullPath: string, stat: fs.Stats, format: MihomoRulePr
     contentCache.set(fullPath, existing);
     return existing.entries;
   }
-  const buf = fs.readFileSync(fullPath);
-  const { entries } = parseRuleSetContent(buf, format);
-  if (contentCache.size >= CACHE_MAX_ENTRIES) {
+  const entries = await decodeEntriesOffThread({ filePath: fullPath, format });
+  while (contentCache.size >= CACHE_MAX_ENTRIES) {
     const oldestKey = contentCache.keys().next().value;
-    if (oldestKey !== undefined) contentCache.delete(oldestKey);
+    if (oldestKey === undefined) break;
+    contentCache.delete(oldestKey);
   }
   contentCache.set(fullPath, { mtimeMs: stat.mtimeMs, size: stat.size, lastAccessMs: now, entries });
   return entries;
@@ -491,11 +546,11 @@ function paginateEntries(
   };
 }
 
-export function readMihomoRuleSetPage(
+export async function readMihomoRuleSetPage(
   workDir: string,
   provider: MihomoRuleProvider,
   opts: { query?: string; offset?: number; limit?: number } = {},
-): MihomoRuleSetContentPage {
+): Promise<MihomoRuleSetContentPage> {
   const fullPath = ruleSetFilePath(workDir, provider);
   let stat: fs.Stats;
   try {
@@ -511,7 +566,7 @@ export function readMihomoRuleSetPage(
   }
   let allEntries: string[];
   try {
-    allEntries = getCachedEntries(fullPath, stat, provider.format);
+    allEntries = await getCachedEntries(fullPath, stat, provider.format);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'failed to decode rule-set content';
     throw new RuleSetContentError('ruleset-invalid-content', message);
@@ -603,7 +658,8 @@ export async function previewMihomoCatalogRuleSetPage(
     try {
       const stat = fs.statSync(localPath);
       if (stat.isFile() && stat.size > 0) {
-        return readMihomoRuleSetPage(workDir, entry, opts);
+        // `await` keeps the pre-existing fall-through on a local read failure.
+        return await readMihomoRuleSetPage(workDir, entry, opts);
       }
     } catch {
       // Fall through to remote preview.
@@ -634,18 +690,33 @@ export async function previewMihomoCatalogRuleSetPage(
       const transport = githubFetch(fetchImpl, routeKey);
       let bytes: Buffer;
       try {
-        const fetched = await transport.read<Buffer>(
+        // The GitHub transport turns any error thrown by `accept` into `null`
+        // (then retries another mirror), so the oversize refusal travels as a
+        // value to keep its own message instead of the generic fetch failure.
+        const fetched = await transport.read<{ bytes: Buffer } | { tooLarge: true }>(
           entry.url,
           { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS) },
           async (res) => {
             if (!res.ok) return null;
-            return readBoundedResponseBody(res, MIHOMO_RULESET_MAX_BYTES, entry.id);
+            try {
+              const body = await readBoundedResponseBody(res, MIHOMO_RULESET_MAX_BYTES, entry.id);
+              return body ? { bytes: body } : null;
+            } catch (err) {
+              if (err instanceof RuleSetContentError) {
+                await res.body?.cancel().catch(() => undefined);
+                return { tooLarge: true as const };
+              }
+              throw err;
+            }
           },
         );
         if (!fetched) {
           throw new RuleSetContentError('ruleset-download-failed', `failed to fetch rule-set preview for "${entry.id}"`);
         }
-        bytes = fetched;
+        if ('tooLarge' in fetched) {
+          throw new RuleSetContentError('ruleset-download-failed', `rule-set ${entry.id} exceeds 32MB preview limit`);
+        }
+        bytes = fetched.bytes;
       } catch (err) {
         if (err instanceof RuleSetContentError) throw err;
         const message = err instanceof Error ? err.message : String(err);
@@ -654,7 +725,7 @@ export async function previewMihomoCatalogRuleSetPage(
 
       let entries: string[];
       try {
-        entries = parseRuleSetContent(bytes, entry.format).entries;
+        entries = await decodeEntriesOffThread({ buffer: bytes, format: entry.format });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'failed to decode rule-set content';
         throw new RuleSetContentError('ruleset-invalid-content', message);

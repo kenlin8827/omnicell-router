@@ -1174,7 +1174,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const offset = typeof queryObj.offset === 'string' && queryObj.offset.trim() ? Number(queryObj.offset) : undefined;
     const limit = typeof queryObj.limit === 'string' && queryObj.limit.trim() ? Number(queryObj.limit) : undefined;
     try {
-      const page = readMihomoRuleSetPage(mihomoWorkDir(), existing, { query: q, offset, limit });
+      const page = await readMihomoRuleSetPage(mihomoWorkDir(), existing, { query: q, offset, limit });
       return { status: 'ok', ...page };
     } catch (err) {
       if (err instanceof RuleSetContentError) {

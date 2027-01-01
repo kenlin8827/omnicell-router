@@ -5,8 +5,8 @@ import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig } from '../../src/config/index.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_DNS_NAMESERVERS, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
-import { isGatewayRouteRule, manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
-import { MIHOMO_ROUTE_USER_PREFIX, mihomoMixedAuthEntry, mihomoMixedProxyEndpoint, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoRouteProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
+import { isGatewayRouteRule, isGatewayTunRule, manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
+import { MIHOMO_ROUTE_USER_PREFIX, MIHOMO_TUN_UPSTREAM_USER_PREFIX, mihomoMixedAuthEntry, mihomoMixedProxyEndpoint, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoRouteProxyEndpoint, mihomoTunUpstreamAuthParts } from '../../src/egress-proxy/mihomo-auth.js';
 import { currentYaml } from '../helpers/current-config.js';
 
 describe('sanitizeProxyConfig', () => {
@@ -389,6 +389,13 @@ describe('renderMihomoConfig', () => {
     expect(isGatewayRouteRule({ type: 'InUser', payload: ` ${MIHOMO_ROUTE_USER_PREFIX}Asia` })).toBe(true);
     expect(isGatewayRouteRule({ type: 'IN-USER', payload: 'someone-else' })).toBe(false);
     expect(isGatewayRouteRule({ type: 'DOMAIN', payload: `${MIHOMO_ROUTE_USER_PREFIX}Asia` })).toBe(false);
+    // Per-URL TUN upstream listener users ride `IN-USER` too and are gateway-injected.
+    const tunUser = mihomoTunUpstreamAuthParts(secret, 'http://remote-proxy.example:1080').username;
+    expect(tunUser.startsWith(MIHOMO_TUN_UPSTREAM_USER_PREFIX)).toBe(true);
+    expect(isGatewayTunRule({ type: 'InUser', payload: `${tunUser},OCR-UPSTREAM` })).toBe(true);
+    expect(isGatewayTunRule({ type: 'IN-USER', payload: ` ${tunUser},OCR-UPSTREAM-2` })).toBe(true);
+    expect(isGatewayTunRule({ type: 'InName', payload: 'ocr-upstream' })).toBe(true);
+    expect(isGatewayTunRule({ type: 'InUser', payload: 'someone-else,OCR-UPSTREAM' })).toBe(false);
   });
 
   test('Unicode group names survive sanitizing, rendering and route credentials', () => {
@@ -557,6 +564,19 @@ describe('renderMihomoConfig', () => {
     });
     const doc = parse(rendered.yaml) as { 'proxy-groups': Array<{ name: string; filter?: string }> };
     expect(doc['proxy-groups'][1].filter).toBe(String.raw`^HK \[1\]\+\(a\)\.b\x60c\$$`);
+  });
+
+  test('operator group filters escape backticks (mihomo splits filters on them)', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      groups: [{ name: 'Esc', type: 'select', use: ['alpha'], filter: 'HK`JP', excludeFilter: 'x`y' }],
+    });
+    const doc = parse(rendered.yaml) as { 'proxy-groups': Array<{ name: string; filter?: string; 'exclude-filter'?: string }> };
+    expect(doc['proxy-groups'][1].filter).toBe(String.raw`HK\x60JP`);
+    expect(doc['proxy-groups'][1]['exclude-filter']).toBe(String.raw`x\x60y`);
   });
 
 
@@ -944,6 +964,15 @@ describe('renderMihomoConfig', () => {
     expect(doc.dns['fake-ip-filter']).toContain('second.example');
     expect(JSON.stringify(listener)).not.toContain('alice');
     expect(JSON.stringify(listener)).not.toContain('secret@');
+  });
+
+  test('TUN upstreamUrl rejects a hostname containing a comma', () => {
+    expect(() => renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: { ingressPort: 4555, directPort: 4666, upstreamPort: 4667, upstreamUrl: 'http://a,b.example:8080' },
+    })).toThrow(/comma/);
   });
 
   test('TUN proxy name avoids collisions with operator nodes and the group', () => {

@@ -2425,6 +2425,22 @@ upstream:
       expect(mixedRes.statusCode).toBe(400);
       expect(mixedRes.json()).toMatchObject({ success: false, code: 'group-mixed-subscription' });
 
+      const sameSubMixedRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              subscriptions: [{ id: 'sub-a', name: 'A', url: 'https://sub.example/a' }],
+              groups: [{ name: 'SameSub', type: 'select', use: ['sub-a'], subscriptionNodes: { 'sub-a': ['HK-01'] } }],
+            },
+          },
+        },
+      });
+      expect(sameSubMixedRes.statusCode).toBe(400);
+      expect(sameSubMixedRes.json()).toMatchObject({ success: false, code: 'group-mixed-subscription' });
+
       const okRes = await adminApp.inject({
         method: 'POST',
         url: '/api/admin/config',

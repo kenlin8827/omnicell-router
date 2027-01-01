@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { MIHOMO_RULESET_MAX_BYTES } from '../../src/config/defaults.js';
 import type { MihomoRuleProvider } from '../../src/config/types.js';
 import {
   decodeMrsRuleSet,
@@ -140,7 +141,7 @@ describe('mihomo offline rule-set content viewer', () => {
     expect(parseRuleSetContent(Buffer.from('payload:\n  - a\n'), 'yaml').entries).toEqual(['a']);
   });
 
-  test('searches, paginates, handles missing files, and invalidates LRU cache on rewrite', () => {
+  test('searches, paginates, handles missing files, and invalidates LRU cache on rewrite', async () => {
     resetRuleSetContentCacheForTests();
     const dir = tmpDir();
     const provider: MihomoRuleProvider = {
@@ -152,19 +153,19 @@ describe('mihomo offline rule-set content viewer', () => {
       enabled: true,
     };
     try {
-      expect(() => readMihomoRuleSetPage(dir, provider)).toThrow(RuleSetContentError);
+      await expect(readMihomoRuleSetPage(dir, provider)).rejects.toBeInstanceOf(RuleSetContentError);
 
       const filePath = ruleSetFilePath(dir, provider);
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(filePath, 'alpha.com\nbeta.com\ngamma.org\nalpha.org\n');
 
-      const page1 = readMihomoRuleSetPage(dir, provider, { offset: 0, limit: 2 });
+      const page1 = await readMihomoRuleSetPage(dir, provider, { offset: 0, limit: 2 });
       expect(page1.total).toBe(4);
       expect(page1.filtered).toBe(4);
       expect(page1.entries).toEqual(['alpha.com', 'beta.com']);
       expect(page1.truncated).toBe(true);
 
-      const filtered = readMihomoRuleSetPage(dir, provider, { query: 'ALPHA' });
+      const filtered = await readMihomoRuleSetPage(dir, provider, { query: 'ALPHA' });
       expect(filtered.filtered).toBe(2);
       expect(filtered.entries).toEqual(['alpha.com', 'alpha.org']);
       expect(filtered.truncated).toBe(false);
@@ -173,7 +174,7 @@ describe('mihomo offline rule-set content viewer', () => {
       fs.writeFileSync(filePath, 'delta.net\nepsilon.net\nzeta.net\n');
       const now = new Date(Date.now() + 2000);
       fs.utimesSync(filePath, now, now);
-      const refreshed = readMihomoRuleSetPage(dir, provider);
+      const refreshed = await readMihomoRuleSetPage(dir, provider);
       expect(refreshed.total).toBe(3);
       expect(refreshed.entries).toEqual(['delta.net', 'epsilon.net', 'zeta.net']);
 
@@ -181,6 +182,67 @@ describe('mihomo offline rule-set content viewer', () => {
       expect(evictExpiredRuleSetContentCacheForTests(Date.now() + 60_000)).toBe(1);
       expect(evictExpiredRuleSetContentCacheForTests(Date.now() + 6 * 60_000)).toBe(0);
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('catalog preview keeps the oversize refusal instead of the generic fetch failure', async () => {
+    resetRuleSetContentCacheForTests();
+    const dir = tmpDir();
+    const entry: MihomoRuleProvider = {
+      id: 'oversize-demo',
+      name: 'Oversize',
+      behavior: 'domain',
+      format: 'text',
+      url: 'https://example.com/oversize.txt',
+      enabled: true,
+    };
+    try {
+      let fetchCalls = 0;
+      setRuleSetPreviewFetchForTests((async () => {
+        fetchCalls += 1;
+        return new Response('x', { status: 200, headers: { 'content-length': String(MIHOMO_RULESET_MAX_BYTES + 1) } });
+      }) as unknown as typeof fetch);
+      await expect(previewMihomoCatalogRuleSetPage(dir, entry)).rejects.toMatchObject({
+        code: 'ruleset-download-failed',
+        message: expect.stringContaining('exceeds 32MB preview limit'),
+      });
+      expect(fetchCalls).toBe(1);
+    } finally {
+      setRuleSetPreviewFetchForTests(undefined);
+      resetRuleSetContentCacheForTests();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('decodes a large rule-set off the gateway thread so timers keep firing', async () => {
+    resetRuleSetContentCacheForTests();
+    const dir = tmpDir();
+    const provider: MihomoRuleProvider = {
+      id: 'big-list',
+      name: 'Big',
+      behavior: 'domain',
+      format: 'text',
+      url: 'https://example.com/big.txt',
+      enabled: true,
+    };
+    try {
+      const filePath = ruleSetFilePath(dir, provider);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const lines: string[] = [];
+      for (let i = 0; i < 120_000; i += 1) lines.push(`n${i}.example.com`);
+      fs.writeFileSync(filePath, `${lines.join('\n')}\n`);
+      let ticked = false;
+      const probe = setImmediate(() => { ticked = true; });
+      const page = await readMihomoRuleSetPage(dir, provider, { limit: 1 });
+      clearImmediate(probe);
+      expect(page.total).toBe(120_000);
+      expect(page.entries).toEqual(['n0.example.com']);
+      // An off-thread decode leaves the event loop free, so the immediate probe
+      // runs before the worker replies; a synchronous decode would clear it first.
+      expect(ticked).toBe(true);
+    } finally {
+      resetRuleSetContentCacheForTests();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

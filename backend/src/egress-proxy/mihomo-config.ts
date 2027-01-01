@@ -38,7 +38,7 @@ import {
 } from './mihomo-dns.js';
 import { renderableSubscriptionIds, resolveRenderableGroups, sanitizeGroupType, sanitizeLoadBalanceStrategy } from './mihomo-groups.js';
 import { manualNodeMapping } from './manual-node-spec.js';
-import { mihomoAuthParts, mihomoMixedAuthEntry, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoTunUpstreamAuthParts, MIHOMO_ROUTE_USER_PREFIX } from './mihomo-auth.js';
+import { mihomoAuthParts, mihomoMixedAuthEntry, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoTunUpstreamAuthParts, MIHOMO_ROUTE_USER_PREFIX, MIHOMO_TUN_UPSTREAM_USER_PREFIX } from './mihomo-auth.js';
 import { ruleSetRelativePath } from './mihomo-rulesets.js';
 
 // The field table in `manual-node-spec` owns both directions; these names stay
@@ -139,14 +139,18 @@ const TUN_UPSTREAM_LISTENER_NAME = 'ocr-upstream';
 /**
  * Whether a row from the core's live rule table (`GET /rules`) is one of the
  * rules the gateway injects for TUN capture — the sealed-listener bypass
- * (`InName` / `InType`) and the compound TUN routing rules (`AND`). Operator
- * rule types (MIHOMO_CUSTOM_RULE_TYPES) can never produce these, so the console
- * can group them apart without guessing from proxy names; the payload check
- * keeps the match even if a future core renames the rule type.
+ * (`InName` / `InType`), the compound TUN routing rules (`AND`), and the
+ * per-URL upstream listener users (`IN-USER,ocr-upstream-…,<outbound>`, one per
+ * configured TUN upstream URL). Operator rule types (MIHOMO_CUSTOM_RULE_TYPES)
+ * can never produce these, so the console can group them apart without guessing
+ * from proxy names; the payload check keeps the match even if a future core
+ * renames the rule type.
  */
 export function isGatewayTunRule(rule: { type: string; payload: string }): boolean {
-  const type = rule.type.trim().toLowerCase();
+  // Live cores spell the type "InUser"; rendered configs spell it "IN-USER".
+  const type = rule.type.trim().toLowerCase().replace(/-/g, '');
   if (type === 'inname' || type === 'intype' || type === 'and') return true;
+  if (type === 'inuser' && rule.payload.trim().startsWith(MIHOMO_TUN_UPSTREAM_USER_PREFIX)) return true;
   return /\(\s*in-?type\s*,\s*tun\s*\)/i.test(rule.payload);
 }
 
@@ -627,6 +631,12 @@ function tunUpstreamEndpoint(raw: string): TunUpstreamEndpoint {
   const port = Number(url.port || (scheme === 'https' ? 443 : 80));
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('tun upstreamUrl has an invalid endpoint');
+  }
+  // Rule lines are comma-delimited: a comma in the hostname would split the
+  // `DOMAIN,<host>` sub-rule of the TUN DIRECT exemption into extra fields and
+  // the core would reject the whole config.
+  if (host.includes(',')) {
+    throw new Error('tun upstreamUrl host cannot contain a comma');
   }
   let username: string | undefined;
   let password: string | undefined;

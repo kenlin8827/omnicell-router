@@ -54,11 +54,13 @@ if (bunTarget) {
 // cannot resolve a worker through `import.meta.url` (Bun issue #16869), so the
 // orchestrator spawns it by plain path, which Bun resolves against the entries'
 // common directory (`backend/src`). Dropping this entry breaks history delete.
-// The snapshot write worker needs the same treatment for the same reason.
+// The snapshot write worker and the rule-set decode worker need the same
+// treatment for the same reason.
 spawnArgs.push(
   '../backend/src/index.ts',
   '../backend/src/ingress-proxy/traffic-delete.worker.ts',
   '../backend/src/snapshot/write-worker.ts',
+  '../backend/src/egress-proxy/mihomo-ruleset-decode.worker.ts',
   '--outfile',
   outfile,
 );

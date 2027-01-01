@@ -66,12 +66,18 @@ export function mihomoRouteProxyEndpoint(port: number, secret: string | undefine
   return { url: `http://${mihomoRouteAuthEntry(trimmed, group)}@127.0.0.1:${port}`, origin };
 }
 
+/** Username prefix of a per-URL TUN upstream listener user. A stable marker
+ *  for the core's live rule table: the gateway emits one
+ *  `IN-USER,<user>,<outbound>` rule per configured upstream URL and the console
+ *  groups those rows as gateway-injected. */
+export const MIHOMO_TUN_UPSTREAM_USER_PREFIX = 'ocr-upstream-';
+
 /** A listener user identifies the exact URL rendered into a TUN outbound.
  * Binding the identity to the entire URL also makes a pending config reload
  * fail authentication instead of selecting a stale or different outbound. */
 export function mihomoTunUpstreamAuthParts(secret: string, proxyUrl: string, udp = false): { username: string; password: string } {
   const digest = (purpose: string) => crypto.createHmac('sha256', secret).update(`${udp ? 'udp' : 'tcp'}\0${purpose}\0${proxyUrl.trim()}`).digest('hex');
-  return { username: `ocr-upstream-${digest('user').slice(0, 32)}`, password: digest('password').slice(0, 32) };
+  return { username: `${MIHOMO_TUN_UPSTREAM_USER_PREFIX}${digest('user').slice(0, 32)}`, password: digest('password').slice(0, 32) };
 }
 
 /** HTTP or SOCKS spelling of the same URL-specific sealed listener. */

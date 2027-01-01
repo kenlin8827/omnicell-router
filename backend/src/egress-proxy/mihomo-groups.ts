@@ -72,6 +72,9 @@ export function sanitizeLoadBalanceStrategy(raw: unknown): MihomoLoadBalanceStra
  * Trimmed Go/mihomo regex string (1..256 chars, no control characters).
  * Intentionally does NOT validate with JS `new RegExp()`: mihomo uses Go RE2
  * and legitimately accepts inline flags such as `(?i)`.
+ * A raw backtick is escaped (`\x60`) because mihomo splits a group `filter` /
+ * `exclude-filter` on backticks into OR'd regexes; unescaped, an operator regex
+ * like ``HK`JP`` would silently mean `HK` OR `JP`.
  */
 export function sanitizeGroupRegex(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -79,7 +82,7 @@ export function sanitizeGroupRegex(raw: unknown): string | undefined {
   if (!value || value.length > MIHOMO_GROUP_REGEX_MAX) return undefined;
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
-  return value;
+  return value.replace(/`/g, '\\x60');
 }
 
 function dedupeStrings(raw: unknown): string[] {
@@ -627,22 +630,24 @@ export function validateMihomoGroupsBeforeSave(
     return out;
   };
 
-  // Mixed whole-subscription `use` + `subscriptionNodes` for a different sub id.
+  // Whole-subscription `use` + any `subscriptionNodes` picks: the graph resolver
+  // drops picks whenever `use` is non-empty (one group `filter` applies to every
+  // provider in `use`), so a save carrying both would silently ignore the picks.
+  // Reject the mix instead of accepting a declaration the renderer discards.
   for (const group of parsed) {
     const use = resolveUseIds(group.rec.use);
     if (use.length === 0) continue;
-    const useSet = new Set(use);
     const rawPicks = group.rec.subscriptionNodes;
     if (rawPicks && typeof rawPicks === 'object' && !Array.isArray(rawPicks)) {
-      const otherIds = Object.keys(rawPicks).filter((id) => {
-        if (!configuredSubIds.has(id) || useSet.has(id)) return false;
+      const pickIds = Object.keys(rawPicks).filter((id) => {
+        if (!configuredSubIds.has(id)) return false;
         const list = (rawPicks as Record<string, unknown>)[id];
         return Array.isArray(list) && list.some((entry) => cleanSubscriptionNodeName(entry) !== undefined);
       });
-      if (otherIds.length > 0) {
+      if (pickIds.length > 0) {
         return {
           code: 'group-mixed-subscription',
-          message: `Proxy group "${group.name}" cannot mix whole-subscription use with individual nodes from another subscription (${otherIds.join(', ')}); nest separate groups instead`,
+          message: `Proxy group "${group.name}" cannot mix whole-subscription use with individual node picks (${pickIds.join(', ')}); nest separate groups instead`,
           detail: group.name,
         };
       }
