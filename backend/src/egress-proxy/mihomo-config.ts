@@ -715,7 +715,6 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
       throw new Error('tun upstreamUrl requires upstreamPort');
     }
     const upstreams = upstreamUrls.map(url => ({ url, endpoint: tunUpstreamEndpoint(url), auth: mihomoTunUpstreamAuthParts(input.secret, url) }));
-    const upstream = upstreams[0]?.endpoint;
     const udpForward = input.tun.udpForward ?? 'reject';
     // The SOCKS5 outlet is needed whenever TUN has any non-HTTP TCP or UDP to
     // hand over: `socksPort` is supplied by the sidecar for every TUN config,
