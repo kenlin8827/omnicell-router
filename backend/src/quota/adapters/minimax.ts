@@ -2,6 +2,7 @@ import type { LastProbeCapture, QuotaCodeAdapter, QuotaAdapterContext, QuotaProb
 import { LAST_BODY_MAX_CHARS, LAST_BODY_MAX_JSON_CHARS, classifyThrownFailure, failureCause } from '../engine.js';
 import { DEFAULT_QUOTA_PROBE_TIMEOUT_MS } from '../../config/defaults.js';
 import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
+import { quotaFetchFor } from '../transport.js';
 
 /**
  * MiniMax quota — built-in code adapter (L-c).
@@ -192,7 +193,7 @@ export const MINIMAX_ADAPTER: QuotaCodeAdapter = {
   providerIds: ['minimax', 'minimax-cn', 'minimax-coding-plan', 'minimax-cn-coding-plan'],
 
   async probe(ctx: QuotaAdapterContext): Promise<QuotaProbeOutcome> {
-    const doFetch = ctx.fetchImpl ?? fetch;
+    const doFetch = ctx.fetchImpl ?? quotaFetchFor(ctx.providerId);
     const now = ctx.now ?? Date.now;
     const timeoutMs = ctx.timeoutMs ?? DEFAULT_QUOTA_PROBE_TIMEOUT_MS;
     const urls = urlsFor(ctx.providerId);

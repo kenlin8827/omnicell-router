@@ -1934,3 +1934,25 @@ node (`proxy [name] not found`), so per-node routing is expressed as a custom
 group that selects the node. The Model Egress Rules page states this scope in
 an InfoTip on the Destination column header and links to the proxy core's
 Groups section (`/proxy/egress/mihomo/groups`), where that group is created.
+
+
+## Amendment (2027-01-01) — provider-scoped quota egress on every transport
+
+All quota HTTP requests use the shared provider-scoped transport in
+`quota/transport.ts`: built-in and operator DSL entries, the MiniMax adapter
+(including each fallback URL), and injected plugin adapters regardless of whether
+`egressOrigins` is declared. These calls carry `{ provider }`, never a guessed
+model. The same `proxy.modelRules` resolver used by inference decides the exit:
+`provider/*` covers quota, a model-specific pattern does not, direct rules take
+precedence, and no match selects direct. A proxy rule without a usable endpoint
+is refused before dialing. Plugin-owned dialing retains its explicit plugin
+setting through `host.fetch`; the default follows the same provider rules.
+Direct verdicts retain the shared transport's TUN bypass and runtime environment
+semantics; this change does not alter TLS trust or disable certificate validation.
+Injected test transports remain explicit overrides. Request inputs preserve their
+method, headers, body, cancellation and init overrides when passed to an adapter.
+
+Regression: `resilience/quota-egress.test.ts` covers all built-in DSL providers,
+operator entries, MiniMax fallback attempts, plugin adapters with and without
+origin declarations, model-only non-matches, direct precedence, named proxy
+destinations, unavailable-proxy refusal, and Request preservation.

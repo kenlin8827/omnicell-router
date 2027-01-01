@@ -3,7 +3,7 @@ import { BUILTIN_QUOTA_DECLARATIONS, builtinAdapters } from './declarations.js';
 import { evalSuccessIf, resolveWindows, validateEntry } from './dsl.js';
 import { captureBody, resolveVerdict, upstreamCode } from './verdict.js';
 import { getQuotaStore, providerCredentialKey } from './store.js';
-import { proxiedFetch } from '../utils/proxy.js';
+import { quotaFetchFor } from './transport.js';
 import { parseRetryAfterSeconds } from '../utils/retry-after.js';
 import type {
   QuotaCodeAdapter,
@@ -260,7 +260,7 @@ export interface ProbeRunResult {
 }
 
 export async function runDslProbe(entry: QuotaProbeEntry, opts: RunProbeOpts): Promise<ProbeRunResult> {
-  const doFetch = opts.fetchImpl ?? fetch;
+  const doFetch = opts.fetchImpl ?? quotaFetchFor(opts.providerId);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_QUOTA_PROBE_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -512,32 +512,9 @@ export async function probeCredential(target: QuotaTarget, opts: RunProbeOpts): 
     // id stands in for a URL here: the throw happened before (or outside) any
     // exchange core could see.
     try {
-      // A plugin-mediated adapter declares the origins it dials; the transport
-      // they get is proxy-guarded per call site (ADR-0022), so the operator's
-      // split governs a plugin-wire quota read too. The url argument a caller
-      // passes to `fetchImpl` is the classification key.
-      let adapterFetch = opts.fetchImpl;
-      if (!adapterFetch && target.adapter.egressOrigins) {
-        adapterFetch = async (input: string | URL | Request, init?: RequestInit) => {
-          // A Request carries its own method/headers/body. When the caller
-          // supplies no explicit init, preserve them — extracting only `.url`
-          // would silently degrade a credentialed POST quota read to a bare
-          // GET. Read the body as text so no stream/duplex handling is needed.
-          if (input instanceof Request && !init) {
-            const body = input.body ? await input.text() : undefined;
-            return proxiedFetch(
-              input.url,
-              { method: input.method, headers: input.headers, ...(body !== undefined ? { body } : {}) },
-              { provider: opts.providerId }
-            );
-          }
-          return proxiedFetch(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
-            init,
-            { provider: opts.providerId }
-          );
-        };
-      }
+      // Every adapter receives the same provider-scoped transport as DSL probes,
+      // regardless of whether it declares diagnostic origins (ADR-0022).
+      const adapterFetch = opts.fetchImpl ?? quotaFetchFor(opts.providerId);
       outcome = await target.adapter.probe({ providerId: opts.providerId, key: opts.key, fetchImpl: adapterFetch, now, timeoutMs: opts.timeoutMs });
       http = outcome.http;
     } catch (err) {

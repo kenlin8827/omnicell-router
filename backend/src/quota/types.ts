@@ -368,8 +368,8 @@ export type QuotaProbeOutcome =
  * inverted semantics — the classes the DSL bans). It receives the RAW key
  * in-process only (the same consumer contract as the executor chain — raw
  * keys travel in memory, never onto a surface); returned values are
- * display-safe aggregates. `fetchImpl` / `now` are test seams — production
- * wiring passes the globals.
+ * display-safe aggregates. Production supplies a provider-scoped `fetchImpl`;
+ * tests may override the transport and clock.
  */
 export interface QuotaAdapterContext {
   providerId: string;
@@ -385,12 +385,9 @@ export interface QuotaCodeAdapter {
   /** Which covered providers resolve to this adapter (region-aware sets). */
   providerIds: string[];
   /**
-   * Origins this adapter may dial for `providerId` — absent when the adapter
-   * has no plugin-mediated transport to describe (a core code adapter that
-   * already dials through `proxiedFetch`). Present: the engine hands `probe()`
-   * a `fetchImpl` that applies `proxy.includes` / `proxy.excludes` to whichever
-   * of these URLs the adapter actually requests, so a plugin-owned entry is
-   * proxied exactly like a built-in one.
+   * Origins this adapter may dial for `providerId`, for diagnostics. The engine
+   * supplies a provider-scoped `fetchImpl` governed by `proxy.modelRules` to
+   * every adapter, including one without an origin declaration.
    */
   egressOrigins?(providerId: string, baseURL?: string): readonly string[];
   probe(ctx: QuotaAdapterContext): Promise<QuotaProbeOutcome>;

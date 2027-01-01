@@ -564,15 +564,9 @@ export interface ModelServicePlugin {
    */
   quotaCheck?(ctx: QuotaAdapterContext): Promise<QuotaProbeOutcome>;
   /**
-   * Optional: the upstream hosts this plugin talks to for a given provider
-   * entry, so the core can build an egress-aware transport for INJECTED
-   * seams (`quotaCheck`'s `fetchImpl`) without the plugin naming a proxy.
-   *
-   * Only needed where the core, not the plugin, owns the call — a plugin that
-   * does its own dialing uses `host.fetch` instead. Returned URLs are matched
-   * against `proxy.includes` / `proxy.excludes` per call site at dial time, so
-   * an entry that spreads work over several origins is still classified
-   * correctly, one origin per attempt.
+   * Optional upstream origins for diagnostics. Injected quota transports always
+   * apply provider-scoped `proxy.modelRules`, whether or not origins are declared.
+   * A plugin that owns its dialing uses `host.fetch` with the same provider.
    */
   egressOrigins?(providerId: string, baseURL?: string): readonly string[];
   /** Optional: notified after the operator saves plugin settings; the merged
