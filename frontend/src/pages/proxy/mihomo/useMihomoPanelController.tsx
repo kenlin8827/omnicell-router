@@ -948,6 +948,9 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   const [presetMode, setPresetMode] = useState<PresetMode>(defaultPresetMode);
   const [presetCountry, setPresetCountry] = useState(defaultPresetCountry);
   const [presetGeoRoute, setPresetGeoRoute] = useState<MihomoGeoRoute>('machine');
+  /** Route the active preset download was started on; keeps progress/busy
+   *  bound to the running transfer when the operator flips the route picker. */
+  const [presetTransferRoute, setPresetTransferRoute] = useState<MihomoGeoRoute | null>(null);
   const [presetPickDefaults, setPresetPickDefaults] = useState(true);
   const [presetPickCreateFinal, setPresetPickCreateFinal] = useState(false);
   const [presetPickDnsSplit, setPresetPickDnsSplit] = useState(true);
@@ -965,7 +968,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   };
   /** The preset geo download lives in the transfer store: progress and busy
    *  state derive from it, so both survive a route switch. */
-  const presetTransferId = `mihomo:geo:${presetGeoRoute}`;
+  const presetTransferId = `mihomo:geo:${presetTransferRoute ?? presetGeoRoute}`;
   const presetEntry = transfers[presetTransferId];
   const presetRun = mihomoRun(presetTransferId);
   const presetPaused = presetEntry?.phase === 'paused';
@@ -975,8 +978,11 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
    *  missing pair makes both the rule save and the core start refuse. */
   const [geo, setGeo] = useState<MihomoGeoReport | null>(null);
   const [geoRoute, setGeoRoute] = useState<MihomoGeoRoute>('machine');
-  const geoSyncEntry = transfers[`mihomo:geo:${geoRoute}`];
-  const geoSyncRun = mihomoRun(`mihomo:geo:${geoRoute}`);
+  /** Route the active geo sync was started on (same route-switch guard as the preset transfer). */
+  const [geoTransferRoute, setGeoTransferRoute] = useState<MihomoGeoRoute | null>(null);
+  const geoTransferId = `mihomo:geo:${geoTransferRoute ?? geoRoute}`;
+  const geoSyncEntry = transfers[geoTransferId];
+  const geoSyncRun = mihomoRun(geoTransferId);
   const geoSyncPaused = geoSyncEntry?.phase === 'paused';
   const geoBusy = geoSyncRun !== undefined;
   /** The rules section has THREE views that never render together: the editable
@@ -1194,10 +1200,12 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
         // The geo download runs in the transfer store: progress survives a
         // route switch, and `await` still gates the rule merge below on it.
         const geoResult: { current: Awaited<ReturnType<typeof api.downloadMihomoGeo>> | null } = { current: null };
-        await startTransfer(presetTransferId, {
+        const geoRouteForRun = presetGeoRoute;
+        setPresetTransferRoute(geoRouteForRun);
+        await startTransfer(`mihomo:geo:${geoRouteForRun}`, {
           initial: { stage: 'download', asset: 'geoip', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-          cancelRemote: () => api.cancelMihomoTransfer(`geo:${presetGeoRoute}`),
-          request: (signal, onEvent, runOpts) => api.downloadMihomoGeo(presetGeoRoute, {
+          cancelRemote: () => api.cancelMihomoTransfer(`geo:${geoRouteForRun}`),
+          request: (signal, onEvent, runOpts) => api.downloadMihomoGeo(geoRouteForRun, {
             onProgress: (file, downloaded, total) => onEvent({ stage: 'download', asset: file, downloaded, total }),
             ...(runOpts?.restart ? { restart: true } : {}),
             signal,
@@ -1303,11 +1311,13 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
    * a temp file first.
    */
   const syncGeo = () => {
-    const transferId = `mihomo:geo:${geoRoute}`;
+    const routeForRun = geoRoute;
+    setGeoTransferRoute(routeForRun);
+    const transferId = `mihomo:geo:${routeForRun}`;
     void startTransfer<Awaited<ReturnType<typeof api.downloadMihomoGeo>>>(transferId, {
       initial: { stage: 'download', asset: 'geoip', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-      cancelRemote: () => api.cancelMihomoTransfer(`geo:${geoRoute}`),
-      request: (signal, onEvent, runOpts) => api.downloadMihomoGeo(geoRoute, {
+      cancelRemote: () => api.cancelMihomoTransfer(`geo:${routeForRun}`),
+      request: (signal, onEvent, runOpts) => api.downloadMihomoGeo(routeForRun, {
         refresh: true,
         ...(runOpts?.restart ? { restart: true } : {}),
         onProgress: (file, downloaded, total) => onEvent({ stage: 'download', asset: file, downloaded, total }),
@@ -3050,8 +3060,8 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     changeRoutingMode, mihomoKey, patchMihomo, mihomoDraft, draftKey, savedKey, setSavedKey, dirty, persistMihomo, handleSave,
     customRules, setCustomRules, customRulesDirty, customRulesSynced, ruleSel, setRuleSel,
     importOpen, setImportOpen, importSource, setImportSource, importSubId, setImportSubId, importText, setImportText, importMap, setImportMap, importResult, setImportResult, importPicked, setImportPicked,
-    presetOpen, setPresetOpen, presetRows, presetPickDefaults, setPresetPickDefaults, presetGeoPresent, setPresetGeoPresent, presetEntry, presetRun, presetPaused, presetBusy,
-    geo, setGeo, geoRoute, setGeoRoute, geoSyncEntry, geoSyncRun, geoSyncPaused, geoBusy,
+    presetOpen, setPresetOpen, presetRows, presetPickDefaults, setPresetPickDefaults, presetGeoPresent, setPresetGeoPresent, presetEntry, presetRun, presetPaused, presetBusy, presetTransferId,
+    geo, setGeo, geoRoute, setGeoRoute, geoSyncEntry, geoSyncRun, geoSyncPaused, geoBusy, geoTransferId,
     rulesView, setRulesView, ruleSourceFilter, setRuleSourceFilter, importFilter, setImportFilter, importBusy,
     editRule, addRule, removeRule, moveRule, saveCustomRules, quickAddRuleSetRule, customRulesValid, openPresets, reloadPresets, applyPresets, syncGeo, toggleRuleSel, ruleSourceLabel, ruleSourceOptions, ruleRows, allRulesSelected, toggleAllRules,
     matchTarget, setMatchTarget, changeMatchTarget, resetCustomRules,

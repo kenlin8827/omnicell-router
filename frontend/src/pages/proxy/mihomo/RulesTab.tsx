@@ -20,7 +20,7 @@ export const RulesTab: React.FC = () => {
     highlightedLiveRuleIndex, importApplyMatch, importBusy, importFilter, importMap, importOpen, importPicked, importPreview, importResult, importSource,
     importSubId, importText, importVisible, matchTarget, mihomo, moveRule, openPresets, openRuleProbe, presetBusy, presetCountry,
     presetCountries, presetGeoPresent, presetGeoRoute, presetMode, presetOpen, presetPaused, presetPickCreateFinal, presetPickDefaults,
-    presetPickDnsSplit, presetRows, presetRun, refreshRules, reloadPresets, resetCustomRules,
+    presetPickDnsSplit, presetRows, presetRun, presetTransferId, refreshRules, reloadPresets, resetCustomRules,
     removeRule, ruleProviders, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, ruleTargetOptions, rules, rulesError,
     rulesView, runImport, saveCustomRules, setImportApplyMatch, setImportFilter, setImportMap, setImportOpen, setImportPicked,
     setImportResult, setImportSource, setImportSubId, setImportText, setPresetCountry, setPresetGeoRoute, setPresetMode, setPresetOpen,
@@ -586,7 +586,7 @@ export const RulesTab: React.FC = () => {
                       {presetPaused ? (
                         <>
                           <span>{t('localModels.modelDownloadPaused')}</span>
-                          <button className="btn btn-sm" onClick={() => resumeTransfer(`mihomo:geo:${presetGeoRoute}`)}>{t('localModels.modelDownloadResume')}</button>
+                          <button className="btn btn-sm" onClick={() => resumeTransfer(presetTransferId)}>{t('localModels.modelDownloadResume')}</button>
                         </>
                       ) : (
                         <span>
@@ -597,7 +597,7 @@ export const RulesTab: React.FC = () => {
                             : `${(presetRun.downloaded / 1_048_576).toFixed(1)} MB`}
                         </span>
                       )}
-                      <button className="btn btn-sm" onClick={() => cancelTransfer(`mihomo:geo:${presetGeoRoute}`)}>{t('common.cancel')}</button>
+                      <button className="btn btn-sm" onClick={() => cancelTransfer(presetTransferId)}>{t('common.cancel')}</button>
                     </div>
                   )}
                 </div>

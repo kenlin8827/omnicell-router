@@ -2258,6 +2258,16 @@ describe('mihomo admin routes', () => {
       });
       expect(behaviorPut.statusCode).toBe(200);
       expect(behaviorPut.json().needsSync).toBe(true);
+
+      // Editing only the URL of a referenced provider also invalidates the
+      // cached file even though format/behavior are unchanged.
+      const urlPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'classical', format: 'yaml', url: 'https://example.com/keep-v2.yaml' },
+      });
+      expect(urlPut.statusCode).toBe(200);
+      expect(urlPut.json().needsSync).toBe(true);
     } finally {
       saveConfig({ proxy: prevProxy });
       await fs.rm(keepFile, { force: true });
@@ -2361,6 +2371,29 @@ upstream:
       });
       expect(rawDnsRes.statusCode).toBe(400);
       expect(rawDnsRes.json()).toMatchObject({ success: false, status: 'error', code: 'dns-country-required' });
+
+      // URL mode is not exempt: a raw save writing an invalid split is refused
+      // just like the JSON save path.
+      const rawUrlDnsRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config/raw',
+        payload: {
+          yaml: `
+schemaVersion: 24
+upstream:
+  proxy:
+    mode: url
+    mihomo:
+      dns:
+        viaProxy: true
+        nameservers:
+          - https://1.1.1.1/dns-query
+        splitMode: geo-fallback
+`,
+        },
+      });
+      expect(rawUrlDnsRes.statusCode).toBe(400);
+      expect(rawUrlDnsRes.json()).toMatchObject({ success: false, status: 'error', code: 'dns-country-required' });
     } finally {
       saveConfig({ proxy: prevProxy });
       await adminApp.close();

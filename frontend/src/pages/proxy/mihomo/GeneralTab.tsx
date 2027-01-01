@@ -21,7 +21,7 @@ import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const GeneralTab: React.FC = () => {
   const {
-    t, busy, changeRoutingMode, coreReady, coreRun, geo, geoBusy, geoRoute, geoSyncPaused, geoSyncRun,
+    t, busy, changeRoutingMode, coreReady, coreRun, geo, geoBusy, geoRoute, geoTransferId, geoSyncPaused, geoSyncRun,
     installLabel, mihomo, mihomoTransferActions, mode, openEndpointTest, patchMihomo, routingPending, runCore, saveBar,
     setAutoStart, setGeoRoute, setTab, status, syncGeo,
   } = useMihomoPanel();
@@ -300,7 +300,7 @@ export const GeneralTab: React.FC = () => {
                         </>
                       )}
                       {geoSyncPaused && <span>{t('localModels.modelDownloadPaused')}</span>}
-                      {mihomoTransferActions(`mihomo:geo:${geoRoute}`)}
+                      {mihomoTransferActions(geoTransferId)}
                     </div>
                   )}
                 </div>

@@ -470,6 +470,55 @@ describe('outbound proxy page mode-driven panel', () => {
     expect(save().disabled).toBe(false);
   });
 
+  it('persists clearing every named endpoint with an explicit empty list', async () => {
+    getConfig.mockResolvedValue({
+      proxy: {
+        enabled: true,
+        mode: 'url',
+        url: 'http://fallback:7890',
+        endpoints: [{ id: 'a', name: 'Tokyo', url: 'http://a:8080', primary: true }],
+        mihomo: { subscriptions: [] },
+      },
+    });
+    renderPage();
+    await screen.findByRole('button', { name: MIHOMO_MODE });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove endpoint' }));
+    expect(screen.queryByPlaceholderText('name label')).toBeNull();
+    const save = screen.getByRole('button', { name: /^Save settings$/ }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+
+    await vi.waitFor(() => expect(saveConfig).toHaveBeenCalled());
+    expect(saveConfig.mock.calls.at(-1)?.[0].proxy.endpoints).toEqual([]);
+  });
+
+  it('stays dirty when the server sanitizer drops a saved endpoint row', async () => {
+    getConfig.mockResolvedValue({
+      proxy: {
+        enabled: true,
+        mode: 'url',
+        url: '',
+        endpoints: [{ id: 'a', name: 'Tokyo', url: 'http://a:8080', primary: true }],
+        mihomo: { subscriptions: [] },
+      },
+    });
+    saveConfig.mockResolvedValue({
+      status: 'ok',
+      proxy: { enabled: true, mode: 'url', url: '', mihomo: { subscriptions: [] } },
+    });
+    renderPage();
+    await screen.findByRole('button', { name: MIHOMO_MODE });
+
+    fireEvent.change(screen.getByPlaceholderText('http://user:pass@host:port · socks5://user:pass@host:port'), {
+      target: { value: 'bogus://dropped-by-sanitizer' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Save settings$/ }));
+
+    // The server stored no endpoints: the draft row is not reported as saved.
+    await screen.findByRole('button', { name: /Discard changes/ });
+  });
+
   it('offers a discard-changes button only while dirty, and it re-pulls the saved draft', async () => {
     getConfig.mockResolvedValue({
       proxy: { enabled: true, mode: 'url', url: 'http://saved:7890', endpoints: [], mihomo: { subscriptions: [] } },

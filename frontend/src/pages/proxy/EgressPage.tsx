@@ -103,7 +103,14 @@ export const EgressPage: React.FC = () => {
   const keyOf = (p: ProxyShape) =>
     JSON.stringify({
       url: p.url ?? '',
-      endpoints: p.endpoints ?? [],
+      // Canonical fields: the sanitizer drops `primary: false`, so a raw
+      // JSON.stringify would keep a just-saved draft looking dirty.
+      endpoints: (p.endpoints ?? []).map(e => ({
+        id: e.id ?? '',
+        name: e.name ?? '',
+        url: e.url ?? '',
+        primary: e.primary === true,
+      })),
     });
   const draftKey = proxy ? keyOf(proxy) : null;
   const dirty = savedKey !== null && draftKey !== null && savedKey !== draftKey;
@@ -165,14 +172,20 @@ export const EgressPage: React.FC = () => {
         const cfg = await api.getConfig();
         const latest = (cfg.proxy || {}) as ProxyShape;
         const next: ProxyShape = { ...latest, mode: latest.mode === 'mihomo' ? 'mihomo' : 'url', ...partial };
-        await api.saveConfig({ proxy: next });
+        const res = await api.saveConfig({ proxy: next });
         const committed: Partial<ProxyShape> = {};
         if ('enabled' in partial) committed.enabled = partial.enabled;
         if ('mode' in partial) committed.mode = partial.mode;
         patch(committed);
         if ('url' in partial || 'endpoints' in partial) {
-          savedNames.current = new Set((next.endpoints ?? []).map(e => e.name.trim().toLowerCase()));
-          setSavedKey(keyOf(next));
+          // The server returns the sanitized proxy it actually stored: baseline
+          // against that, so a row the sanitizer dropped stays visibly dirty
+          // instead of being reported as saved until the next reload.
+          const saved = (res && typeof res === 'object' && 'proxy' in res && res.proxy && typeof res.proxy === 'object')
+            ? (res.proxy as ProxyShape)
+            : next;
+          savedNames.current = new Set((saved.endpoints ?? []).map(e => e.name.trim().toLowerCase()));
+          setSavedKey(keyOf(saved));
         }
         if (notify) toast.success(t('proxy.savedNotice'));
       } catch (err: any) {
@@ -190,7 +203,9 @@ export const EgressPage: React.FC = () => {
 
   const handleSave = () => {
     const draft = proxyRef.current;
-    if (draft) persist({ url: draft.url ?? '', endpoints: draft.endpoints?.length ? draft.endpoints : undefined }, true);
+    // Always send `endpoints` (an explicit `[]` clears the stored list): an
+    // absent key leaves the previous rows in place through mergeProxyConfig.
+    if (draft) persist({ url: draft.url ?? '', endpoints: draft.endpoints ?? [] }, true);
   };
 
   // --- Geo bootstrap recovery (ADR-0022) --------------------------------------

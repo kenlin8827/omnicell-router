@@ -281,6 +281,7 @@ export function normalizeChainsOrder(
   chains: string[],
   proxies?: Record<string, MihomoProxyNode>,
   ruleProxy?: string,
+  source?: 'connections' | 'logs',
 ): string[] {
   if (chains.length <= 1) return [...chains];
   const first = chains[0];
@@ -289,6 +290,11 @@ export function normalizeChainsOrder(
   const firstIsGroup = isGroupNode(proxies?.[first]) || (Boolean(ruleKey) && first.toLowerCase() === ruleKey);
   const lastIsGroup = isGroupNode(proxies?.[last]) || (Boolean(ruleKey) && last.toLowerCase() === ruleKey);
   if (!firstIsGroup && lastIsGroup) {
+    return [...chains].reverse();
+  }
+  // Neither metadata source resolved an end: fall back to the documented order
+  // of the source (`/connections` is leaf-first, `/logs` is group-first).
+  if (!firstIsGroup && !lastIsGroup && source === 'connections') {
     return [...chains].reverse();
   }
   return [...chains];
@@ -572,7 +578,7 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
   const matchedRuleHint = routingMode !== 'global' && routingMode !== 'direct'
     ? findMatchedLiveRule(liveRules, rawRule, rawPayload)
     : null;
-  const chains = normalizeChainsOrder(rawChains, proxies, matchedRuleHint?.proxy);
+  const chains = normalizeChainsOrder(rawChains, proxies, matchedRuleHint?.proxy, matchedConn ? 'connections' : 'logs');
   const topTarget = chains[0];
 
   const matchedRule = routingMode !== 'global' && routingMode !== 'direct'

@@ -3365,6 +3365,17 @@ export function registerConsoleRoutes(
             });
           }
         }
+        // Same contract as the JSON save: a written DNS block is validated in
+        // every mode, so an invalid split cannot hide until the mode switches.
+        const dnsError = mihomoDnsSplitValidationError(sanitizedProxy.mihomo?.dns);
+        if (dnsError) {
+          return reply.status(400).send({
+            success: false,
+            status: 'error',
+            code: 'dns-country-required',
+            message: dnsError,
+          });
+        }
         if (sanitizedProxy.mode === 'mihomo') {
           const validationError = validateMihomoProxyBeforeSave(sanitizedProxy);
           if (validationError) {

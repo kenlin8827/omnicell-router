@@ -287,6 +287,17 @@ describe('mihomo offline rule-set content viewer', () => {
       expect(fetchCalls).toBe(1);
       expect(localPage.entries).toEqual(['local.only']);
 
+      // A configured provider whose id differs only by case owns the local file
+      // (`<providerId>.<ext>`), and the preview still reports the catalog id.
+      fs.rmSync(localPath, { force: true });
+      const shadow: MihomoRuleProvider = { ...entry, id: 'GeoSite-Demo', name: 'Shadow' };
+      const shadowPath = ruleSetFilePath(dir, shadow);
+      fs.writeFileSync(shadowPath, buildDomainMrs(['shadow.only']));
+      const shadowPage = await previewMihomoCatalogRuleSetPage(dir, entry, { configuredProviders: [shadow] });
+      expect(fetchCalls).toBe(1);
+      expect(shadowPage).toMatchObject({ id: entry.id, entries: ['shadow.only'] });
+      fs.rmSync(shadowPath, { force: true });
+
       // Invalid remote payload maps to ruleset-invalid-content.
       fs.rmSync(localPath, { force: true });
       resetRuleSetContentCacheForTests();

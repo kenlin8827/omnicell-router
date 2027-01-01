@@ -1082,10 +1082,16 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     if (!entry) {
       return reply.status(404).send({ status: 'error', message: 'rule-set catalog entry not found' });
     }
-    const hasLocal = ruleSetFileInfo(dir, entry).exists;
     const configuredProviders = currentProxy().mihomo?.ruleProviders ?? [];
     const configuredShadow = configuredProviders.find((item) => item.id.toLowerCase() === entry.id.toLowerCase());
-    const localMatchesEntry = hasLocal && (!configuredShadow || (configuredShadow.url === entry.url && configuredShadow.format === entry.format));
+    const shadowMatchesEntry = Boolean(
+      configuredShadow && configuredShadow.url === entry.url && configuredShadow.format === entry.format,
+    );
+    // The downloaded file is named after the configured provider id, which may
+    // differ from the catalog id only by case (case-sensitive filesystems).
+    const localProvider = shadowMatchesEntry ? configuredShadow! : entry;
+    const hasLocal = ruleSetFileInfo(dir, localProvider).exists;
+    const localMatchesEntry = hasLocal && (!configuredShadow || shadowMatchesEntry);
     let fetchImpl: typeof fetch | undefined;
     if (!localMatchesEntry) {
       if (route === 'node') {
@@ -1222,11 +1228,13 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     // still permits instant rollback to the previous format. A behavior edit
     // changes the file contract too: the local file still encodes the previous
     // behavior, so require a sync (whose validator checks the new declaration)
-    // before the core loads it.
+    // before the core loads it. A URL edit invalidates the cached file too:
+    // without a sync the core would keep loading the old source's data.
     const behaviorChanged = saved.behavior !== existing.behavior;
-    if (referenced && (saved.format !== existing.format || behaviorChanged)) {
+    const urlChanged = saved.url !== existing.url;
+    if (referenced && (saved.format !== existing.format || behaviorChanged || urlChanged)) {
       const missingSets = missingRuleSets(mihomoWorkDir(), merged.mihomo?.ruleProviders, merged.mihomo?.rules);
-      if (missingSets.length > 0 || behaviorChanged) {
+      if (missingSets.length > 0 || behaviorChanged || urlChanged) {
         return {
           status: 'ok',
           provider: saved,

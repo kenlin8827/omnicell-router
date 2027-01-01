@@ -650,16 +650,22 @@ export async function previewMihomoCatalogRuleSetPage(
   } = {},
 ): Promise<MihomoRuleSetContentPage> {
   // Only reuse a local file when no custom provider shadows this catalog id
-  // with a different URL or format.
+  // with a different URL or format. The file is named after the configured
+  // provider id, which may differ from the catalog id only by case.
   const configured = opts.configuredProviders?.find((item) => item.id.toLowerCase() === entry.id.toLowerCase());
-  const localMatchesEntry = !configured || (configured.url === entry.url && configured.format === entry.format);
+  const shadowMatchesEntry = Boolean(configured && configured.url === entry.url && configured.format === entry.format);
+  const localMatchesEntry = !configured || shadowMatchesEntry;
   if (localMatchesEntry) {
-    const localPath = ruleSetFilePath(workDir, entry);
+    const localProvider = shadowMatchesEntry ? configured! : entry;
+    const localPath = ruleSetFilePath(workDir, localProvider);
     try {
       const stat = fs.statSync(localPath);
       if (stat.isFile() && stat.size > 0) {
         // `await` keeps the pre-existing fall-through on a local read failure.
-        return await readMihomoRuleSetPage(workDir, entry, opts);
+        const page = await readMihomoRuleSetPage(workDir, localProvider, opts);
+        return localProvider === entry
+          ? page
+          : { ...page, id: entry.id, name: entry.name, behavior: entry.behavior, format: entry.format, file: ruleSetFileName(entry) };
       }
     } catch {
       // Fall through to remote preview.

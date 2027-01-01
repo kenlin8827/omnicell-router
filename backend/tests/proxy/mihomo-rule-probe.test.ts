@@ -152,6 +152,9 @@ describe('mihomo rule probe pure helpers', () => {
     expect(normalizeChainsOrder(['HK-01', 'Asia', 'PROXY'], proxies, 'PROXY')).toEqual(['PROXY', 'Asia', 'HK-01']);
     expect(normalizeChainsOrder(['PROXY', 'Asia', 'HK-01'], proxies, 'PROXY')).toEqual(['PROXY', 'Asia', 'HK-01']);
     expect(normalizeChainsOrder(['DIRECT'], proxies, 'DIRECT')).toEqual(['DIRECT']);
+    // No metadata and no rule hint: fall back to the documented source order.
+    expect(normalizeChainsOrder(['HK-01', 'Asia', 'PROXY'], undefined, undefined, 'connections')).toEqual(['PROXY', 'Asia', 'HK-01']);
+    expect(normalizeChainsOrder(['PROXY', 'Asia', 'HK-01'], undefined, undefined, 'logs')).toEqual(['PROXY', 'Asia', 'HK-01']);
   });
 
   test('findMatchedLiveRule maps normalized types and tracks system vs operator indices', () => {
