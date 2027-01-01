@@ -33,6 +33,7 @@ interface SessionsListBody {
     clientFamilies?: Array<{ id: string; label: string }>;
   }>;
   total: number;
+  clientFamilies: Array<{ id: string; label: string }>;
 }
 
 const SUFFIX = Math.random().toString(36).slice(2, 8);
@@ -143,6 +144,13 @@ describe('client-family filter on GET /api/admin/sessions (?client=)', () => {
     const generic = body.data.find(s => s.id === GENERIC_IDE_SESSION);
     assert.ok(generic, 'generic-ide session listed');
     assert.deepEqual(generic!.clientFamilies?.map(f => f.id), ['opencode']);
+  });
+
+  it('returns all observed client options independently of filters and pagination', async () => {
+    const page = await list('?client=pi&limit=1&q=pi');
+    const ids = page.clientFamilies.map(f => f.id);
+    for (const id of ['pi', 'opencode', 'anthropic-sdk', 'playground']) assert.ok(ids.includes(id));
+    assert.equal(new Set(ids).size, ids.length);
   });
 
   it('x-ocr-client hint identifies the playground despite a browser UA', async () => {

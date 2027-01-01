@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Zap, Scale, Brain, Sparkles, Save, RefreshCw, Plus, X, Eye, GripVertical, Search, ArrowUp, ArrowDown, ArrowRightLeft, Pencil, Trash2, AlertTriangle, Activity, Loader2, Wand2 } from 'lucide-react';
-import { api, opencodeApi, type GatewayModelRow, type TierPoolInfo, type ComboView, type TierTestResult, type TierPoolModel } from '../lib/api';
+import { Zap, Scale, Brain, Sparkles, Save, RefreshCw, Plus, X, Eye, GripVertical, Search, ArrowUp, ArrowDown, ArrowRightLeft, Pencil, Trash2, AlertTriangle, Activity, Loader2, Wand2, Tags } from 'lucide-react';
+import { api, opencodeApi, type GatewayModelRow, type TierPoolInfo, type ComboView, type TierTestResult } from '../lib/api';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import {
@@ -23,13 +23,26 @@ import { modelDisplayName, modelRefParts } from '../lib/model-options';
 import { ProviderChip } from '../components/ProviderChip';
 import { comboOptionIcon } from '../lib/modelRefBadge';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
-import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
+import { useDragSort } from '../lib/use-drag-sort';
+import {
+  MEMBER_WEIGHT_MAX,
+  DEFAULT_PRICE_LABELS,
+  DEFAULT_TIER_PRICE_LABELS,
+  PRICE_LABEL_FREE,
+  PRICE_LABEL_UNKNOWN,
+  priceLabelColor,
+  priceLabelName,
+  type PriceLabel,
+} from '../lib/defaults';
 import { type SelectionStrategy, normalizeSelection } from '../lib/selection';
 
 import { FONT_MONO } from '../lib/fonts';
-import { adjacentDiff, physicalModelIds, previousTier, unpooledIds, type BoardTier } from '../lib/tier-board';
+import { BOARD_TIERS, adjacentDiff, isBoardTier, overrideKeyOf, overridesAfterTick, previousTier, rankInPool, type BoardTier } from '../lib/tier-board';
+import { useSwr } from '../lib/swr-store';
 import { TierMembershipDrawer, type MatrixOpen } from './tiers/TierMembershipDrawer';
+import { autoExcludeReasonKey, autoReasonTip, type TFunc } from './tiers/auto-verdict-text';
 import { TierAutoNotesDialog, type AutoNotesFocus } from './tiers/TierAutoNotesDialog';
+import { TierPriceLabelsDialog, type PriceLabelTier } from './tiers/TierPriceLabelsDialog';
 import { ICON_SIZE } from '../lib/icon-size';
 type Tier = 'lite' | 'plus' | 'pro' | 'ultra';
 
@@ -74,6 +87,30 @@ function modesFromTiers(tiers: any): Record<Tier, MembershipMode> {
   return out;
 }
 
+/** On-disk price labels + per-rung label lists; `null` = field absent (factory). */
+function labelsFromTiers(tiers: any): { labels: PriceLabel[] | null; rungs: Record<Tier, string[] | null> } {
+  const listOf = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null);
+  return {
+    labels: Array.isArray(tiers?.priceLabels) && tiers.priceLabels.length > 0 ? (tiers.priceLabels as PriceLabel[]) : null,
+    rungs: {
+      lite: listOf(tiers?.lite?.autoPriceLabels),
+      plus: listOf(tiers?.plus?.autoPriceLabels),
+      pro: listOf(tiers?.pro?.autoPriceLabels),
+      ultra: listOf(tiers?.ultra?.autoPriceLabels),
+    },
+  };
+}
+
+/** On-disk per-model manual assignments for auto rungs (`tiers.overrides`).
+ *  Keys stay as written (ids match case-insensitively); junk entries drop. */
+function overridesFromTiers(tiers: any): Record<string, BoardTier[]> {
+  const out: Record<string, BoardTier[]> = {};
+  for (const [id, list] of Object.entries(tiers?.overrides ?? {})) {
+    if (Array.isArray(list)) out[id] = list.filter(isBoardTier);
+  }
+  return out;
+}
+
 const TIERS: { key: Tier; labelKey: string; descKey: string; icon: typeof Zap; color: string }[] = [
   { key: 'lite', labelKey: 'tierPolicy.tierLite', descKey: 'tierPolicy.tierDescLite', icon: Zap, color: 'var(--accent-emerald)' },
   { key: 'plus', labelKey: 'tierPolicy.tierPlus', descKey: 'tierPolicy.tierDescPlus', icon: Scale, color: 'var(--accent)' },
@@ -102,6 +139,17 @@ const toFormMembers = (rules: unknown): MemberRow[] =>
 
 const defaultFormFor = (): TierPolicyForm => ({ members: [], selection: 'priority' });
 
+/** Stable row keys (pattern + occurrence, NOT index): index keys remount rows
+ *  on live reorder; stable keys let React MOVE the same node instead. */
+const memberRowKeys = (members: readonly { pattern: string }[]): string[] => {
+  const seen = new Map<string, number>();
+  return members.map((m) => {
+    const occ = seen.get(m.pattern) ?? 0;
+    seen.set(m.pattern, occ + 1);
+    return `${m.pattern}#${occ}`;
+  });
+};
+
 const formFromPolicy = (p: any): TierPolicyForm => ({
   members: toFormMembers(p?.members),
   selection: normalizeSelection(p?.selection),
@@ -129,44 +177,6 @@ const REASON_LABEL_KEY: Record<string, string> = {
   exclude: 'tierPolicy.reasonExclude',
 };
 
-const AUTO_EXCLUDE_KEY: Record<string, string> = {
-  local: 'tierPolicy.autoReasonLocal',
-  exclude: 'tierPolicy.autoReasonExclude',
-  'no-tools': 'tierPolicy.autoReasonNoTools',
-  deprecated: 'tierPolicy.autoReasonDeprecated',
-  systemone: 'tierPolicy.autoReasonSystemone',
-  'config-tier-other': 'tierPolicy.autoReasonConfigTierOther',
-};
-
-const formatAutoNotes = (
-  t: (key: string, vars?: Record<string, string | number>) => string,
-  notes: string[] | undefined,
-): string => {
-  if (!notes || notes.length === 0) return '';
-  return notes
-    .map((note) => {
-      if (note === 'window:undeclared') return t('tierPolicy.autoNoteWindowUndeclared');
-      if (note.startsWith('window:')) return t('tierPolicy.autoNoteWindow', { n: note.slice('window:'.length) });
-      if (note === 'price:known') return t('tierPolicy.autoNotePriceKnown');
-      if (note === 'price:unknown') return t('tierPolicy.autoNotePriceUnknown');
-      if (note.startsWith('configTier:')) return t('tierPolicy.autoNoteConfigTier', { tier: note.slice('configTier:'.length) });
-      return note;
-    })
-    .join(' · ');
-};
-
-const autoReasonTip = (
-  t: (key: string, vars?: Record<string, string | number>) => string,
-  reason: TierPoolModel['reason'] | undefined,
-): string => {
-  if (!reason) return '';
-  if (!reason.admitted) {
-    const key = AUTO_EXCLUDE_KEY[reason.excludeReason || ''] || reason.excludeReason || '';
-    return key ? t(key) : '';
-  }
-  return formatAutoNotes(t, reason.notes);
-};
-
 /** Compact window for a badge: 1000000 → 1M, 960000 → 960K. The full count stays in the tip. */
 const compactWindow = (raw: string): string => {
   const n = Number(raw);
@@ -178,13 +188,21 @@ const compactWindow = (raw: string): string => {
 
 /** One badge per auto fact. The joined sentence truncated on the card row. */
 const autoNoteBadges = (
-  t: (key: string, vars?: Record<string, string | number>) => string,
+  t: TFunc,
+  labels: readonly PriceLabel[],
   notes: string[] | undefined,
-): { key: string; label: string; tip: string; warn: boolean }[] => {
+): { key: string; label: string; tip: string; warn: boolean; color?: string }[] => {
   if (!notes || notes.length === 0) return [];
-  const out: { key: string; label: string; tip: string; warn: boolean }[] = [];
+  const out: { key: string; label: string; tip: string; warn: boolean; color?: string }[] = [];
   for (const note of notes) {
-    if (note === 'window:undeclared') {
+    if (note.startsWith('label:')) {
+      const id = note.slice('label:'.length);
+      const label = priceLabelName(t, id, labels);
+      out.push({ key: note, label, tip: t('tierPolicy.autoNotePriceLabel', { label }), warn: false, color: priceLabelColor(id, labels) });
+    } else if (note === 'labels:unavailable') {
+      const label = t('tierPolicy.autoNoteLabelsUnavailableShort');
+      out.push({ key: note, label, tip: t('tierPolicy.autoNoteLabelsUnavailable'), warn: true });
+    } else if (note === 'window:undeclared') {
       const label = t('tierPolicy.autoNoteWindowUndeclared');
       out.push({ key: note, label, tip: label, warn: false });
     } else if (note.startsWith('window:')) {
@@ -215,27 +233,31 @@ const autoNoteBadges = (
 
 const AutoFactBadges: React.FC<{
   notes: string[] | undefined;
-  t: (key: string, vars?: Record<string, string | number>) => string;
-}> = ({ notes, t }) => (
+  labels: readonly PriceLabel[];
+  t: TFunc;
+}> = ({ notes, labels, t }) => (
   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-    {autoNoteBadges(t, notes).map((badge) => (
-      <span
-        key={badge.key}
-        data-tip={badge.tip}
-        style={{
-          fontSize: 'var(--text-2xs)',
-          fontWeight: 'var(--font-semibold)',
-          lineHeight: 'var(--leading-14)',
-          padding: '1px 7px',
-          borderRadius: 999,
-          whiteSpace: 'nowrap',
-          color: badge.warn ? 'var(--accent-amber)' : 'var(--text-dim)',
-          border: `1px solid ${badge.warn ? 'color-mix(in srgb, var(--accent-amber) 45%, transparent)' : 'var(--card-border)'}`,
-        }}
-      >
-        {badge.label}
-      </span>
-    ))}
+    {autoNoteBadges(t, labels, notes).map((badge) => {
+      const tone = badge.color ?? (badge.warn ? 'var(--accent-amber)' : undefined);
+      return (
+        <span
+          key={badge.key}
+          data-tip={badge.tip}
+          style={{
+            fontSize: 'var(--text-2xs)',
+            fontWeight: 'var(--font-semibold)',
+            lineHeight: 'var(--leading-14)',
+            padding: '1px 7px',
+            borderRadius: 999,
+            whiteSpace: 'nowrap',
+            color: tone ?? 'var(--text-dim)',
+            border: `1px solid ${tone ? `color-mix(in srgb, ${tone} 45%, transparent)` : 'var(--card-border)'}`,
+          }}
+        >
+          {badge.label}
+        </span>
+      );
+    })}
   </span>
 );
 
@@ -391,18 +413,8 @@ export const TiersPage: React.FC = () => {
   // full detail on hover, mirroring the combo test button.
   const [tierTests, setTierTests] = useState<Partial<Record<Tier, TierTestResult>>>({});
   const [testingTiers, setTestingTiers] = useState<Set<Tier>>(new Set());
-  // Pointer-based drag-sort. `drag` holds the in-flight row (tier + REAL
-  // member index) and drives row styling; `dragRef` mirrors it so the
-  // pointermove handler always reads the CURRENT position without waiting
-  // for a re-render. This replaces the old HTML5 drag-and-drop, which broke
-  // mid-drag: `draggable` was set by index at grip-mousedown and went stale
-  // after the first live swap, and dragover swapped without a midpoint rule,
-  // so the row oscillated back and forth.
-  const [drag, setDrag] = useState<{ tier: Tier; index: number } | null>(null);
-  const dragRef = useRef<{ tier: Tier; index: number } | null>(null);
-  // Per-tier member-list containers: drop targets are resolved by measuring
-  // their `[data-mrow]` children, and flash-scroll / drag edge-scrolling
-  // need the live scroll position.
+  // Per-tier member-list containers: flash-scroll needs the live list node;
+  // drag-sort reads it through the `data-drag-list` attribute.
   const listRefs = useRef<Partial<Record<Tier, HTMLDivElement | null>>>({});
   // Flash highlight for the row that was just added (or, for a duplicate
   // input, the EXISTING twin the input pointed at) — cleared after the
@@ -410,14 +422,21 @@ export const TiersPage: React.FC = () => {
   const [flash, setFlash] = useState<{ tier: Tier; key: string } | null>(null);
   /** Shared console catalog. `efforts` is a model's declared thinking-level
    *  list — the ONLY levels its effort map may target. */
-  const { data: gatewayModelsData, error: gatewayModelsError, refresh: refreshGatewayModels } = useGatewayModels();
+  const { data: gatewayModelsData, error: gatewayModelsError } = useGatewayModels();
   const gatewayModels = gatewayModelsData ?? EMPTY_GATEWAY_MODELS;
+  // The membership table's rows ARE the model list page's rows: the same read
+  // (`/api/admin/models?maintained=1`), so every model that page can reach is a
+  // row here and a provider under operator takedown is the only thing hidden.
+  const { data: maintainedData, error: maintainedError } = useSwr('models-maintained', () =>
+    opencodeApi.listModels({ maintained: true }),
+  );
   const [comboCatalog, setComboCatalog] = useState<ComboView[]>([]);
   const [comboCatalogReady, setComboCatalogReady] = useState(false);
   // Both picker catalogs settled? Distinguishes "still loading" (stay quiet)
   // from "loaded and genuinely empty" (show the picker-empty hint).
   const catalogReady =
-    comboCatalogReady && (gatewayModelsData !== undefined || gatewayModelsError !== undefined);
+    comboCatalogReady && (gatewayModelsData !== undefined || gatewayModelsError !== undefined)
+      && (maintainedData !== undefined || maintainedError !== undefined);
   const [pools, setPools] = useState<Record<string, TierPoolInfo>>({});
   const [poolsLive, setPoolsLive] = useState<Record<string, TierPoolInfo>>({});
   const [poolsError, setPoolsError] = useState<string | null>(null);
@@ -431,23 +450,57 @@ export const TiersPage: React.FC = () => {
   const [membershipModes, setMembershipModes] = useState<Record<Tier, MembershipMode>>({ ...ALL_AUTO_MODES });
   const [autoVerdicts, setAutoVerdicts] = useState<NonNullable<Awaited<ReturnType<typeof api.getLiveTierPools>>['autoVerdicts']>>([]);
   const [modeSwitching, setModeSwitching] = useState<Tier | null>(null);
-  const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [recomputing, setRecomputing] = useState(false);
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
+  // tiers.overrides — per-model manual assignment for AUTO rungs, as on disk.
+  const [overrides, setOverrides] = useState<Record<string, BoardTier[]>>({});
   const [matrixOpen, setMatrixOpen] = useState<MatrixOpen | null>(null);
   const [autoNotesFocus, setAutoNotesFocus] = useState<AutoNotesFocus | null>(null);
+  // AUTO price labels (ADR-0003 §2). `null` = config leaves the field unset
+  // (factory); the effective values resolve the factory table the same way
+  // the backend does (factory id lists drop ids of deleted labels).
+  const [priceLabels, setPriceLabels] = useState<PriceLabel[] | null>(null);
+  const [rungPriceLabels, setRungPriceLabels] = useState<Record<Tier, string[] | null>>({
+    lite: null,
+    plus: null,
+    pro: null,
+    ultra: null,
+  });
+  const [priceLabelsOpen, setPriceLabelsOpen] = useState(false);
+  const [savingPriceLabels, setSavingPriceLabels] = useState(false);
+  const effectivePriceLabels = useMemo<PriceLabel[]>(
+    () => priceLabels ?? DEFAULT_PRICE_LABELS.map((l) => ({ ...l })),
+    [priceLabels],
+  );
+  const effectiveRungLabels = useMemo<Record<Tier, string[]>>(() => {
+    const known = new Set<string>([PRICE_LABEL_FREE, PRICE_LABEL_UNKNOWN, ...effectivePriceLabels.map((l) => l.id)]);
+    const out = {} as Record<Tier, string[]>;
+    for (const key of TIER_KEYS) {
+      out[key] = rungPriceLabels[key] ?? DEFAULT_TIER_PRICE_LABELS[key].filter((id) => known.has(id));
+    }
+    return out;
+  }, [effectivePriceLabels, rungPriceLabels]);
   const anyAuto = TIER_KEYS.some((key) => membershipModes[key] === 'auto');
   const tierIsAuto = (tier: Tier) => membershipModes[tier] === 'auto';
 
   const buildTiersPayload = useCallback((modes: Record<Tier, MembershipMode> = membershipModes): Record<string, unknown> => {
     const tiers: Record<string, unknown> = {};
+    if (priceLabels) tiers.priceLabels = priceLabels;
     for (const { key } of TIERS) {
       const policy = buildTierPolicy(forms[key]);
-      tiers[key] = { ...policy, membershipMode: modes[key] };
+      const labels = rungPriceLabels[key];
+      tiers[key] = {
+        ...policy,
+        membershipMode: modes[key],
+        ...(labels ? { autoPriceLabels: labels } : {}),
+      };
     }
     const ex = splitPatterns(globalExclude);
     if (ex.length) tiers.exclude = ex;
+    if (Object.keys(overrides).length) tiers.overrides = overrides;
     return tiers;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forms, globalExclude, membershipModes]);
+  }, [forms, globalExclude, membershipModes, overrides, priceLabels, rungPriceLabels]);
 
   // Pool numbers = EPHEMERAL preview computed from the current FORM state
   // (server-side pure projection, live pools untouched). Real membership is
@@ -509,7 +562,7 @@ export const TiersPage: React.FC = () => {
     const t = setTimeout(() => void loadPools(), 500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [forms, globalExclude, loading, membershipModes]);
+  }, [forms, globalExclude, loading, membershipModes, overrides, priceLabels, rungPriceLabels]);
 
   // provider id → logo URL (OCR catalog view); logos are decorative, failures ignored
   const ensureLogos = useCallback(async () => {
@@ -542,6 +595,10 @@ export const TiersPage: React.FC = () => {
         setCommittedExclude(ex);
         const modes = modesFromTiers(tiers);
         setMembershipModes(modes);
+        const lbl = labelsFromTiers(tiers);
+        setPriceLabels(lbl.labels);
+        setRungPriceLabels(lbl.rungs);
+        setOverrides(overridesFromTiers(tiers));
         await loadPools(modes);
         await loadLivePools();
         void ensureLogos();
@@ -599,7 +656,6 @@ export const TiersPage: React.FC = () => {
       });
       if (!ok) return;
     }
-    if (drag?.tier === tier) endDrag();
     setDrafts((prev) => ({ ...prev, [tier]: null }));
   };
 
@@ -702,8 +758,15 @@ export const TiersPage: React.FC = () => {
       const dn = modelDisplayName(g.id, g.name);
       if (dn) map[g.id] = dn;
     }
+    // A maintained model the routing pool withheld (hidden, takedown) is still
+    // a board row: name it from the list the model list page shows.
+    for (const m of maintainedData?.models ?? []) {
+      const id = `${m.providerId}/${m.id}`;
+      const dn = modelDisplayName(id, m.name);
+      if (dn) map[id] = dn;
+    }
     return map;
-  }, [gatewayModels]);
+  }, [gatewayModels, maintainedData]);
 
   const quickMatch = useMemo(() => {
     const p = quickPattern.trim();
@@ -963,74 +1026,21 @@ export const TiersPage: React.FC = () => {
       return next;
     });
 
-  /* ─── pointer drag-sort ───────────────────────────────────── */
+  /* ─── pointer drag-sort (shared use-drag-sort) ───────────── */
 
-  /** Live-swap the dragged row with the visible row at REAL index `to`.
-   *  Splice-based (not ±1), so it is also correct while a member filter is
-   *  active: the next visible neighbor may sit several real indices away. */
-  const dragSwap = (tier: Tier, to: number) => {
-    const d = dragRef.current;
-    if (!d || d.tier !== tier || d.index === to) return;
-    reorderMember(tier, d.index, to);
-    const nd = { tier, index: to };
-    dragRef.current = nd;
-    setDrag(nd);
-  };
-
-  const startDrag = (tier: Tier, index: number, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0) return;
-    // No text selection, no native button drag-ghost. Capture keeps move/up
-    // events flowing to the grip even when the pointer leaves the row — and
-    // across reorders, because stable row keys let React MOVE the grip's
-    // DOM node instead of remounting it (capture travels with the node).
-    e.preventDefault();
-    const d = { tier, index };
-    dragRef.current = d;
-    setDrag(d);
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Pointer capture is a nicety, not a requirement.
-    }
-  };
-
-  const moveDrag = (tier: Tier, e: React.PointerEvent<HTMLButtonElement>) => {
-    const d = dragRef.current;
-    if (!d || d.tier !== tier) return;
-    const container = listRefs.current[tier];
-    if (!container) return;
-    // Edge auto-scroll: riding the top/bottom fold of the internal scroll
-    // area keeps long pools reachable while dragging.
-    const cr = container.getBoundingClientRect();
-    if (e.clientY < cr.top + 28) container.scrollTop -= 12;
-    else if (e.clientY > cr.bottom - 28) container.scrollTop += 12;
-    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-mrow]'));
-    const dragRow = rows.find((r) => Number(r.dataset.idx) === d.index);
-    if (!dragRow) return;
-    const pos = rows.indexOf(dragRow);
-    // Swap only with the ADJACENT VISIBLE row and only once the pointer has
-    // crossed that row's vertical midpoint: after a swap the dragged row
-    // sits under the pointer, so the same threshold cannot re-fire — this is
-    // exactly the oscillation the old dragover swap suffered from.
-    const next = rows[pos + 1];
-    const prev = rows[pos - 1];
-    if (next) {
-      const r = next.getBoundingClientRect();
-      if (e.clientY > r.top + r.height / 2) {
-        dragSwap(tier, Number(next.dataset.idx));
-        return;
-      }
-    }
-    if (prev) {
-      const r = prev.getBoundingClientRect();
-      if (e.clientY < r.top + r.height / 2) dragSwap(tier, Number(prev.dataset.idx));
-    }
-  };
-
-  const endDrag = () => {
-    dragRef.current = null;
-    setDrag(null);
-  };
+  const { startDrag } = useDragSort((group, fromKey, toKey) => {
+    const tier = group as Tier;
+    patchDraftMembers(tier, (members) => {
+      const keys = memberRowKeys(members);
+      const from = keys.indexOf(fromKey);
+      const to = keys.indexOf(toKey);
+      if (from < 0 || to < 0 || from === to) return members;
+      const next = [...members];
+      const [row] = next.splice(from, 1);
+      next.splice(to, 0, row!);
+      return next;
+    });
+  });
 
   // Flash feedback: after the (possibly batched) add/filter render, scroll
   // the flashed row into view and let the one-shot animation fade it out.
@@ -1232,39 +1242,76 @@ export const TiersPage: React.FC = () => {
     toast.success(t(anyAuto ? 'tierPolicy.addedToExcludeAuto' : 'tierPolicy.addedToExclude'));
   };
 
-  /** One-click join for a model no live pool claims: write an exact-id rule
-   *  onto a MANUAL rung and save that rung. Auto rungs ignore member lists, so
-   *  they are never a join target. */
-  const joinUnpooled = async (modelId: string, tier: Tier) => {
-    if (membershipModes[tier] !== 'manual') return;
+  /** One tick of the membership table, saved immediately. An AUTO rung writes
+   *  `tiers.overrides` — the model's auto rungs become exactly what the live
+   *  pools show after the tick — so a model the policy never admitted, or put
+   *  in the wrong rungs, can be assigned by hand and handed back later. A
+   *  MANUAL rung adds / removes an exact-id rule in that rung's member list. */
+  const setModelTier = async (modelId: string, tier: BoardTier, next: boolean) => {
     if (drafts[tier] !== null) {
-      toast.error(t('tierPolicy.joinBusyEdit'));
+      toast.error(t('tierPolicy.assignBusyEdit'));
       return;
     }
-    setJoiningId(modelId);
+    setBusyModelId(modelId);
     try {
       const latest = await api.getConfig();
-      const tiersPayload: Record<string, unknown> = { ...(latest?.tiers || {}) };
-      const current = formFromPolicy(latest?.tiers?.[tier]);
-      if (!current.members.some((m) => m.pattern.toLowerCase() === modelId.toLowerCase())) {
-        current.members = [...current.members, { pattern: modelId, effortMap: {} }];
+      const tiersPayload: Record<string, any> = { ...(latest?.tiers || {}) };
+      let nextOverrides: Record<string, BoardTier[]> = { ...(tiersPayload.overrides || {}) };
+      let updated: TierPolicyForm | null = null;
+      if (membershipModes[tier] === 'auto') {
+        const ticked = BOARD_TIERS.filter((x) => membershipModes[x] === 'auto' && rankInPool(poolsLive[x], modelId) !== undefined);
+        nextOverrides = overridesAfterTick(nextOverrides, modelId, tier, next, ticked);
+      } else {
+        updated = formFromPolicy(latest?.tiers?.[tier]);
+        const isExact = (m: MemberRow) => m.pattern.toLowerCase() === modelId.toLowerCase();
+        updated.members = next
+          ? (updated.members.some(isExact) ? updated.members : [...updated.members, { pattern: modelId, effortMap: {} }])
+          : updated.members.filter((m) => !isExact(m));
+        tiersPayload[tier] = { ...tiersPayload[tier], ...buildTierPolicy(updated), membershipMode: 'manual' };
       }
-      tiersPayload[tier] = { ...buildTierPolicy(current), membershipMode: 'manual' };
-      const ex = splitPatterns(globalExclude);
-      if (ex.length) tiersPayload.exclude = ex;
-      else delete tiersPayload.exclude;
+      if (Object.keys(nextOverrides).length) tiersPayload.overrides = nextOverrides;
+      else delete tiersPayload.overrides;
       await api.saveConfig({ tiers: tiersPayload });
-      setCommitted((prev) => ({ ...prev, [tier]: current }));
+      setOverrides(nextOverrides);
+      const committedForm = updated;
+      if (committedForm) setCommitted((prev) => ({ ...prev, [tier]: committedForm }));
       const meta = TIERS.find((x) => x.key === tier);
-      toast.success(t('tierPolicy.joinedUnpooled', { id: modelId, tier: meta ? t(meta.labelKey) : tier }));
+      toast.success(t(next ? 'tierPolicy.assignAdded' : 'tierPolicy.assignRemoved', {
+        id: modelId,
+        tier: meta ? t(meta.labelKey) : tier,
+      }));
       await loadPools();
       await loadLivePools();
-      // Catalog refresh is best-effort; live pools already moved.
-      await refreshGatewayModels();
     } catch (err: any) {
       toast.error(t('common.saveFailed') + (err?.message || String(err)));
     } finally {
-      setJoiningId(null);
+      setBusyModelId(null);
+    }
+  };
+
+  /** Drop a model's override: its auto rungs go back to the declared policy. */
+  const restoreModelAuto = async (modelId: string) => {
+    setBusyModelId(modelId);
+    try {
+      const latest = await api.getConfig();
+      const tiersPayload: Record<string, any> = { ...(latest?.tiers || {}) };
+      const nextOverrides: Record<string, BoardTier[]> = { ...(tiersPayload.overrides || {}) };
+      const key = overrideKeyOf(nextOverrides, modelId);
+      if (key === undefined) return;
+      delete nextOverrides[key];
+      // An omitted `overrides` keeps what is on disk, so the last entry has to
+      // be cleared with an explicit null (same rule as priceLabels).
+      if (Object.keys(nextOverrides).length) tiersPayload.overrides = nextOverrides;
+      else tiersPayload.overrides = null;
+      await api.saveConfig({ tiers: tiersPayload });
+      setOverrides(nextOverrides);
+      toast.success(t('tierPolicy.assignRestored', { id: modelId }));
+      await loadPools();
+      await loadLivePools();
+    } catch (err: any) {
+      toast.error(t('common.saveFailed') + (err?.message || String(err)));
+    } finally {
+      setBusyModelId(null);
     }
   };
 
@@ -1294,20 +1341,54 @@ export const TiersPage: React.FC = () => {
     setGlobalExclude(ex);
     setCommittedExclude(ex);
     setMembershipModes(modesFromTiers(tiers));
+    const lbl = labelsFromTiers(tiers);
+    setPriceLabels(lbl.labels);
+    setRungPriceLabels(lbl.rungs);
+    setOverrides(overridesFromTiers(tiers));
+  };
+
+  /** Save the price-label dialog. `null` fields are sent explicitly so the
+   *  backend resets them to factory (omitting would keep the disk value). */
+  const savePriceLabels = async (
+    labels: PriceLabel[] | null,
+    rungLabels: Record<PriceLabelTier, string[] | null>,
+  ) => {
+    setSavingPriceLabels(true);
+    try {
+      const latest = await api.getConfig();
+      const tiersPayload: Record<string, unknown> = { ...(latest?.tiers || {}) };
+      tiersPayload.priceLabels = labels;
+      for (const key of TIER_KEYS) {
+        const previous = (tiersPayload[key] ?? {}) as Record<string, unknown>;
+        tiersPayload[key] = { ...previous, autoPriceLabels: rungLabels[key] };
+      }
+      await api.saveConfig({ tiers: tiersPayload });
+      setPriceLabels(labels);
+      setRungPriceLabels({ ...rungLabels });
+      setPriceLabelsOpen(false);
+      toast.success(t('tierPolicy.priceLabelsSaved'));
+      await loadPools();
+      await loadLivePools();
+    } catch (err: any) {
+      toast.error(t('common.saveFailed') + (err?.message || String(err)));
+    } finally {
+      setSavingPriceLabels(false);
+    }
   };
 
   const switchMembershipMode = async (tier: Tier, next: MembershipMode) => {
     if (next === membershipModes[tier] || modeSwitching) return;
     const meta = TIERS.find((x) => x.key === tier);
     const tierLabel = meta ? t(meta.labelKey) : tier;
-    const dormant = committed[tier].members.length > 0;
+    // The switch never writes members: a saved list (if any) becomes the rung's
+    // manual list, an absent one leaves the rung empty until the membership
+    // table ticks models into it.
+    const dormant = committed[tier].members.length;
     const ok = await confirmDialog({
       title: t(next === 'manual' ? 'tierPolicy.switchToManualTitle' : 'tierPolicy.switchToAutoTitle', { tier: tierLabel }),
       description: t(
         next === 'manual'
-          ? dormant
-            ? 'tierPolicy.switchToManualOverwrite'
-            : 'tierPolicy.switchToManualDesc'
+          ? (dormant > 0 ? 'tierPolicy.switchToManualDesc' : 'tierPolicy.switchToManualEmpty')
           : 'tierPolicy.switchToAutoDesc',
         { tier: tierLabel },
       ),
@@ -1318,7 +1399,7 @@ export const TiersPage: React.FC = () => {
       const res = await api.setTierMembershipMode(tier, next);
       const cfg = await api.getConfig();
       applyLoadedTiers((res.tiers && typeof res.tiers === 'object' ? res.tiers : cfg?.tiers) || {});
-      toast.success(t(next === 'manual' ? 'tierPolicy.switchedToManual' : 'tierPolicy.switchedToAuto', { tier: tierLabel }));
+      toast.success(t(next === 'auto' ? 'tierPolicy.switchedToAuto' : 'tierPolicy.switchedToManual', { tier: tierLabel }));
       const latestTiers = (res.tiers && typeof res.tiers === 'object' ? res.tiers : cfg?.tiers) || {};
       const preview = await api.previewTierPools(latestTiers);
       setPools(preview.pools || {});
@@ -1334,6 +1415,8 @@ export const TiersPage: React.FC = () => {
   };
 
   const recomputeAutoPools = async () => {
+    if (recomputing) return;
+    setRecomputing(true);
     try {
       await api.recomputeTierPools();
       await loadPools();
@@ -1341,16 +1424,23 @@ export const TiersPage: React.FC = () => {
       toast.success(t('tierPolicy.recomputed'));
     } catch (err: any) {
       toast.error(t('common.failed') + (err?.message || String(err)));
+    } finally {
+      setRecomputing(false);
     }
   };
 
   const labelStyle = { fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' } as const;
 
   const modalTierMeta = poolModalTier ? TIERS.find((x) => x.key === poolModalTier) : undefined;
-  const boardModelIds = useMemo(() => physicalModelIds(gatewayModels), [gatewayModels]);
-  const boardUnpooled = useMemo(
-    () => unpooledIds(boardModelIds, poolsLive, splitPatterns(committedExclude)),
-    [boardModelIds, poolsLive, committedExclude],
+  const boardModelIds = useMemo(
+    () => (maintainedData?.models ?? []).filter((m) => !m.providerDisabled).map((m) => `${m.providerId}/${m.id}`),
+    [maintainedData],
+  );
+  // Committed member patterns per rung: the membership table locks a manual
+  // rung's tick when only a glob / combo rule claims the model.
+  const memberPatterns = useMemo(
+    () => Object.fromEntries(TIER_KEYS.map((key) => [key, committed[key].members.map((m) => m.pattern)])) as Record<Tier, string[]>,
+    [committed],
   );
   const modalPoolSet = poolModalTier ? (poolMode === 'live' ? poolsLive[poolModalTier] : pools[poolModalTier]) : undefined;
   const modalPool = modalPoolSet;
@@ -1438,29 +1528,30 @@ export const TiersPage: React.FC = () => {
               onClick={() => setMatrixOpen({ filter: 'all' })}
             >
               <span>{t('tierPolicy.matrixTitle')}</span>
+              <span className="chip-count" aria-hidden>{boardModelIds.length}</span>
             </button>
-            {boardUnpooled.length > 0 && (
-              <button
-                type="button"
-                className="btn"
-                data-testid="tiers-unpooled-open"
-                disabled={loading || !catalogReady}
-                onClick={() => setMatrixOpen({ filter: 'unpooled' })}
-              >
-                <span>{t('tierPolicy.unpooledTitle', { n: boardUnpooled.length })}</span>
-              </button>
-            )}
-            {anyAuto && (
-              <button
-                className="btn"
-                disabled={loading || modeSwitching !== null}
-                data-tip={t('tierPolicy.recomputeHint')}
-                onClick={() => void recomputeAutoPools()}
-              >
-                <RefreshCw size={ICON_SIZE['sm']} />
-                <span>{t('tierPolicy.recomputeBtn')}</span>
-              </button>
-            )}
+            <button
+              className="btn"
+              data-testid="tiers-price-labels-open"
+              disabled={loading}
+              onClick={() => setPriceLabelsOpen(true)}
+            >
+              <Tags size={ICON_SIZE['sm']} />
+              <span>{t('tierPolicy.priceLabelsBtn')}</span>
+              <span className="chip-count" aria-hidden>{effectivePriceLabels.length + 2}</span>
+            </button>
+            {/* Always rendered: a mode flip under the page (or a save elsewhere)
+                must never make the entry vanish. Recompute rebuilds the direct
+                pool — catalog facts and pricing — whether or not a rung is auto. */}
+            <button
+              className="btn"
+              disabled={loading || modeSwitching !== null || recomputing}
+              data-tip={t('tierPolicy.recomputeHint')}
+              onClick={() => void recomputeAutoPools()}
+            >
+              <RefreshCw size={ICON_SIZE['sm']} />
+              <span>{t('tierPolicy.recomputeBtn')}</span>
+            </button>
             {TIERS.map(({ key: navTier, labelKey: navLabel, icon: NavIcon, color: navColor }) => (
               <button
                 key={navTier}
@@ -1769,6 +1860,7 @@ export const TiersPage: React.FC = () => {
                   // Drag-sort / edge-scroll touch the EDIT body's list, never
                   // the read-only grid card — keep a single owner.
                   className={editing ? undefined : 'tier-member-preview'}
+                  data-drag-list={editing ? '' : undefined}
                   ref={editing ? (el) => {
                     listRefs.current[tier] = el;
                   } : undefined}
@@ -1821,7 +1913,7 @@ export const TiersPage: React.FC = () => {
                       const name = modelNames[m.id];
                       const parts = modelRefParts(m.id);
                       const provider = m.provider || parts.provider;
-                      const verdict = autoReasonTip(t, m.reason);
+                      const verdict = autoReasonTip(t, effectivePriceLabels, m.reason);
                       // The name leads when the def has one. The provider is
                       // stated by its own chip (same pill as the sessions
                       // switch trail), so a nameless row shows only the MODEL
@@ -1865,20 +1957,17 @@ export const TiersPage: React.FC = () => {
                             scans for; the chip is an attribute, and in a vertical
                             list the trailing chips align into a scan column. */}
                         {provider && <ProviderChip ns={provider} />}
-                        <AutoFactBadges notes={m.reason?.notes} t={t} />
+                        <AutoFactBadges notes={m.reason?.notes} labels={effectivePriceLabels} t={t} />
                       </div>
                       );
                     })
                   ) : (() => {
-                    const seen = new Map<string, number>();
+                    const rowKeys = memberRowKeys(f.members);
                     return membersWithIndex(tier, f).map(({ m, idx: i }) => {
-                      const occ = seen.get(m.pattern) ?? 0;
-                      seen.set(m.pattern, occ + 1);
                       const mapped = Object.values(m.effortMap).filter(Boolean).length;
                       const isComboRef = m.pattern.startsWith('combo:');
                       const parts = modelRefParts(m.pattern);
-                      const rowKey = `${m.pattern}#${occ}`;
-                      const isDragging = drag?.tier === tier && drag.index === i;
+                      const rowKey = rowKeys[i]!;
                       const isFlashed = flash?.tier === tier && flash.key === rowKey;
                       /* VIEW mode: the same row, minus every control — chain
                          position, pattern (+combo badge), and quiet weight /
@@ -1967,8 +2056,8 @@ export const TiersPage: React.FC = () => {
                       return (
                       <div
                         key={rowKey}
-                        data-mrow
-                        data-idx={i}
+                        data-drag-item=""
+                        data-drag-id={rowKey}
                         data-mkey={rowKey}
                         style={{
                           display: 'flex',
@@ -1980,20 +2069,17 @@ export const TiersPage: React.FC = () => {
                           // line instead of cramming five flexShrink:0 controls
                           // into a row that cannot fit them.
                           flexWrap: 'wrap',
-                          // Dragged row = dimmed + accent outline; the flashed
-                          // row plays the one-shot ocr-flash highlight
-                          // (index.css). Text selection stays possible except
-                          // while a drag is in flight.
-                          border: `1px solid ${isDragging ? 'var(--accent)' : 'var(--card-border)'}`,
+                          // The flashed row plays the one-shot ocr-flash
+                          // highlight (index.css). Drag placeholder styling is
+                          // owned by the shared use-drag-sort hook.
+                          border: '1px solid var(--card-border)',
                           borderRadius: 6,
                           flexShrink: 0,
-                          opacity: isDragging ? 0.45 : undefined,
                           animation: isFlashed ? 'ocr-flash 1.2s ease-out 1' : undefined,
-                          userSelect: drag ? 'none' : undefined,
                         }}
                       >
-                        {/* Combo-editor gutter: the grip is the drag handle
-                            (pointer capture) AND the keyboard-reorder handle
+                        {/* Combo-editor gutter: the grip is the shared pointer
+                            drag handle AND the keyboard-reorder handle
                             (focus + arrows / Home / End); the number is the
                             effective chain position. */}
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', width: MEMBER_GUTTER_W, flexShrink: 0, color: 'var(--text-dim)' }}>
@@ -2001,11 +2087,7 @@ export const TiersPage: React.FC = () => {
                             type="button"
                             data-tip={t('tierPolicy.dragSort')}
                             aria-label={t('tierPolicy.dragSort')}
-                            onPointerDown={(e) => startDrag(tier, i, e)}
-                            onPointerMove={(e) => moveDrag(tier, e)}
-                            onPointerUp={endDrag}
-                            onPointerCancel={endDrag}
-                            onLostPointerCapture={endDrag}
+                            onPointerDown={(e) => startDrag(tier, rowKey, e)}
                             onKeyDown={(e) => {
                               if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
                                 e.preventDefault();
@@ -2019,7 +2101,7 @@ export const TiersPage: React.FC = () => {
                               }
                             }}
                             style={{
-                              cursor: isDragging ? 'grabbing' : 'grab',
+                              cursor: 'grab',
                               color: 'var(--text-dim)',
                               display: 'inline-flex',
                               flexShrink: 0,
@@ -2390,25 +2472,42 @@ export const TiersPage: React.FC = () => {
         focus={anyAuto ? autoNotesFocus : null}
         excluded={autoVerdicts.filter((v) => !v.admitted).map((v) => ({
           id: v.id,
-          reason: t(AUTO_EXCLUDE_KEY[v.excludeReason || ''] || v.excludeReason || 'tierPolicy.autoExcluded'),
+          reason: t(autoExcludeReasonKey(v.excludeReason)),
         }))}
         logoMap={logoMap}
         modelNames={modelNames}
         onClose={() => setAutoNotesFocus(null)}
       />
+      <TierPriceLabelsDialog
+        open={priceLabelsOpen}
+        labels={effectivePriceLabels}
+        rungLabels={effectiveRungLabels}
+        saving={savingPriceLabels}
+        onClose={() => setPriceLabelsOpen(false)}
+        onSave={(l, r) => void savePriceLabels(l, r)}
+      />
       <TierMembershipDrawer
         open={matrixOpen}
         onClose={() => setMatrixOpen(null)}
         onClearFocus={() => setMatrixOpen({ filter: 'all' })}
-        modelIds={boardModelIds}
-        pools={poolsLive}
-        excludedIds={splitPatterns(committedExclude)}
-        manualTiers={TIER_KEYS.filter((key) => membershipModes[key] === 'manual') as BoardTier[]}
-        joiningId={joiningId}
-        catalogReady={catalogReady}
-        logoMap={logoMap}
-        modelNames={modelNames}
-        onJoin={(id, tier) => void joinUnpooled(id, tier)}
+        matrix={{
+          modelIds: boardModelIds,
+          pools: poolsLive,
+          modes: membershipModes,
+          overrides,
+          excludedIds: splitPatterns(committedExclude),
+          verdicts: autoVerdicts,
+          labels: effectivePriceLabels,
+          memberPatterns,
+          busyId: busyModelId,
+          onToggle: (id, tier, next) => void setModelTier(id, tier, next),
+          onRestore: (id) => void restoreModelAuto(id),
+          onRecompute: () => void recomputeAutoPools(),
+          recomputing,
+          catalogReady,
+          logoMap,
+          modelNames,
+        }}
       />
 
       {/* Candidate pool detail modal — shared <Dialog>: headerActions holds
@@ -2628,7 +2727,7 @@ export const TiersPage: React.FC = () => {
                               />
                               <TierModelMark id={m.id} name={name} providerId={m.provider} logoMap={logoMap} size={20} />
                               <span
-                                data-tip={[ref, poolModalTier && tierIsAuto(poolModalTier) ? autoReasonTip(t, m.reason) : ''].filter(Boolean).join('\n')}
+                                data-tip={[ref, poolModalTier && tierIsAuto(poolModalTier) ? autoReasonTip(t, effectivePriceLabels, m.reason) : ''].filter(Boolean).join('\n')}
                                 style={{
                                   flex: 1,
                                   minWidth: 0,
@@ -2643,7 +2742,7 @@ export const TiersPage: React.FC = () => {
                               </span>
                               {provider && <ProviderChip ns={provider} />}
                               {poolModalTier && tierIsAuto(poolModalTier) && (
-                                <AutoFactBadges notes={m.reason?.notes} t={t} />
+                                <AutoFactBadges notes={m.reason?.notes} labels={effectivePriceLabels} t={t} />
                               )}
                               {modalStrategy === 'priority' && realIdx === 0 && (
                                 <span

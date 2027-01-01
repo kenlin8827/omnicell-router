@@ -372,6 +372,19 @@ export interface TierMemberRule {
 
 export type TierMembershipMode = 'auto' | 'manual';
 
+/**
+ * One price-range label (ADR-0003 §2). Bounds are USD per 1M tokens,
+ * inclusive; an absent bound does not constrain. A model matches when BOTH
+ * its input and output rates fit. `name` is the operator's display name;
+ * factory ids render a localized name when it is absent.
+ */
+export interface PriceLabel {
+  id: string;
+  name?: string;
+  maxInput?: number;
+  maxOutput?: number;
+}
+
 export interface TierPolicy {
   /**
    * This rung's membership MODE (ADR-0003). `manual` = `members` is the only
@@ -381,6 +394,13 @@ export interface TierPolicy {
   membershipMode?: TierMembershipMode;
   /** Manual-mode member list. Auto membership ignores this and does not rewrite it. */
   members?: TierMemberRule[];
+  /**
+   * Auto-mode price-label admission for THIS rung (ADR-0003 §2): ordered
+   * label ids; a model joins only when its price label is listed, and the
+   * list order is the rung's chain preference. Absent = the factory table
+   * (`DEFAULT_TIER_PRICE_LABELS`). Ignored while the rung is manual.
+   */
+  autoPriceLabels?: string[];
   selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // primary-pick strategy (see ProviderRegistry.pickPrimary)
 }
 
@@ -399,6 +419,25 @@ export interface TiersConfig {
    * backend merges `tiers` by whole-object replacement).
    */
   exclude?: string[];
+  /**
+   * Price-range labels the auto policy assigns (ADR-0003 §2), cheapest first;
+   * both bounds `maxInput`/`maxOutput` must relax row by row (an omitted bound
+   * counts as unbounded; a save that tightens a later row is rejected), the
+   * first matching row wins and the LAST entry is the open top range. The
+   * fixed `free` / `unknown` labels are implicit and never listed. Absent =
+   * the factory table (`DEFAULT_PRICE_LABELS`).
+   */
+  priceLabels?: PriceLabel[];
+  /**
+   * Per-model manual assignment for AUTO rungs (exact model id → the rungs it
+   * joins, case-insensitive id). An entry REPLACES the declared policy for
+   * that one model: it joins exactly the listed rungs — no local / systemone /
+   * tools / deprecated veto, no configTier pin, no capability floor, no price
+   * label. `exclude` still wins. `[]` = in no auto rung; an absent id = back
+   * to the policy. Manual rungs ignore this (their `members` list is the only
+   * source).
+   */
+  overrides?: Record<string, TierLevel[]>;
   lite?: TierPolicy;
   plus?: TierPolicy;
   pro?: TierPolicy;
@@ -493,16 +532,16 @@ export interface OpenCodeConfig {
 /**
  * How the outbound proxy endpoint is chosen (ADR-0022).
  *
- *   `manual`  — `proxy.url` (the historical behavior; the default)
+ *   `url`     — `proxy.url` / the primary named endpoint (the default)
  *   `mihomo`  — the gateway-managed mihomo mixed-port on loopback
  *               (`http://127.0.0.1:<proxy.mihomo.mixedPort>`)
  *
  * `includes` / `excludes` and the loopback bypass apply in both modes.
- * An absent or unrecognized mode is `manual`, so a pre-ADR-0022 file is
- * unchanged. Additive fields — schemaVersion stays 1 (ADR-0016: no shape
- * change, defaults filled in loadConfig).
+ * An absent or unrecognized mode is `url`, so a pre-ADR-0022 file is unchanged.
+ * The legacy spelling `manual` is read as `url` (ADR-0016: additive, no
+ * schemaVersion bump — defaults filled in loadConfig).
  */
-export type ProxyMode = 'manual' | 'mihomo';
+export type ProxyMode = 'url' | 'mihomo';
 
 /** mihomo's own outbound mode — unrelated to `ProxyMode` (manual vs. core). */
 export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
@@ -510,9 +549,37 @@ export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
 /**
  * How the generated proxy group picks its member (ADR-0022): `select` is the
  * manual picker, `url-test` follows the lowest measured delay, `fallback`
- * keeps the first member that answers.
+ * keeps the first member that answers, and `load-balance` distributes across
+ * healthy members.
  */
-export type MihomoGroupType = 'select' | 'url-test' | 'fallback';
+export type MihomoGroupType = 'select' | 'url-test' | 'fallback' | 'load-balance';
+
+/** Strategy for `load-balance` proxy groups. */
+export type MihomoLoadBalanceStrategy = 'consistent-hashing' | 'round-robin';
+
+/** One operator-authored proxy group (ADR-0022 amendment 2026-12-25 / 2026-12-26). */
+export interface MihomoProxyGroupConfig {
+  /** Unique group name, 1-64 characters without commas or control characters; rules target it by this name. */
+  name: string;
+  type: MihomoGroupType;
+  /** Load-balancing strategy (used only when `type === 'load-balance'`). */
+  strategy?: MihomoLoadBalanceStrategy;
+  /** Manual-node names, nested custom group names (DAG, cycle-checked), plus
+   *  `DIRECT`, `REJECT`, and symbolic `PROXY` for `select` groups. Automatic
+   *  groups may only nest other automatic groups and never built-ins. */
+  proxies?: string[];
+  /** Whole-subscription provider ids included in this group. */
+  use?: string[];
+  /** Optional Go/mihomo regex filter applied to whole-subscription `use`. */
+  filter?: string;
+  /** Optional Go/mihomo exclude-filter regex applied to whole-subscription `use`. */
+  excludeFilter?: string;
+  /** Individual subscription node names picked into this group, keyed by
+   *  subscription id. Rendered as provider `use` + an exact-name `filter`;
+   *  a disabled subscription keeps its picks in config but contributes no
+   *  provider while disabled. */
+  subscriptionNodes?: Record<string, string[]>;
+}
 
 /** One mihomo proxy-provider subscription. `id` is the provider name. */
 export interface MihomoSubscription {
@@ -630,10 +697,10 @@ export interface MihomoManualNode {
  * operator secrets: redacted in env archives, never written to logs.
  */
 /** Rule kinds the generated config can carry. Everything except `GEOIP` /
- *  `GEOSITE` is data-free — one payload, no database. The geo types are
- *  evaluated from the core's geo files (downloaded through the console, never
- *  at boot); a geo-rule config without those files is refused before the core
- *  parses it. `RULE-SET` stays out: it fetches a remote document at load. */
+ *  `GEOSITE` / `RULE-SET` is data-free — one payload, no database. Geo types
+ *  are evaluated from the core's downloaded geo files; `RULE-SET` references an
+ *  offline-managed `ruleProviders` entry rendered as `type: file`. A config
+ *  referencing missing geo or rule-set files is refused before the core parses it. */
 export type MihomoRuleType =
   | 'DOMAIN'
   | 'DOMAIN-SUFFIX'
@@ -642,14 +709,35 @@ export type MihomoRuleType =
   | 'IP-CIDR6'
   | 'GEOIP'
   | 'GEOSITE'
+  | 'RULE-SET'
   | 'DST-PORT'
   | 'SRC-PORT'
   | 'PROCESS-NAME'
   | 'PROCESS-PATH';
 
-/** Where a custom rule sends the match. `PROXY` is rewritten to the configured
- *  group name at render time, so a renamed group cannot orphan the rules. */
-export type MihomoRuleTarget = 'PROXY' | 'DIRECT' | 'REJECT';
+export type MihomoDnsSplitMode = 'off' | 'rules' | 'geo-fallback';
+export type MihomoRuleProviderBehavior = 'domain' | 'ipcidr' | 'classical';
+export type MihomoRuleProviderFormat = 'mrs' | 'yaml' | 'text';
+
+/** One offline-managed rule-set provider (ADR-0022). Always downloaded by OCR
+ *  as an explicit action and rendered to mihomo as `type: file`. */
+export interface MihomoRuleProvider {
+  id: string;
+  name: string;
+  behavior: MihomoRuleProviderBehavior;
+  format: MihomoRuleProviderFormat;
+  url: string;
+  enabled?: boolean;
+}
+
+/**
+ * Where a custom rule sends the match. `PROXY` is a symbolic alias for the
+ * main group (`selectedGroup`) and is resolved at render time, so renaming the
+ * main group cannot orphan the rules. `DIRECT` / `REJECT` are mihomo built-ins,
+ * and any other value names a configured custom proxy group or manual node
+ * (ADR-0022).
+ */
+export type MihomoRuleTarget = string;
 
 export interface MihomoCustomRule {
   type: MihomoRuleType;
@@ -714,12 +802,28 @@ export interface MihomoConfig {
   /** Selector group name in the generated config. Default `PROXY`. */
   selectedGroup?: string;
   /**
-   * How the group picks a node. Default `select` (the console's node picker).
-   * `url-test`/`fallback` hand the choice to mihomo, so the console's picker is
-   * disabled — and the generated group carries no `DIRECT` member, because a
-   * 0 ms direct route would win every test and silently bypass the tunnel.
+   * How the main group picks a node. Default `select` (the console's node picker).
+   * Automatic modes (`url-test`/`fallback`/`load-balance`) hand the choice to
+   * mihomo, so the console's picker is disabled — and the generated group
+   * carries no `DIRECT` member or `select` sub-group, because a 0 ms direct
+   * route would win every test and silently bypass the tunnel.
    */
   groupType?: MihomoGroupType;
+  /** Load-balance strategy for the main group when `groupType === 'load-balance'`. */
+  groupStrategy?: MihomoLoadBalanceStrategy;
+  /** Custom proxy group names included inside the main group (DAG, cycle-checked). */
+  mainGroupGroups?: string[];
+  /**
+   * Operator-authored proxy groups beyond the main group (`selectedGroup`).
+   * Each group draws members from whole subscriptions (`use` with optional
+   * regex `filter`/`excludeFilter`), individual subscription nodes
+   * (`subscriptionNodes`), manual nodes, and other custom groups (`proxies`,
+   * acyclic DAG). A `select` group may include `PROXY`, `DIRECT`, and
+   * `REJECT`; automatic groups may only nest other automatic groups and never
+   * built-ins. Rules and `matchTarget` may target custom groups or manual
+   * nodes by name.
+   */
+  groups?: MihomoProxyGroupConfig[];
   /** Delay-test cadence in seconds for automatic groups (30..86400). Absent =
    *  the shipped 60 s; the interval is the failure-detection window. */
   groupInterval?: number;
@@ -732,13 +836,19 @@ export interface MihomoConfig {
    */
   testUrl?: string;
   /**
-   * Operator-authored rules, matched in order BEFORE the final `MATCH,<group>`.
+   * Operator-authored rules, matched in order BEFORE the final `MATCH,<target>`.
    * They are the only rule source the console accepts: a subscription's own
    * `rules:`/`proxy-groups:` stay out (ADR-0022), because importing them means
    * importing a second, conflicting set of groups. Absent = the shipped LAN
    * direct baseline is seeded; an explicit list (even empty) is authoritative.
    */
   rules?: MihomoCustomRule[];
+  /** Target for the final `MATCH` fallback rule (default `'PROXY'`, resolved
+   *  to `selectedGroup`). May be `'PROXY'`, `'DIRECT'`, `'REJECT'`, a
+   *  configured custom proxy group name, or a configured manual node name. */
+  matchTarget?: MihomoRuleTarget;
+  /** Offline-managed rule-set providers referenced by `RULE-SET` rows. */
+  ruleProviders?: MihomoRuleProvider[];
   /** group name → node name. Restored via the controller after start. */
   selectedNodes?: Record<string, string>;
   /** Upstream DNS + leak policy written into the generated config. */
@@ -765,6 +875,87 @@ export interface MihomoDnsConfig {
    * resolver before the resolver exists. Absent = the shipped encrypted set.
    */
   nameservers?: string[];
+  /** Global DNS split policy (default `'off'`):
+   *  - `'off'`          → all public DNS via `nameservers` (strictest anti-leak default)
+   *  - `'rules'`        → `respect-rules: true` + `direct-nameserver` (region-neutral; optional `directCountry` adds geosite policy)
+   *  - `'geo-fallback'` → `direct-nameserver` primary with overseas `fallback` + `fallback-filter` for `directCountry` */
+  splitMode?: MihomoDnsSplitMode;
+  /** Direct resolvers used when `splitMode` is enabled. Default `['system']`
+   *  (region-neutral); non-`system` entries are rendered with `#DIRECT`. */
+  directNameservers?: string[];
+  /** Optional ISO 3166-1 alpha-2 country code (e.g. `'CN'`, `'JP'`, `'DE'`)
+   *  for geo-based DNS split/fallback policy. */
+  directCountry?: string;
+}
+
+/**
+ * One named outbound endpoint in `manual` mode (ADR-0022 amendment 2026-12-28).
+ * `id` is the stable key the operator references; `name` is the human label that
+ * `proxy.routes[].endpoint` points at (and that the console renders). `url` is
+ * the dialable proxy URL — same scheme rules as the legacy `proxy.url`.
+ *
+ * These are URL-mode endpoints only: a plain HTTP/SOCKS dialer, never a
+ * mihomo proxy group. They are the URL-mode counterpart of the core's named
+ * groups — a route pointing at an endpoint name in URL mode mirrors a route
+ * pointing at a group name in mihomo mode. `mode: 'mihomo'` ignores this list
+ * (the core's own groups govern there).
+ *
+ * At most one row carries `primary: true`; it is the endpoint a plain
+ * `proxy.includes` hit resolves to, and the one an include without a matching
+ * route falls back to. The sanitizer enforces exactly one primary. When this
+ * list is absent or empty, the legacy `proxy.url` is the single (primary)
+ * endpoint, so a pre-amendment file is unchanged.
+ */
+export interface ProxyEndpoint {
+  /** Stable id, `[A-Za-z0-9_-]{1,64}`; unique among endpoints. */
+  id: string;
+  /**
+   * Human label referenced by `proxy.routes[].endpoint` and shown in the
+   * console. New/changed names use the same 1-64-character rule as mihomo
+   * group names (excluding commas and control characters); a route
+   * lookup is case-insensitive. Legacy names already on disk are kept as-is.
+   */
+  name: string;
+  /** Dialable proxy URL (same scheme rules as `proxy.url`); empty = direct. */
+  url: string;
+  /** True = the endpoint a plain include resolves to. At most one row. */
+  primary?: boolean;
+}
+
+/**
+ * One model-split route (ADR-0022 amendment 2026-12-28). A route is an include
+ * that names WHICH target the match rides: it both authorizes the proxy for its
+ * pattern (so it is an allowlist entry, like `proxy.includes`) and refines the
+ * target beyond the default. The meaning of `endpoint` follows `proxy.mode`:
+ *   - `url`    → a named manual endpoint (`proxy.endpoints[].name`).
+ *   - `mihomo` → a proxy GROUP name; the gateway dials the mixed port with that
+ *     group's derived credential so an `IN-USER` rule steers it to the group.
+ *
+ * A dangling name falls back to the primary endpoint / default mixed port (then
+ * `no-endpoint` if neither resolves) rather than breaking the dial — the route is
+ * a refinement, not a hard binding. A route for a pattern also present in
+ * `proxy.excludes` is inert, because excludes always win.
+ */
+export interface ProxyRoute {
+  /** Glob over `provider/modelId`, bare provider, bare model — same vocabulary
+   *  as `proxy.includes` (provider-level `anthropic`-slash-star, model-level
+   *  star-slash-`claude-*`, or bare `claude-*`). NOTE: examples are spelled out
+   *  to avoid a literal star-slash closing this comment. */
+  pattern: string;
+  /** Target name: a `proxy.endpoints[].name` in URL mode, a proxy group name in
+   *  mihomo mode. Matching is case-insensitive both ways, and endpoint names are
+   *  written into the group charset, so one token can name both targets and the
+   *  route survives a mode switch. Free text — existence is a runtime fact,
+   *  resolved at dial time. */
+  endpoint: string;
+}
+
+/** A model-scoped egress rule. Direct rules always precede proxy rules. */
+export interface ModelEgressRule {
+  pattern: string;
+  egress: 'direct' | 'proxy';
+  /** Omitted for the mode's default endpoint; otherwise a named target. */
+  endpoint?: string;
 }
 
 /**
@@ -773,7 +964,8 @@ export interface MihomoDnsConfig {
  * → includes (allowlist: an EMPTY list means nothing is proxied) → the effective
  * endpoint → direct.
  *
- * The effective endpoint is `proxy.url` in `manual` mode and
+ * The effective endpoint is `proxy.url` in `url` mode (or the primary row of
+ * `proxy.endpoints`, when that list is set) and
  * `http://127.0.0.1:<mihomo.mixedPort>` in `mihomo` mode (ADR-0022).
  *
  * Patterns are wildcard globs matched against the composite `provider/modelId`
@@ -794,10 +986,17 @@ export interface MihomoDnsConfig {
  */
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
-  mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
-  url?: string; // manual-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct
-  includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
-  excludes?: string[]; // matching models/providers force direct (evaluated before includes)
+  mode?: ProxyMode; // default 'url' — pre-existing files keep proxy.url; legacy 'manual' reads as 'url'
+  url?: string; // URL-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct. Ignored while mode is mihomo, and superseded by a non-empty proxy.endpoints (whose primary row is the effective endpoint)
+  /** Named URL-mode endpoints (ADR-0022 amendment 2026-12-28). Absent/empty
+   *  ⇒ the legacy `url` is the single primary endpoint. Ignored in `mihomo` mode. */
+  endpoints?: ProxyEndpoint[];
+  /** One model routing table; direct rules take precedence over all proxy rows. */
+  modelRules?: ModelEgressRule[];
+  /** Input compatibility for pre-v28 callers; on-disk migration removes these. */
+  includes?: string[];
+  excludes?: string[];
+  routes?: ProxyRoute[];
   mihomo?: MihomoConfig;
 }
 

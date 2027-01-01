@@ -167,6 +167,7 @@ describe('SessionsChronologyRail', () => {
     const plain = container.querySelector('[data-session-node="plain"]') as HTMLElement;
     expect(located.style.boxShadow).toContain('inset');
     expect(located.style.boxShadow).toContain('var(--accent)');
+    expect(located.style.background).not.toBe('transparent');
     expect(plain.style.boxShadow).not.toContain('inset');
   });
 

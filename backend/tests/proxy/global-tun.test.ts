@@ -23,6 +23,7 @@ import {
   setTunDirectProxyUrlForTests,
   setTunUpstreamProxyUrlForTests,
   resolveTunProxyEndpoint,
+  resolveTunUdpProxyEndpoint,
   tunCaptureRequiresDirectBypass,
   writeTunCaptureState,
   type TunCaptureState,
@@ -39,7 +40,7 @@ import {
   setTunSystemProxyTakeoverForTests,
   withTunAutoRecoveryPaused,
 } from '../../src/ingress-proxy/global-tun-controller.js';
-import { mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
+import { mihomoDirectProxyEndpoint, mihomoTunUpstreamEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
 import { ingressProxyDataPath } from '../../src/ingress-proxy/data-dir.js';
 
@@ -378,10 +379,10 @@ describe('activeTunDirectProxyUrl', () => {
       },
     } as any);
     const upstream = activeTunUpstreamProxyUrl();
-    expect(upstream).toBe(mihomoDirectProxyEndpoint(14667, SECRET).url);
+    expect(upstream).toBe(mihomoTunUpstreamEndpoint(14667, SECRET, 'socks5://user:pw@remote-proxy.test:1080'));
     expect(resolveTunProxyEndpoint('socks5://user:pw@remote-proxy.test:1080')).toEqual({
       mode: 'endpoint',
-      url: upstream,
+      url: mihomoTunUpstreamEndpoint(14667, SECRET, 'socks5://user:pw@remote-proxy.test:1080'),
     });
     expect(resolveTunProxyEndpoint('http://127.0.0.1:7890')).toEqual({
       mode: 'endpoint',
@@ -394,6 +395,21 @@ describe('activeTunDirectProxyUrl', () => {
       mode: 'blocked',
       reason: 'tun-upstream-unavailable',
     });
+  });
+
+  test('selects distinct URL credentials for TCP and UDP and refuses unrelated proxies', () => {
+    const first = 'http://alice:pw@first.example:8080';
+    const second = 'socks5://bob:pw@second.example:1080';
+    writeTunCaptureState(marker({ upstreamPort: 14667 }));
+    registerRuntimeConfigRef({ proxy: { ...baseProxy(), mode: 'url', endpoints: [
+      { id: 'a', name: 'A', url: first, primary: true }, { id: 'b', name: 'B', url: second },
+    ] } } as any);
+    expect(resolveTunProxyEndpoint(first)).toEqual({ mode: 'endpoint', url: mihomoTunUpstreamEndpoint(14667, SECRET, first) });
+    expect(resolveTunProxyEndpoint(second)).toEqual({ mode: 'endpoint', url: mihomoTunUpstreamEndpoint(14667, SECRET, second) });
+    expect(resolveTunUdpProxyEndpoint(first)).toEqual({ mode: 'endpoint', url: mihomoTunUpstreamEndpoint(14667, SECRET, first, true) });
+    expect(resolveTunUdpProxyEndpoint(second)).toEqual({ mode: 'blocked', reason: 'tun-upstream-unavailable' });
+    expect(resolveTunProxyEndpoint('http://unrelated.example:8080')).toEqual({ mode: 'blocked', reason: 'tun-upstream-unavailable' });
+    expect(mihomoTunUpstreamEndpoint(14667, SECRET, first)).not.toBe(mihomoTunUpstreamEndpoint(14667, SECRET, `${first}x`));
   });
 });
 
@@ -507,10 +523,12 @@ describe('global TUN controller', () => {
       sni: 'remote-proxy.example',
     });
     expect(doc.rules[0]).toBe('IN-NAME,ocr-direct,DIRECT');
-    expect(doc.rules[1]).toBe('IN-NAME,ocr-upstream,OCR-UPSTREAM');
-    expect(doc.rules[2]).toBe('AND,((IN-TYPE,TUN),(DOMAIN,remote-proxy.example),(DST-PORT,8443)),DIRECT');
+    expect(doc.rules[1]).toMatch(/^IN-USER,ocr-upstream-[0-9a-f]+,OCR-UPSTREAM$/);
+    expect(doc.rules[2]).toBe('AND,((NETWORK,UDP),(IN-NAME,ocr-upstream)),OCR-UPSTREAM');
+    expect(doc.rules[3]).toBe('IN-NAME,ocr-upstream,REJECT');
+    expect(doc.rules[4]).toBe('AND,((IN-TYPE,TUN),(DOMAIN,remote-proxy.example),(DST-PORT,8443)),DIRECT');
     expect(doc.dns['fake-ip-filter']).toContain('remote-proxy.example');
-    expect(activeTunUpstreamProxyUrl()).toBe(mihomoDirectProxyEndpoint(state.upstreamPort!, SECRET).url);
+    expect(activeTunUpstreamProxyUrl()).toBe(mihomoTunUpstreamEndpoint(state.upstreamPort!, SECRET, manual.url!));
   });
 
   test('enable refuses when ingress is not running or TUN is unavailable', async () => {
@@ -571,6 +589,7 @@ describe('global TUN controller', () => {
       fetchImpl: dying.fetchImpl,
       spawnImpl: dying.spawnImpl,
       gatewayElevated: () => true,
+      pidByPortImpl: () => 5555,
       killTreeImpl: dying.kill,
       binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
       persistSecret: () => {},

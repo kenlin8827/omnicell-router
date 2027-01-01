@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, GitBranch } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, GitBranch, Trash2 } from 'lucide-react';
 import { useI18n } from '../../../i18n/I18nContext';
 import { FONT_MONO } from '../../../lib/fonts';
 import { ICON_SIZE } from '../../../lib/icon-size';
@@ -49,6 +49,11 @@ export interface SessionsChronologyRailProps {
    *  render cap. */
   selectionSeq?: number;
   onLocate: (sessionId: string) => void;
+  selectedIds?: Set<string>;
+  selectionBusy?: boolean;
+  onSelect?: (sessionId: string, shift: boolean, visibleIds: string[]) => void;
+  onClearSelection?: () => void;
+  onDeleteSelected?: () => void;
   /** Context-menu request on a node (right-click or the keyboard menu key):
    *  the page anchors its quick-action menu at the cursor. */
   onSessionMenu?: (sessionId: string, x: number, y: number, trigger: HTMLElement) => void;
@@ -83,6 +88,11 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
   menuTargetId,
   selectionSeq = 0,
   onLocate,
+  selectedIds,
+  selectionBusy,
+  onSelect,
+  onClearSelection,
+  onDeleteSelected,
   onSessionMenu,
   onCollapse,
   width = RAIL_DEFAULT_WIDTH,
@@ -116,6 +126,11 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
     setPrevSummaries(summaries);
     setRenderCap(INITIAL_CAP);
   }
+
+  // Range selection follows only the currently rendered, expanded rows.
+  const visibleIds = buckets.flatMap(([key, items]) =>
+    collapsedBuckets.has(key) ? [] : items.map(item => item.id),
+  ).slice(0, renderCap);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const pendingScrollIdRef = useRef<string | null>(null);
@@ -239,7 +254,9 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
         </button>
         {!collapsed &&
           items.slice(0, Math.max(0, renderCap - placed)).map((s) => {
+            const inSelection = selectedIds?.has(s.id) ?? false;
             const selected = !!selectedSessionId && s.id === selectedSessionId;
+            const active = inSelection || (!selectedIds?.size && selected);
             const menuTarget = !!menuTargetId && s.id === menuTargetId;
             const clients = s.clientFamilies ?? [];
             const clientNames = clients.map((f) => f.id === 'unknown' ? t('sessions.clientOther') : f.label).join(', ');
@@ -247,7 +264,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
             const branchLabel = isSubagent
               ? t('sessions.subagentChip', { id: formatSessionId(s.parentSessionId ?? s.id) })
               : undefined;
-            const rowBg = selected || menuTarget
+            const rowBg = active || menuTarget
               ? 'var(--session-selected-tint)'
               : 'transparent';
             return (
@@ -256,11 +273,19 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                 type="button"
                 className="sessions-rail-row"
                 data-session-node={s.id}
-                data-rail-active={selected ? 'true' : undefined}
+                data-rail-active={active ? 'true' : undefined}
                 data-rail-menu-target={menuTarget ? 'true' : undefined}
                 data-rail-subagent={isSubagent ? 'true' : undefined}
-                aria-current={selected ? 'true' : undefined}
-                onClick={() => onLocate(s.id)}
+                aria-pressed={onSelect ? inSelection : undefined}
+                aria-current={!selectedIds?.size && selected ? 'true' : undefined}
+                disabled={selectionBusy}
+                onClick={(event) => {
+                  if (onSelect && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+                    onSelect(s.id, event.shiftKey, visibleIds);
+                  } else {
+                    onLocate(s.id);
+                  }
+                }}
                 onContextMenu={(e) => {
                   if (!onSessionMenu) return;
                   e.preventDefault();
@@ -271,16 +296,16 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                   const y = e.clientY || rect.bottom;
                   onSessionMenu(s.id, x, y, e.currentTarget);
                 }}
-                title={[s.firstUserMessage, s.id, clientNames].filter(Boolean).join(' · ')}
+                title={[[s.firstUserMessage, s.id, clientNames].filter(Boolean).join(' · '), onSelect ? t('sessions.chronologyMultiSelectHint') : ''].filter(Boolean).join('\n')}
                 style={{
                   width: '100%',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
-                  padding: '9px 10px',
+                  padding: '12px 10px',
                   border: 'none',
                   borderRadius: 8,
-                  boxShadow: selected ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
+                  boxShadow: active ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
                   background: rowBg,
                   cursor: 'pointer',
                   textAlign: 'left',
@@ -317,8 +342,8 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                     whiteSpace: 'nowrap',
                     fontSize: 'var(--text-sm)',
                     lineHeight: 'var(--leading-tight)',
-                    color: selected ? 'var(--text-main)' : 'var(--text-muted)',
-                    fontWeight: selected ? 'var(--font-medium)' : 'var(--font-regular)',
+                    color: active ? 'var(--text-main)' : 'var(--text-muted)',
+                    fontWeight: active ? 'var(--font-medium)' : 'var(--font-regular)',
                   }}
                 >
                   {s.firstUserMessage || formatSessionId(s.id)}
@@ -409,6 +434,15 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
           </span>
         </div>
       )}
+      {!!selectedIds?.size && (
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '8px', borderBottom: '1px solid var(--divider)' }}>
+          <span aria-live="polite">{t('combobox.selectedCount', { n: selectedIds.size })}</span>
+          <button type="button" className="btn btn-sm btn-danger" disabled={selectionBusy} onClick={onDeleteSelected}>
+            <Trash2 size={ICON_SIZE['xs']} />{t('sessions.deleteSelected')}
+          </button>
+          <button type="button" className="btn btn-sm" disabled={selectionBusy} onClick={onClearSelection}>{t('common.clear')}</button>
+        </div>
+      )}
       {/* Global scrollbar styling owns the rail; never set inline `scrollbarWidth`,
           which overrides ::-webkit-scrollbar in Chromium and restores the OS bar. */}
       <div ref={scrollerRef} style={{ flex: 1, overflowY: 'auto', padding: '0 8px 8px 0' }}>
@@ -458,6 +492,11 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
           </>
         )}
       </div>
+      {onSelect && (
+        <div className="sessions-footer sessions-rail-footer">
+          {t('sessions.chronologyMultiSelectHint')}
+        </div>
+      )}
     </div>
   );
 };

@@ -73,7 +73,6 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-upstream', headingKey: 'nav.grpUpstream', shortKey: 'nav.shortUpstream', icon: Server, items: [
     { to: '/providers', labelKey: 'nav.providers', icon: Plug },
     { to: '/models', labelKey: 'nav.models', icon: Cpu },
-    { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
     { to: '/catalog', labelKey: 'nav.catalogSources', icon: CloudDownload },
   ] },
@@ -119,9 +118,11 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/local-monitor', labelKey: 'nav.localMonitor', icon: Activity },
   ] },
   /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
-   *  rule table and the outbound endpoint live together, away from the model
-   *  vocabulary — the model-side reference (include/exclude globs) stays in the
-   *  Upstream group on the Proxy Patterns page. Global Proxy leads the group:
+   *  rule table, the outbound endpoint and the model-scoped rule table
+   *  (proxy.modelRules, model globs → direct/proxy plus a target) live
+   *  together. The model egress rules page only acts while the outbound proxy
+   *  is enabled and its target picker reads the endpoints/groups configured
+   *  here, so it sits beside Outbound Proxy. Global Proxy leads the group:
    *  it is the machine-wide entry that admits other applications, and it
    *  points at the ingress proxy. Inbound follows: a request enters here
    *  before any egress decision is made, and its settings, traffic log and
@@ -134,6 +135,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
     { to: '/proxy/global', labelKey: 'nav.globalProxy', icon: MonitorCog },
     { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
     { to: '/proxy/egress', labelKey: 'nav.proxy', icon: Send },
+    { to: '/proxy/model-egress-rules', labelKey: 'nav.modelEgressRules', icon: ListFilter },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -213,7 +215,10 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   // in group.
   '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
   '/proxy/mihomo': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
+  '/proxy/model-egress-rules': { groupKey: 'nav.grpProxy', titleKey: 'nav.modelEgressRules' },
+  // Retired: the same page spelled as part of the egress family. Kept so the
+  // transient pre-redirect render stays in the Proxy group.
+  '/proxy/egress-patterns': { groupKey: 'nav.grpProxy', titleKey: 'nav.modelEgressRules' },
   '/local-engines': { groupKey: 'nav.grpLocal', titleKey: 'nav.localEngines' },
   // The market's tabs are routes, not view state; the bare path is the
   // canonical short address (the page redirects it to `recommended`).

@@ -1,4 +1,4 @@
-import type { EffortFallback, ReasoningEffort, WorkProfile } from '../types/router.js';
+import type { EffortFallback, ReasoningEffort, TierLevel, WorkProfile } from '../types/router.js';
 import type {
   CapabilityMediaFallbackPolicy,
   CapabilityPinSwitchPolicy,
@@ -7,6 +7,8 @@ import type {
   IngressProxyRule,
   InterceptPosture,
   MihomoCustomRule,
+  MihomoRuleProvider,
+  PriceLabel,
 } from './types.js';
 
 /**
@@ -355,6 +357,8 @@ export const DEFAULT_MIHOMO_CONTROLLER_PORT = 9090;
 
 /** Selector group written into the generated mihomo config. */
 export const DEFAULT_MIHOMO_GROUP = 'PROXY';
+/** Reserved model-route target; commas are not valid new endpoint/group names. */
+export const PRIMARY_PROXY_TARGET = '@ocr,primary';
 
 /**
  * Subscription refresh interval (seconds) when a subscription omits `interval`.
@@ -365,7 +369,7 @@ export const MIHOMO_SUB_INTERVAL_MIN_SEC = 300;
 export const MIHOMO_SUB_INTERVAL_MAX_SEC = 86_400;
 
 /**
- * Delay-test cadence (seconds) for an automatic group (`url-test` / `fallback`)
+ * Delay-test cadence (seconds) for an automatic group (`url-test` / `fallback` / `load-balance`)
  * when `proxy.mihomo.groupInterval` is unset. The interval is the failure
  * DETECTION window, not just a display refresh: a member that dies stays
  * selected — and its latency reading stays stale — until the next cycle, so a
@@ -385,6 +389,8 @@ export const DEFAULT_MIHOMO_GROUP_TOLERANCE_MS = 50;
 /** Upper bound for `proxy.mihomo.groupTolerance`: past a few seconds the
  *  tolerance stops describing jitter and starts describing an outage. */
 export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
+/** Upper bound on operator-authored proxy groups in `proxy.mihomo.groups`. */
+export const MIHOMO_GROUPS_MAX = 32;
 
 /**
  * URL mihomo fetches for group health checks and console delay tests. This is
@@ -406,8 +412,23 @@ export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
   'https://1.1.1.1/dns-query',
   'https://8.8.8.8/dns-query',
 ];
+/** Region-neutral default direct resolver when DNS split mode is enabled. */
+export const DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS = ['system'];
+/** Optional encrypted Mainland China DoH resolvers offered as a regional preset. */
+export const MIHOMO_CN_DNS_DIRECT_NAMESERVERS = [
+  'https://223.5.5.5/dns-query',
+  'https://1.12.12.12/dns-query',
+];
 /** Cap on operator-configured upstream resolvers per config. */
 export const MIHOMO_DNS_NAMESERVERS_MAX = 8;
+/** Cap on offline-managed rule-set providers per config. */
+export const MIHOMO_RULE_PROVIDERS_MAX = 64;
+/** Maximum byte size allowed for a downloaded or previewed rule-set file. */
+export const MIHOMO_RULESET_MAX_BYTES = 32 * 1024 * 1024;
+/** Advisory staleness threshold (days) for downloaded rule-set files. */
+export const MIHOMO_RULESET_STALE_DAYS = 14;
+/** SWR cache TTL (ms) for the remote MetaCubeX rule-set catalog. */
+export const MIHOMO_RULESET_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Baseline direct rules shipped with the generated proxy core config (ADR-0022):
@@ -445,6 +466,55 @@ export const MIHOMO_LAN_DIRECT_RULES: MihomoCustomRule[] = [
 export const MIHOMO_CN_DIRECT_RULES: MihomoCustomRule[] = [
   { type: 'GEOSITE', payload: 'cn', target: 'DIRECT', source: 'preset' },
   { type: 'GEOIP', payload: 'CN', target: 'DIRECT', source: 'preset' },
+];
+
+/** Build a region-scoped direct rule preset for any ISO 3166-1 alpha-2 code.
+ *  Mainland China (`CN`) also includes `GEOSITE,cn` for higher accuracy. */
+export function buildRegionDirectRules(countryCode: string): MihomoCustomRule[] {
+  const code = countryCode.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return MIHOMO_LAN_DIRECT_RULES.map((rule) => ({ ...rule }));
+  return [
+    ...MIHOMO_LAN_DIRECT_RULES.map((rule) => ({ ...rule })),
+    { type: 'GEOSITE', payload: 'private', target: 'DIRECT', source: 'preset' },
+    ...(code === 'CN' ? [{ type: 'GEOSITE' as const, payload: 'cn', target: 'DIRECT', source: 'preset' }] : []),
+    { type: 'GEOIP', payload: 'PRIVATE', target: 'DIRECT', source: 'preset' },
+    { type: 'GEOIP', payload: code, target: 'DIRECT', source: 'preset' },
+  ];
+}
+
+/** Regional blacklist preset (CN direct, unmatched via MATCH -> PROXY). */
+export const MIHOMO_PRESET_BLACKLIST_RULES: MihomoCustomRule[] = buildRegionDirectRules('CN');
+
+/** Classic Clash whitelist preset: explicit non-CN via PROXY, LAN + CN + unmatched direct. */
+export const MIHOMO_PRESET_WHITELIST_RULES: MihomoCustomRule[] = [
+  ...MIHOMO_LAN_DIRECT_RULES.map((rule) => ({ ...rule })),
+  { type: 'GEOSITE', payload: 'private', target: 'DIRECT', source: 'preset' },
+  { type: 'GEOSITE', payload: 'cn', target: 'DIRECT', source: 'preset' },
+  { type: 'GEOSITE', payload: 'geolocation-!cn', target: 'PROXY', source: 'preset' },
+  { type: 'GEOIP', payload: 'PRIVATE', target: 'DIRECT', source: 'preset' },
+  { type: 'GEOIP', payload: 'CN', target: 'DIRECT', source: 'preset' },
+];
+
+const METACUBEX_MRS_BASE = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo';
+
+/** Built-in catalog of MetaCubeX binary `.mrs` rule-sets for one-click install. */
+export const MIHOMO_BUILTIN_RULE_PROVIDERS: readonly MihomoRuleProvider[] = [
+  { id: 'geosite-private', name: 'Private Domains', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/private.mrs` },
+  { id: 'geosite-cn', name: 'CN Domains', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/cn.mrs` },
+  { id: 'geosite-geolocation-not-cn', name: 'Non-CN Domains', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/geolocation-!cn.mrs` },
+  { id: 'geosite-gfw', name: 'GFW Domains', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/gfw.mrs` },
+  { id: 'geoip-private', name: 'Private IPs', behavior: 'ipcidr', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geoip/private.mrs` },
+  { id: 'geoip-cn', name: 'CN IPs', behavior: 'ipcidr', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geoip/cn.mrs` },
+  { id: 'geosite-apple', name: 'Apple', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/apple.mrs` },
+  { id: 'geosite-microsoft', name: 'Microsoft', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/microsoft.mrs` },
+  { id: 'geosite-google', name: 'Google', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/google.mrs` },
+  { id: 'geosite-github', name: 'GitHub', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/github.mrs` },
+  { id: 'geosite-openai', name: 'OpenAI', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/openai.mrs` },
+  { id: 'geosite-anthropic', name: 'Anthropic', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/anthropic.mrs` },
+  { id: 'geosite-telegram', name: 'Telegram Domains', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/telegram.mrs` },
+  { id: 'geoip-telegram', name: 'Telegram IPs', behavior: 'ipcidr', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geoip/telegram.mrs` },
+  { id: 'geosite-steam', name: 'Steam', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/steam.mrs` },
+  { id: 'geosite-category-ads-all', name: 'Ads (All)', behavior: 'domain', format: 'mrs', url: `${METACUBEX_MRS_BASE}/geosite/category-ads-all.mrs` },
 ];
 
 /**
@@ -1040,3 +1110,39 @@ export const DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB = 64;
 export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB = 32;
 export const DEFAULT_NATIVE_CHAIN_MAX_NODE_MB = 4;
 export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES = 2048;
+
+/**
+ * Fixed price labels of the auto tier policy (ADR-0003 §2). `free` = input
+ * AND output rates both declared as 0; `unknown` = no complete, valid price.
+ * Neither is editable or listed in `tiers.priceLabels`.
+ */
+export const PRICE_LABEL_FREE = 'free';
+export const PRICE_LABEL_UNKNOWN = 'unknown';
+
+/**
+ * Factory price-range labels (USD per 1M tokens, inclusive bounds), cheapest
+ * first; the last one is the open top range. Calibrated to current market
+ * pricing: the low band sits near the median declared rate ($0.3/$1.2) so
+ * budget/fast models land in `economy`, while cheaper flagship-class models
+ * such as DeepSeek V4 Pro ($0.66/$1.98) land in `standard`; the mid band is
+ * the 90th percentile ($3/$15) and `flagship` is the open top. Used when
+ * `tiers.priceLabels` is absent. Mirrored in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_PRICE_LABELS: readonly PriceLabel[] = [
+  { id: 'economy', maxInput: 0.3, maxOutput: 1.2 },
+  { id: 'standard', maxInput: 3, maxOutput: 15 },
+  { id: 'flagship' },
+];
+
+/**
+ * Factory rung ↔ label admission for auto rungs; list order is the rung's
+ * chain preference. Used when `tiers.<tier>.autoPriceLabels` is absent.
+ * Free models stay lite-only: they are usually rate-limited and must not
+ * carry the default plus traffic. Mirrored in frontend/src/lib/defaults.ts.
+ */
+export const DEFAULT_TIER_PRICE_LABELS: Readonly<Record<TierLevel, readonly string[]>> = {
+  lite: ['economy', 'free'],
+  plus: ['economy', 'standard'],
+  pro: ['standard', 'flagship', 'unknown'],
+  ultra: ['flagship', 'standard', 'unknown'],
+};

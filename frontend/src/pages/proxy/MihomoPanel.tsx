@@ -5,21 +5,22 @@
  * `/proxy-clash`, `/proxy/egress/clash/*`) redirect there (ADR-0022 amendment).
  * It owns the sidecar lifecycle, subscriptions, nodes, rules and connectivity
  * checks; the outbound endpoint selection itself stays on EgressPage, and the
- * model-scoped patterns on EgressPatternsPage.
+ * model-scoped patterns on ModelEgressRulesPage.
  *
  * The shell only guards loading, renders the navigation rail and the live-node
  * pill; every tab is its own component under `./mihomo/`, sharing state through
  * the controller in `./mihomo/useMihomoPanelController`.
  */
-import React from 'react';
+import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Globe, LayoutDashboard, Network, Rss, ScrollText, SlidersHorizontal, Terminal } from 'lucide-react';
+import { Globe, Layers, LayoutDashboard, Network, Rss, ScrollText, SlidersHorizontal, Terminal } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { useMihomoPanelController } from './mihomo/useMihomoPanelController';
 import { MihomoPanelContext } from './mihomo/context';
 import type { ProxyMode, Tab } from './mihomo/shared';
 import { DashboardTab } from './mihomo/DashboardTab';
 import { GeneralTab } from './mihomo/GeneralTab';
+import { GroupsTab } from './mihomo/GroupsTab';
 import { SubscriptionsTab } from './mihomo/SubscriptionsTab';
 import { NodesTab } from './mihomo/NodesTab';
 import { RulesTab } from './mihomo/RulesTab';
@@ -35,24 +36,22 @@ const SUB_TABS: { value: Tab; icon: React.ReactNode; labelKey: string }[] = [
   { value: 'dashboard', icon: <LayoutDashboard size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDashboard' },
   { value: 'general', icon: <SlidersHorizontal size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabGeneral' },
   { value: 'subscriptions', icon: <Rss size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabSubscriptions' },
+  { value: 'groups', icon: <Layers size={ICON_SIZE['sm']} />, labelKey: 'proxy.proxyGroupsTitle' },
   { value: 'nodes', icon: <Network size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabNodes' },
   { value: 'rules', icon: <ScrollText size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabRules' },
   { value: 'dns', icon: <Globe size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDns' },
   { value: 'logs', icon: <Terminal size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabLogs' },
 ];
 
-/** `mode` is the OUTBOUND mode the hosting page has selected (its draft, not
- *  the last saved value): the panel's polling cadence and the auto-start
- *  default follow the selector the operator is looking at, so a mode switch
- *  takes effect in the panel before the page is saved. Omitted = read from the
- *  panel's own config snapshot (tests and any future standalone use).
- *  `headerSlot` is the hosting card-header's status slot: the pill portals
- *  there so it sits right-aligned beside the page controls; without one
- *  (standalone use) it renders in its own row above the panel. */
-export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElement | null }> = ({ mode: modeProp, headerSlot }) => {
+/** `mode` is the active outbound mode, independent of which panel is viewed.
+ *  When omitted, the panel reads its own config snapshot. `headerSlot` hosts
+ *  the live-node pill; `onDirtyChange` reports drafts to the enclosing page. */
+export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElement | null; onDirtyChange?: (dirty: boolean) => void; hidden?: boolean }> = ({ mode: modeProp, headerSlot, onDirtyChange, hidden }) => {
   const { t: tContext } = useI18n();
   const controller = useMihomoPanelController(modeProp);
   const { t, loading, proxy, coreReady, currentNode, currentReading, groupType, jumpToCurrentNode, tab, setTab } = controller;
+
+  useEffect(() => { onDirtyChange?.(controller.loading || !controller.proxy || controller.dirty || controller.customRulesDirty); }, [onDirtyChange, controller.loading, controller.proxy, controller.dirty, controller.customRulesDirty]);
 
   if (loading || !proxy) {
     return <div style={{ color: 'var(--text-dim)' }}>{tContext('common.loading')}</div>;
@@ -61,7 +60,7 @@ export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElem
   // The node actually in use, on every scope: a micro-label pill instead of a
   // settings row, and clicking it anchors to that row in the list — "which node
   // am I on" is answerable without opening a tab.
-  const currentPill = coreReady ? (
+  const currentPill = coreReady && !hidden ? (
     <button type="button" className="current-node" onClick={() => jumpToCurrentNode()}>
       <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: currentNode ? 'var(--accent-emerald)' : 'var(--accent-amber)' }} />
       <span style={{ color: 'var(--text-dim)' }}>{t('proxy.nodeCurrent')}</span>
@@ -102,6 +101,7 @@ export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElem
           <div className="page-split-body">
               {tab === 'dashboard' && <DashboardTab />}
               {tab === 'general' && <GeneralTab />}
+              {tab === 'groups' && <GroupsTab />}
               {tab === 'dns' && <DnsTab />}
               {tab === 'subscriptions' && <SubscriptionsTab />}
               {tab === 'logs' && <LogsTab />}

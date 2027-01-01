@@ -18,6 +18,7 @@ import { copyToClipboard } from '../lib/clipboard';
 
 import { FONT_MONO } from '../lib/fonts';
 import { ICON_SIZE } from '../lib/icon-size';
+import { DEFAULT_PRICE_LABELS, PRICE_LABEL_FREE, PRICE_LABEL_UNKNOWN, priceLabelColor, priceLabelName, type PriceLabel } from '../lib/defaults';
 type SortKey = 'default' | 'priceAsc' | 'priceDesc' | 'contextDesc' | 'name';
 
 const PAGE_SIZE = 50;
@@ -195,6 +196,7 @@ export const ModelsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [models, setModels] = useState<OpenCodeModelView[]>([]);
+  const [priceLabels, setPriceLabels] = useState<PriceLabel[]>(() => DEFAULT_PRICE_LABELS.map((l) => ({ ...l })));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [editTarget, setEditTarget] = useState<{ providerId: string; modelId: string } | null>(null);
@@ -219,6 +221,9 @@ export const ModelsPage: React.FC = () => {
    *  `type` matches. `chat` also matches a row with no `type` (the documented
    *  default), so the common case is reachable without a second toggle. */
   const [typeFilter, setTypeFilter] = useState(searchParams.get('type') || '');
+  /** Price-label filter: one label at a time (a model carries exactly one), in
+   *  the URL like every other axis. */
+  const [labelFilter, setLabelFilter] = useState(searchParams.get('priceLabel') || '');
   /** Inclusive numeric bounds, kept as text so `128k` is legal input. Empty =
    *  unbounded. In the URL like every other axis, so a comparison link carries
    *  the window it was taken under. */
@@ -250,6 +255,7 @@ export const ModelsPage: React.FC = () => {
         opencodeApi.lockedCatalogModels().catch(() => null),
       ]);
       setModels(res.models);
+      if (res.priceLabels) setPriceLabels(res.priceLabels);
       if (lockRes) setLockedIds(new Set(lockRes.lockedModels));
       setError('');
     } catch (err: any) {
@@ -335,6 +341,9 @@ export const ModelsPage: React.FC = () => {
         const k = m.type ?? 'chat';
         if (k !== typeFilter) return false;
       }
+      // The backend's match against the saved label table — the same one the
+      // auto tier policy admits on, not a second classification made here.
+      if (labelFilter && m.priceLabel !== labelFilter) return false;
       // Numeric bounds are inclusive and require a declared value: a row whose
       // price or window the catalog never stated cannot be shown to satisfy
       // `≤ $2`, so it drops out. The field tooltips state this, unlike the
@@ -385,7 +394,7 @@ export const ModelsPage: React.FC = () => {
         break;
     }
     return { filtered: list, capUndeclared: undeclared };
-  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort, typeFilter, caps, includeUndeclared, priceLo, priceHi, ctxLo, ctxHi]);
+  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort, typeFilter, labelFilter, caps, includeUndeclared, priceLo, priceHi, ctxLo, ctxHi]);
 
   /** Kinds actually present in the current list, with counts, in enum order. The
    *  filter only offers what exists (a stale enum value must not be a dead
@@ -401,6 +410,19 @@ export const ModelsPage: React.FC = () => {
       .sort((a, b) => (order.indexOf(a[0]) + 1 || 999) - (order.indexOf(b[0]) + 1 || 999))
       .map(([k, n]) => ({ type: k, count: n }));
   }, [models]);
+
+  /** Every label the saved table can produce, in price order (free, the range
+   *  rows, unknown), with counts over the same universe `typeOptions` counts. A
+   *  label nobody carries stays listed as `(0)`: unlike the kind axis it is a
+   *  fact about the label table, not about the rows. */
+  const labelOptions = useMemo(
+    () =>
+      [PRICE_LABEL_FREE, ...priceLabels.map((l) => l.id), PRICE_LABEL_UNKNOWN].map((id) => ({
+        id,
+        count: models.reduce((n, m) => n + (m.priceLabel === id ? 1 : 0), 0),
+      })),
+    [models, priceLabels]
+  );
 
   const lockedCount = useMemo(
     () => models.filter((m) => lockedIds.has(rowLockKey(m))).length,
@@ -466,6 +488,7 @@ export const ModelsPage: React.FC = () => {
     (query.trim() ? 1 : 0) +
     (provider ? 1 : 0) +
     (typeFilter ? 1 : 0) +
+    (labelFilter ? 1 : 0) +
     (onlyLocked ? 1 : 0) +
     (onlyHidden ? 1 : 0) +
     caps.length +
@@ -479,13 +502,14 @@ export const ModelsPage: React.FC = () => {
     setQuery('');
     setProvider('');
     setTypeFilter('');
+    setLabelFilter('');
     setCaps([]);
     setIncludeUndeclared(false);
     setOnlyLocked(false);
     setOnlyHidden(false);
     setRanges(EMPTY_RANGES);
     setPage(1);
-    patchParams({ provider: '', type: '', caps: '', capsUnknown: '', priceMin: '', priceMax: '', ctxMin: '', ctxMax: '' });
+    patchParams({ provider: '', type: '', priceLabel: '', caps: '', capsUnknown: '', priceMin: '', priceMax: '', ctxMin: '', ctxMax: '' });
   };
 
   const pagedModels = filtered.slice((page - 1) * pageSize, page * pageSize);
@@ -614,6 +638,21 @@ export const ModelsPage: React.FC = () => {
     </span>
   );
 
+  /** Dynamic price label computed by the backend from the saved label table. */
+  const priceLabelBadge = (m: OpenCodeModelView) => {
+    if (!m.priceLabel) return null;
+    const color = priceLabelColor(m.priceLabel, priceLabels);
+    return (
+      <span
+        data-testid="model-price-label"
+        title={t('models.priceLabelHint')}
+        style={{ ...badgeStyle(color), flexShrink: 0 }}
+      >
+        {priceLabelName(t, m.priceLabel, priceLabels)}
+      </span>
+    );
+  };
+
   /** Shared empty/loading copy — the table needs a `<td>`, the card grid a
    *  full-width cell, so only the wrapper differs. */
   const emptyMessage = (
@@ -706,6 +745,23 @@ export const ModelsPage: React.FC = () => {
               ]}
             />
           )}
+          {/* Price label: the one axis that reaches the tier policy's admission
+              lists, so an operator can list exactly what a rung admits — and the
+              `unknown` rows are the ones missing a price. */}
+          <Combobox
+            style={{ fontSize: 'var(--text-sm)', width: 200, cursor: 'pointer' }}
+            value={labelFilter}
+            onChange={(v) => { setLabelFilter(v); setPage(1); patchParams({ priceLabel: v }); }}
+            clearable
+            options={[
+              { value: '', label: t('models.filterAllLabels') },
+              ...labelOptions.map((l) => ({
+                value: l.id,
+                label: priceLabelName(t, l.id, priceLabels),
+                meta: `(${l.count})`,
+              })),
+            ]}
+          />
           <Combobox
             style={{ fontSize: 'var(--text-sm)', width: 'auto', cursor: 'pointer' }}
             value={sort}
@@ -930,7 +986,13 @@ export const ModelsPage: React.FC = () => {
                     </div>
                     <div style={{ minWidth: 0 }}>
                       <span className="model-card-metric-label">{t('models.thOutput')}</span>
-                      <span className="model-card-metric-value">{fmtPrice(m.cost?.output)}</span>
+                      {/* Same rule as the table: the label sits with the prices. A
+                          label too wide for the column wraps under the price here,
+                          never onto a line of its own in the title. */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className="model-card-metric-value">{fmtPrice(m.cost?.output)}</span>
+                        {priceLabelBadge(m)}
+                      </div>
                     </div>
                   </div>
                   {capabilityBadges(m)}
@@ -1021,7 +1083,15 @@ export const ModelsPage: React.FC = () => {
                   <td style={{ ...tdStyle, fontFamily: FONT_MONO, color: m.cost?.input !== undefined && m.cost.input < 1 ? 'var(--accent-emerald)' : undefined, whiteSpace: 'nowrap' }}>
                     {fmtPrice(m.cost?.input)}
                   </td>
-                  <td style={{ ...tdStyle, fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>{fmtPrice(m.cost?.output)}</td>
+                  {/* The price label classifies the input+output pair, so it sits with
+                      the numbers. ponytail: a long label widens this column (the
+                      table scrolls) instead of squeezing the model name. */}
+                  <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontFamily: FONT_MONO }}>{fmtPrice(m.cost?.output)}</span>
+                      {priceLabelBadge(m)}
+                    </div>
+                  </td>
                   <td style={tdStyle}>{capabilityBadges(m)}</td>
                 </tr>
                 );

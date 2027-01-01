@@ -82,7 +82,12 @@ export function buildKeyModelsView(
     virtual: false,
     allowed: (() => {
       const members = registry.resolveCombo(c.id);
-      return members.length > 0 && members.every((mem) => isModelAllowed(mem.id, policy, mem.tier));
+      return members.length > 0 && members.every((mem) => {
+        const tiers = registry.tiersOf(mem);
+        return tiers.length > 0
+          ? isModelAllowedInTiers(mem.id, policy, tiers)
+          : isModelAllowed(mem.id, policy, mem.tier);
+      });
     })(),
   }));
   // Variant rows (mirrors /v1/models): `base-variant` ids resolve to the

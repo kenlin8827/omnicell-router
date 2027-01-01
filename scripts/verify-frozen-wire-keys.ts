@@ -60,7 +60,7 @@ const CHECKS: FrozenLiteral[] = [
   },
   {
     file: 'frontend/src/pages/proxy/mihomo/useMihomoPanelController.tsx',
-    needle: "'geo:machine'",
+    needle: '`geo:${',
     breaks: 'console cancel of a started geo sync',
   },
   {

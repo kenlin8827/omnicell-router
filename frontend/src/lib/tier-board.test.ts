@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   adjacentDiff,
-  matrixRows,
+  assignmentStatus,
+  overridesAfterTick,
+  overrideKeyOf,
   previousTier,
-  physicalModelIds,
-  unpooledIds,
 } from './tier-board';
 
 const pools = {
@@ -15,17 +15,6 @@ const pools = {
 };
 
 describe('tier-board membership map', () => {
-  it('records every live rung a model sits in, with its chain rank', () => {
-    const rows = matrixRows(['a/three', 'a/one', 'a/orphan'], pools);
-    expect(rows.map((r) => r.id)).toEqual(['a/one', 'a/orphan', 'a/three']);
-    expect(rows[0]).toMatchObject({ ranks: { lite: 1 }, tiers: ['lite'] });
-    expect(rows[1]).toMatchObject({ ranks: {}, tiers: [] });
-    expect(rows[2]).toMatchObject({
-      ranks: { lite: 3, plus: 2, pro: 1, ultra: 1 },
-      tiers: ['lite', 'plus', 'pro', 'ultra'],
-    });
-  });
-
   it('diffs a rung against the previous rung without treating overlap as a move', () => {
     expect(previousTier('lite')).toBeNull();
     expect(previousTier('plus')).toBe('lite');
@@ -39,19 +28,33 @@ describe('tier-board membership map', () => {
     });
   });
 
-  it('lists unpooled registered models and ignores the global exclude list', () => {
-    expect(unpooledIds(['a/one', 'a/orphan', 'a/banned'], pools, ['a/banned'])).toEqual(['a/orphan']);
+  it('classifies a model as auto, manual or unassigned', () => {
+    const auto = ['plus', 'pro', 'ultra'] as const;
+    // Policy-projected into an auto rung.
+    expect(assignmentStatus(['lite', 'plus'], auto, false)).toBe('auto');
+    // Only a manual rung's member list claims it.
+    expect(assignmentStatus(['lite'], auto, false)).toBe('manual');
+    // An override pins the auto rungs by hand, whatever the policy said.
+    expect(assignmentStatus(['plus'], auto, true)).toBe('manual');
+    expect(assignmentStatus([], auto, true)).toBe('manual');
+    expect(assignmentStatus([], auto, false)).toBe('unassigned');
   });
 
-  it('keeps only registered physical models in the matrix universe', () => {
-    expect(
-      physicalModelIds([
-        { id: 'auto', kind: 'auto', owned_by: 'omnicell-router' },
-        { id: 'plus', kind: 'tier', owned_by: 'omnicell-router' },
-        { id: 'fast', kind: 'combo', owned_by: 'omnicell-router' },
-        { id: 'a/one', kind: 'model', owned_by: 'a' },
-        { id: 'a/one-high', kind: 'variant', owned_by: 'a' },
-      ]),
-    ).toEqual(['a/one']);
+  it('finds an override key regardless of id case', () => {
+    expect(overrideKeyOf({ 'Acme/One': ['pro'] }, 'acme/one')).toBe('Acme/One');
+    expect(overrideKeyOf({}, 'acme/one')).toBeUndefined();
+  });
+});
+
+describe('overrides after a membership-map tick', () => {
+  it('adds the ticked rung and keeps the other auto rungs in canonical order', () => {
+    expect(overridesAfterTick({}, 'a/one', 'lite', true, ['pro'])).toEqual({ 'a/one': ['lite', 'pro'] });
+  });
+
+  it('removes the unticked rung from the existing entry, including its own', () => {
+    expect(overridesAfterTick({ 'A/One': ['lite', 'plus'] }, 'a/one', 'plus', false, ['lite', 'plus']))
+      .toEqual({ 'A/One': ['lite'] });
+    // Unticking the only auto rung pins the model to no auto rung (`[]`).
+    expect(overridesAfterTick({ 'a/one': ['plus'] }, 'a/one', 'plus', false, ['plus'])).toEqual({ 'a/one': [] });
   });
 });

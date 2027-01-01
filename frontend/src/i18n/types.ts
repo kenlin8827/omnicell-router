@@ -422,8 +422,8 @@ export interface TranslationDict {
     auto: string;
     combos: string;
     proxy: string;
-    /** Nav label: the Upstream group's model-scoped proxy pattern page. */
-    proxyPatterns: string;
+    /** Nav label: the Proxy Management group's model egress rules page. */
+    modelEgressRules: string;
     /** Nav label: the built-in proxy core panel under Proxy Management. */
     /** Nav label: the machine-wide Global Proxy page (one slot; the target is
      *  always the inbound ingress proxy). */
@@ -705,7 +705,8 @@ export interface TranslationDict {
     membershipManualHint: string;
     switchToManualTitle: string;
     switchToManualDesc: string;
-    switchToManualOverwrite: string;
+    /** Switch-to-manual confirm when no saved member list exists (rung ends up empty). */
+    switchToManualEmpty: string;
     switchToAutoTitle: string;
     switchToAutoDesc: string;
     switchedToManual: string;
@@ -730,8 +731,6 @@ export interface TranslationDict {
     autoExcluded: string;
     autoReasonLocal: string;
     autoReasonExclude: string;
-    autoReasonNoTools: string;
-    autoReasonDeprecated: string;
     autoReasonSystemone: string;
     autoReasonConfigTierOther: string;
     autoNoteWindow: string;
@@ -740,6 +739,33 @@ export interface TranslationDict {
     autoNotePriceUnknown: string;
     autoNotePriceUnknownShort: string;
     autoNoteConfigTier: string;
+    autoNotePriceLabel: string;
+    autoNoteLabelSkip: string;
+    autoNoteLabelsUnavailable: string;
+    autoNoteLabelsUnavailableShort: string;
+    priceLabelsBtn: string;
+    priceLabelsTitle: string;
+    priceLabelsHint: string;
+    priceLabelFree: string;
+    priceLabelUnknown: string;
+    priceLabelEconomy: string;
+    priceLabelStandard: string;
+    priceLabelFlagship: string;
+    priceLabelFreeRule: string;
+    priceLabelUnknownRule: string;
+    priceLabelOpenTop: string;
+    priceLabelsOrderError: string;
+    priceLabelName: string;
+    priceLabelMaxInput: string;
+    priceLabelAnd: string;
+    priceLabelMaxOutput: string;
+    priceLabelAdd: string;
+    priceLabelRemove: string;
+    priceLabelTierMapping: string;
+    priceLabelTierEmpty: string;
+    priceLabelAddToTier: string;
+    priceLabelsRestore: string;
+    priceLabelsSaved: string;
     addedToExcludeAuto: string;
     removedFromExcludeAuto: string;
     chipLocateHint: string;
@@ -748,25 +774,26 @@ export interface TranslationDict {
     matrixSearch: string;
     matrixEmpty: string;
     matrixFilterAll: string;
-    matrixFilterOverlap: string;
-    matrixFilterUnpooled: string;
-    matrixRank: string;
+    matrixFilterAuto: string;
+    matrixFilterManual: string;
+    matrixFilterUnassigned: string;
+    matrixColStatus: string;
     diffVsPrev: string;
     diffVsPrevSame: string;
     diffVsPrevHint: string;
     matrixDiffFocus: string;
     matrixFocusHint: string;
     matrixFocusClear: string;
-    unpooledTitle: string;
-    unpooledHint: string;
-    unpooledEmpty: string;
-    joinUnpooled: string;
-    joinUnpooledTo: string;
-    joinUnpooledHint: string;
-    joinTargetLabel: string;
-    joinNeedManual: string;
-    joinBusyEdit: string;
-    joinedUnpooled: string;
+    assignHint: string;
+    assignLockedExclude: string;
+    assignLockedRule: string;
+    assignLockedCombo: string;
+    assignRestore: string;
+    assignRestoreHint: string;
+    assignBusyEdit: string;
+    assignAdded: string;
+    assignRemoved: string;
+    assignRestored: string;
   };
   op: {
     title: string;
@@ -1313,6 +1340,7 @@ export interface TranslationDict {
     showInCatalog: string;
     /** Row badge for a model hidden from the catalog. */
     hiddenBadge: string;
+    priceLabelHint: string;
     /** Toast after toggling the hide flag (the pool is rebuilt at boot). */
     hiddenToast: string;
     shownToast: string;
@@ -1322,6 +1350,7 @@ export interface TranslationDict {
     badgeTemperature: string;
     /** Kind filter label ("All Kinds"). */
     filterAllTypes: string;
+    filterAllLabels: string;
     /** Capability facet: chip tooltip with the number of models declaring it. */
     capHint: string;
     /** Capability facet: the label of the switch that keeps undeclared rows. */
@@ -1740,6 +1769,12 @@ export interface TranslationDict {
     clearConfirmTitle: string;
     clearConfirmDesc: string;
     clearDone: string;
+    chronologyMultiSelectHint: string;
+    deleteSelected: string;
+    deleteSelectedTitle: string;
+    deleteSelectedConfirm: string;
+    deleteSelectedDone: string;
+    deleteSelectedPartial: string;
     deleteSession: string;
     deleteConfirmTitle: string;
     deleteConfirmDesc: string;
@@ -3663,33 +3698,39 @@ export interface TranslationDict {
     /** Shown when the gate re-appears because a live session died (401). */
     expired: string;
   };
-  /** Model-side proxy patterns (Upstream group): the proxy.includes /
-   *  proxy.excludes editor. The endpoint itself is capability config on the
-   *  Outbound Proxy page (Proxy Management group). */
-  proxyPatterns: {
+  /** Model egress rules (Proxy Management group): the proxy.modelRules
+   *  editor (model glob → direct/proxy plus an optional endpoint/group target).
+   *  The endpoint itself is capability config on the Outbound Proxy page. */
+  modelEgressRules: {
+    duplicateRule: string;
+    proxyTitle: string;
+    priority: string;
+    directEmpty: string;
+    proxyEmpty: string;
+    addDirect: string;
+    addProxy: string;
+    directProvider: string;
+    proxyProvider: string;
+    patternColumn: string;
+    targetColumn: string;
+    actionsColumn: string;
+    targetHintMihomo: string;
+    targetHintUrl: string;
+    openProxyGroups: string;
+    tablePriority: string;
+    moveUp: string;
+    moveDown: string;
+    addRule: string;
     title: string;
     endpointManage: string;
     enabled: string;
     disabled: string;
     noEndpoint: string;
     blockedHint: string;
-    savedRules: string;
     directTitle: string;
-    proxyTitle: string;
-    priority: string;
-    addDirect: string;
-    addProxy: string;
-    directEmpty: string;
-    proxyEmpty: string;
     defaultDirect: string;
-    ruleCount: string;
-    showAll: string;
-    showLess: string;
-    editTitle: string;
-    saveHint: string;
     saving: string;
     chooseProvider: string;
-    providerHint: string;
     patternHint: string;
     loadFailed: string;
   };
@@ -3702,13 +3743,34 @@ export interface TranslationDict {
     savedNotice: string;
     unsaved: string;
     saveHintMode: string;
+    currentModeBadge: string;
+    activateMode: string;
+    activateModeTitle: string;
+    activateModeConfirm: string;
+    saveBeforeActivate: string;
     saveSettings: string;
+    discardChanges: string;
+    discardHint: string;
     saveHintCore: string;
     saveDnsBtn: string;
     saveHintDns: string;
     stateOn: string;
     stateOff: string;
     url: string;
+    urlSupersededHint: string;
+    endpoints: string;
+    endpointsHint: string;
+    endpointsEmpty: string;
+    endpointPrimary: string;
+    endpointName: string;
+    endpointNameInvalid: string;
+    endpointNameDuplicate: string;
+    endpointRemove: string;
+    endpointAdd: string;
+    routePattern: string;
+    routePrimaryTarget: string;
+    routeRemove: string;
+    routeEndpointMissing: string;
     addPattern: string;
     pattern: string;
     /** Core card: run policy, orthogonal to the outbound mode. */
@@ -3779,7 +3841,7 @@ export interface TranslationDict {
      *  nodes header (and the general page's probe-URL link). */
     endpointTestTitle: string;
     endpointTestBtn: string;
-    modeManual: string;
+    modeUrl: string;
     modeMihomo: string;
     statusTitle: string;
     installed: string;
@@ -3847,6 +3909,7 @@ export interface TranslationDict {
     rulesAddSubtitle: string;
     rulesAddConfirm: string;
     rulesApply: string;
+    rulesReset: string;
     rulesCustomEmpty: string;
     rulesImport: string;
     rulesImportTitle: string;
@@ -3880,9 +3943,14 @@ export interface TranslationDict {
     geoSyncNodeNeedsCore: string;
     geoSyncRouteHint: string;
     geoSyncAction: string;
+    geoSyncGroup: string;
     /** `{file}` = geo asset key (geoip / geosite); the percentage is appended by the page. */
     geoSyncDownloading: string;
     geoSyncDone: string;
+    geoFixTitle: string;
+    geoFixBody: string;
+    geoFixAction: string;
+    geoFixFailed: string;
     geoFileMissing: string;
     /** `{time}` = localized timestamp of the installed copy. */
     geoUpdatedAt: string;
@@ -3894,6 +3962,7 @@ export interface TranslationDict {
     rulesImportNone: string;
     rulesImportCommit: string;
     rulesImportAdded: string;
+    rulesImportApplyMatch: string;
     rulesSource: string;
     rulesSourceAll: string;
     rulesSourceManual: string;
@@ -3906,8 +3975,6 @@ export interface TranslationDict {
     rulesPresetSubtitle: string;
     rulesPresetLan: string;
     rulesPresetLanHint: string;
-    rulesPresetCn: string;
-    rulesPresetCnHint: string;
     rulesPresetGeoReady: string;
     rulesPresetGeoMissing: string;
     rulesPresetApply: string;
@@ -3918,6 +3985,101 @@ export interface TranslationDict {
     rulesShown: string;
     rulesViewEdit: string;
     rulesViewLive: string;
+    rulesViewRuleSets: string;
+    rulesMatchHint: string;
+    rulesPresetModeLabel: string;
+    rulesPresetModeRegion: string;
+    rulesPresetModeCnWhitelist: string;
+    rulesPresetModeLan: string;
+    rulesPresetRegionHint: string;
+    rulesPresetWhitelistHint: string;
+    rulesPresetCreateFinal: string;
+    rulesPresetCreateFinalHint: string;
+    rulesPresetEnableDnsSplit: string;
+    rulesPresetEnableDnsSplitHint: string;
+    dnsSplitMode: string;
+    dnsSplitOff: string;
+    dnsSplitOffHint: string;
+    dnsSplitRules: string;
+    dnsSplitRulesHint: string;
+    dnsSplitGeoFallback: string;
+    dnsSplitGeoFallbackHint: string;
+    dnsDirectNameservers: string;
+    dnsDirectNameserversHint: string;
+    dnsPresetSystem: string;
+    dnsPresetGlobalDoh: string;
+    dnsPresetCnDoh: string;
+    dnsDirectCountry: string;
+    dnsDirectCountryHint: string;
+    dnsDirectCountryRequired: string;
+    dnsSplitGeoMissing: string;
+    ruleSetTitle: string;
+    ruleSetHint: string;
+    ruleSetSyncAll: string;
+    ruleSetSyncGroup: string;
+    ruleSetAddCatalog: string;
+    ruleSetAddCustom: string;
+    ruleSetCatalogHint: string;
+    ruleSetCatalogConfirm: string;
+    ruleSetCatalogConfirmAndSync: string;
+    ruleSetCatalogAdded: string;
+    ruleSetCatalogSearch: string;
+    ruleSetCatalogFeatured: string;
+    ruleSetCatalogAll: string;
+    ruleSetCatalogViewList: string;
+    ruleSetCatalogViewCard: string;
+    ruleSetCatalogMeta: string;
+    ruleSetCatalogSourceCache: string;
+    ruleSetCatalogSourceBuiltin: string;
+    ruleSetCatalogRefreshing: string;
+    ruleSetCatalogRefreshed: string;
+    ruleSetCatalogRefreshFailed: string;
+    ruleSetCatalogTruncated: string;
+    ruleSetAdded: string;
+    ruleSetUpdated: string;
+    ruleSetEdit: string;
+    ruleSetEnabled: string;
+    ruleSetDisabled: string;
+    ruleSetDeleted: string;
+    ruleSetView: string;
+    ruleSetViewSearch: string;
+    ruleSetViewSummary: string;
+    ruleSetViewEmpty: string;
+    ruleSetViewPrev: string;
+    ruleSetViewNext: string;
+    ruleSetViewCopy: string;
+    ruleSetViewCopied: string;
+    ruleSetSyncDone: string;
+    ruleSetDownloading: string;
+    ruleSetEmpty: string;
+    ruleSetColName: string;
+    ruleSetColKind: string;
+    ruleSetColStatus: string;
+    ruleSetMissingShort: string;
+    ruleSetId: string;
+    ruleSetFormat: string;
+    ruleSetBehavior: string;
+    ruleSetUrl: string;
+    ruleSetDeleteInUseTitle: string;
+    ruleSetDeleteInUseBody: string;
+    ruleSetQuickRule: string;
+    ruleSetQuickRuleTitle: string;
+    ruleSetQuickRulePosition: string;
+    ruleSetQuickRulePosTop: string;
+    ruleSetQuickRulePosBottom: string;
+    ruleSetQuickRuleApply: string;
+    ruleSetQuickRuleDraft: string;
+    ruleSetQuickRuleApplied: string;
+    ruleSetQuickRuleDraftAdded: string;
+    ruleSetQuickRuleNeedDownload: string;
+    ruleSetQuickRuleNeedEnabled: string;
+    ruleSetQuickRuleExisting: string;
+    ruleSetQuickRuleDuplicate: string;
+    ruleSetQuickRuleDirtyHint: string;
+    errRuleSetMissing: string;
+    errRuleSetInUse: string;
+    errRuleSetDownload: string;
+    errRuleSetInvalidContent: string;
     rulesFilterPlaceholder: string;
     rulesFilterEmpty: string;
     rulesMoveUp: string;
@@ -3926,6 +4088,28 @@ export interface TranslationDict {
     rulesPayloadRequired: string;
     rulesCount: string;
     rulesEffective: string;
+    ruleProbeBtn: string;
+    ruleProbeTitle: string;
+    ruleProbeSubtitle: string;
+    ruleProbeTargetLabel: string;
+    ruleProbeTargetPlaceholder: string;
+    ruleProbeQuickTargets: string;
+    ruleProbeRun: string;
+    ruleProbeRunning: string;
+    ruleProbeUnsavedHint: string;
+    ruleProbeModeBypass: string;
+    ruleProbeMatchedRule: string;
+    ruleProbeNoVerdict: string;
+    ruleProbeSystemBadge: string;
+    ruleProbeLocate: string;
+    ruleProbeChain: string;
+    ruleProbeConnected: string;
+    ruleProbeConnectedMs: string;
+    ruleProbeRejected: string;
+    ruleProbeTimeout: string;
+    ruleProbeUnreachable: string;
+    ruleProbeUnreachableErr: string;
+    ruleProbeScopeHint: string;
     rulesSystemTitle: string;
     rulesSystemHint: string;
     rulesType: string;
@@ -3943,7 +4127,43 @@ export interface TranslationDict {
     groupSelect: string;
     groupUrlTest: string;
     groupFallback: string;
+    groupLoadBalance: string;
+    groupStrategyLabel: string;
+    groupStrategyHash: string;
+    groupStrategyRoundRobin: string;
+    mainGroupGroupsLabel: string;
+    mainGroupGroupsHint: string;
+    mainGroupGroupsPlaceholder: string;
+    proxyGroupMemberGroup: string;
+    proxyGroupMemberReject: string;
+    proxyGroupSubAll: string;
+    proxyGroupFilterLabel: string;
+    proxyGroupExcludeFilterLabel: string;
+    proxyGroupEmptyError: string;
+    proxyGroupCycleError: string;
+    proxyGroupCycleOption: string;
+    proxyGroupAutoSelectOnly: string;
+    proxyGroupMixedSubError: string;
+    proxyGroupDisabledOnlyWarn: string;
+    nodeSourceGroup: string;
+    errGroupEmpty: string;
+    errGroupCycle: string;
+    errGroupMixedSub: string;
+    errGroupInvalid: string;
     groupHint: string;
+    mainGroupTitle: string;
+    mainGroupHint: string;
+    proxyGroupsTitle: string;
+    proxyGroupsHint: string;
+    proxyGroupAdd: string;
+    proxyGroupEmpty: string;
+    proxyGroupName: string;
+    proxyGroupMembers: string;
+    proxyGroupMembersPlaceholder: string;
+    proxyGroupNodeUnavailable: string;
+    proxyGroupNameInvalid: string;
+    proxyGroupNameReserved: string;
+    proxyGroupLimit: string;
     groupInterval: string;
     groupIntervalHint: string;
     groupTolerance: string;
@@ -4036,6 +4256,8 @@ export interface TranslationDict {
      *  lives. Without it an operator reads "port reachable" as "this node
      *  works" and saves a node that cannot carry traffic. */
     tcpProbeHint: string;
+    healthProbeTitle: string;
+    healthProbeHint: string;
     nodeTestUrl: string;
     nodeTestUrlHint: string;
     /** DNS settings card: upstream resolvers and leak policy. */
@@ -4105,6 +4327,7 @@ export interface TranslationDict {
     /** Shown while the machine route is active: how it leaves this machine and
      *  what its result compared with the tunnel answers. */
     testRouteMachineHint: string;
+    testRouteGroup: string;
     /** Disabled-reason tooltip and inline hint when the tunnel route is
      *  selected but the proxy core is not running. */
     testNeedsCore: string;

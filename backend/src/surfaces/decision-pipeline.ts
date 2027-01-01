@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isModelAllowed, isModelAllowedInTiers, tierFromVirtualEntry } from '../auth/model-access.js';
 import { loadConfig } from '../config/index.js';
 import {
@@ -99,7 +100,7 @@ export async function runDecisionSurface(
       );
       return;
     }
-    const allowed = pool.filter((m) => isModelAllowed(m.id, policy, tier));
+    const allowed = pool.filter((m) => isDecisionModelAllowed(registry, m, policy, tier));
     if (allowed.length === 0) {
       // Unreachable under an 'exempt' gate: undefined policy admits the whole
       // pool (allowed.length ≥ 1 after the 404 check), hence `policy!` is the
@@ -122,7 +123,7 @@ export async function runDecisionSurface(
     // the tier's verdict, so the walk keeps the rest of the pool.
     const healthyAllowed = registry
       .getCandidateModelsForTier(tier, true, { decisionSurface: true })
-      .filter((m) => isModelAllowed(m.id, policy, tier))
+      .filter((m) => isDecisionModelAllowed(registry, m, policy, tier))
       .slice(0, SYSTEMONE_MAX_ATTEMPTS);
     if (healthyAllowed.length === 0) {
       t.sendJson(
@@ -362,6 +363,7 @@ export async function runDecisionSurface(
       const attempt = await runSystemoneDecision(registry, sysBody, candidate, {
         upstreamEventContext: attemptCapture?.(candidate.id),
         signal: controller.signal,
+        seed: randomUUID(),
         onAdmitted: (keyHashPrefix) => {
           if (!keyHashPrefix) return;
           rlSubject = credentialSubject(candidate.provider, keyHashPrefix);
@@ -519,6 +521,18 @@ export function systemoneChainBudgetMs(): number {
  * beyond the pools a model belongs to — a substitute comes from where the named
  * model lives.
  */
+function isDecisionModelAllowed(
+  registry: ProviderRegistry,
+  model: ModelRegistration,
+  policy: ModelAccessConfig | undefined,
+  tier: string
+): boolean {
+  const tiers = registry.tiersOf(model);
+  return tiers.length > 0
+    ? isModelAllowedInTiers(model.id, policy, tiers)
+    : isModelAllowed(model.id, policy, tier);
+}
+
 function failoverTail(
   registry: ProviderRegistry,
   head: ModelRegistration,
@@ -528,7 +542,7 @@ function failoverTail(
   for (const tier of registry.tiersOf(head)) {
     for (const m of registry.getCandidateModelsForTier(tier, true, { decisionSurface: true })) {
       if (m.id === head.id || tail.some((x) => x.id === m.id)) continue;
-      if (!isModelAllowed(m.id, policy, tier)) continue;
+      if (!isDecisionModelAllowed(registry, m, policy, tier)) continue;
       tail.push(m);
     }
   }

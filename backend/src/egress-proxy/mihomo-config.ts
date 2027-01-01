@@ -11,6 +11,7 @@ import { parse, stringify } from 'yaml';
 import net from 'node:net';
 import {
   DEFAULT_MIHOMO_GROUP,
+  PRIMARY_PROXY_TARGET,
   DEFAULT_MIHOMO_GROUP_INTERVAL_SEC,
   DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
   DEFAULT_MIHOMO_SUB_INTERVAL_SEC,
@@ -18,10 +19,27 @@ import {
   MIHOMO_GROUP_INTERVAL_MAX_SEC,
   MIHOMO_GROUP_INTERVAL_MIN_SEC,
 } from '../config/defaults.js';
-import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
-import { sanitizeMihomoDnsNameservers } from './mihomo-dns.js';
+import type {
+  MihomoCustomRule,
+  MihomoDnsConfig,
+  MihomoGroupType,
+  MihomoLoadBalanceStrategy,
+  MihomoManualNode,
+  MihomoProxyGroupConfig,
+  MihomoRuleProvider,
+  MihomoRuleTarget,
+  MihomoSubscription,
+} from '../config/types.js';
+import {
+  sanitizeMihomoDnsDirectCountry,
+  sanitizeMihomoDnsDirectNameservers,
+  sanitizeMihomoDnsNameservers,
+  sanitizeMihomoDnsSplitMode,
+} from './mihomo-dns.js';
+import { renderableSubscriptionIds, resolveRenderableGroups, sanitizeGroupType, sanitizeLoadBalanceStrategy } from './mihomo-groups.js';
 import { manualNodeMapping } from './manual-node-spec.js';
-import { mihomoAuthParts, mihomoMixedAuthEntry } from './mihomo-auth.js';
+import { mihomoAuthParts, mihomoMixedAuthEntry, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoTunUpstreamAuthParts, MIHOMO_ROUTE_USER_PREFIX, MIHOMO_TUN_UPSTREAM_USER_PREFIX } from './mihomo-auth.js';
+import { ruleSetRelativePath } from './mihomo-rulesets.js';
 
 // The field table in `manual-node-spec` owns both directions; these names stay
 // re-exported here because the generated-config module is where callers look.
@@ -37,6 +55,8 @@ export interface MihomoTunInput {
    *  `upstreamUrl` is never logged; mihomo owns the remote endpoint dial. */
   upstreamPort?: number;
   upstreamUrl?: string;
+  /** Primary first, followed by other URL-mode endpoints. Never logged. */
+  upstreamUrls?: string[];
   /** Loopback SOCKS5 inlet (CONNECT + UDP ASSOCIATE) owned by the ingress proxy. */
   socksPort?: number;
   /**
@@ -61,6 +81,10 @@ export interface RenderMihomoInput {
   group?: string;
   /** Group picker mode; omitted = 'select' (the console's manual picker). */
   groupType?: MihomoGroupType;
+  /** Load-balance strategy for the main group when `groupType === 'load-balance'`. */
+  groupStrategy?: MihomoLoadBalanceStrategy;
+  /** Custom proxy group names included inside the main group (DAG, cycle-checked). */
+  mainGroupGroups?: string[];
   /** Delay-test cadence (seconds) for automatic groups; omitted = 300. */
   groupInterval?: number;
   /** `url-test` tolerance (ms); omitted = 50. */
@@ -70,8 +94,22 @@ export interface RenderMihomoInput {
   subscriptions?: MihomoSubscription[];
   /** Hand-authored nodes, rendered into `proxies:` and added to the group. */
   manualNodes?: MihomoManualNode[];
+  /** Operator-authored proxy groups beyond the main `group`. */
+  groups?: MihomoProxyGroupConfig[];
   /** Operator-authored rules, rendered before the final MATCH. */
   rules?: MihomoCustomRule[];
+  /** Mihomo-mode model-split route targets (ADR-0022 amendment 2026-12-28):
+   *  distinct `proxy.routes[].endpoint` group names. Each resolves to the main
+   *  group or a custom group and becomes a derived `IN-USER` rule + a per-group
+   *  `authentication` entry, so the gateway can steer a model to a group by
+   *  dialing the mixed port with that group's credential. Dangling names are
+   *  skipped (the resolver then rides the default mixed port). Empty/absent in
+   *  URL mode — manual endpoints never reach this file. */
+  routeGroups?: string[];
+  /** Target for the final MATCH rule (default 'PROXY' → main group). */
+  matchTarget?: MihomoRuleTarget;
+  /** Offline-managed rule-set providers rendered as `type: file` when referenced. */
+  ruleProviders?: MihomoRuleProvider[];
   /** DNS upstream + leak policy; omitted = the shipped encrypted defaults. */
   dns?: MihomoDnsConfig;
   /** Global Proxy TUN capture layer (built-in, gateway-owned). */
@@ -101,15 +139,33 @@ const TUN_UPSTREAM_LISTENER_NAME = 'ocr-upstream';
 /**
  * Whether a row from the core's live rule table (`GET /rules`) is one of the
  * rules the gateway injects for TUN capture — the sealed-listener bypass
- * (`InName` / `InType`) and the compound TUN routing rules (`AND`). Operator
- * rule types (MIHOMO_CUSTOM_RULE_TYPES) can never produce these, so the console
- * can group them apart without guessing from proxy names; the payload check
- * keeps the match even if a future core renames the rule type.
+ * (`InName` / `InType`), the compound TUN routing rules (`AND`), and the
+ * per-URL upstream listener users (`IN-USER,ocr-upstream-…,<outbound>`, one per
+ * configured TUN upstream URL). Operator rule types (MIHOMO_CUSTOM_RULE_TYPES)
+ * can never produce these, so the console can group them apart without guessing
+ * from proxy names; the payload check keeps the match even if a future core
+ * renames the rule type.
  */
 export function isGatewayTunRule(rule: { type: string; payload: string }): boolean {
-  const type = rule.type.trim().toLowerCase();
+  // Live cores spell the type "InUser"; rendered configs spell it "IN-USER".
+  const type = rule.type.trim().toLowerCase().replace(/-/g, '');
   if (type === 'inname' || type === 'intype' || type === 'and') return true;
+  if (type === 'inuser' && rule.payload.trim().startsWith(MIHOMO_TUN_UPSTREAM_USER_PREFIX)) return true;
   return /\(\s*in-?type\s*,\s*tun\s*\)/i.test(rule.payload);
+}
+
+/**
+ * Whether a live rule row is a gateway-derived model-split route rule
+ * (`IN-USER,<ocr-route-…>,<group>`, ADR-0022 amendment 2026-12-28). Like the TUN
+ * layer these are injected by the gateway, not operator-authored, so the console
+ * groups them apart from editable rules. The username prefix is the stable
+ * marker even if a future core renames the rule type.
+ */
+export function isGatewayRouteRule(rule: { type: string; payload: string }): boolean {
+  // Live cores report the type as "InUser"; rendered configs spell it
+  // "IN-USER". Accept both, like isGatewayTunRule tolerates IN-TYPE/InType.
+  return rule.type.trim().toLowerCase().replace(/-/g, '') === 'inuser'
+    && rule.payload.trim().startsWith(MIHOMO_ROUTE_USER_PREFIX);
 }
 
 /**
@@ -133,20 +189,105 @@ function resolveDnsNameservers(dns: MihomoDnsConfig | undefined, outbound: strin
   ));
 }
 
-/**
- * The resolver behind every DIRECT dial, in BOTH modes. A direct connection
- * is plaintext on the local network anyway, so resolving its name there leaks
- * nothing the connection itself does not — and it is exactly how the gateway's
- * own direct dials resolve without TUN. Without this, `nameserver` was the
- * only resolver: with the group on DIRECT, or on an unreachable node, the
- * encrypted upstreams (1.1.1.1 / 8.8.8.8) cannot be reached from networks that
- * block them, the core resolves NO name, and under TUN that is the whole
- * machine offline — the gateway's own sealed direct egress included. With it,
- * a dead upstream degrades exactly as it does without TUN: only destinations
- * that need the proxy fail. Proxied names still never resolve locally (the
- * node resolves them remotely), so leak protection is unchanged.
- */
-const DIRECT_DNS_NAMESERVERS = ['system'];
+/** Domestic/direct resolvers are pinned to `#DIRECT` (except `system`) so TUN
+ *  capture sends them straight out the physical interface instead of looping. */
+function resolveDirectDnsNameservers(dns: MihomoDnsConfig | undefined): string[] {
+  return sanitizeMihomoDnsDirectNameservers(dns?.directNameservers).map((server) => (
+    server === 'system' ? 'system' : `${server}#DIRECT`
+  ));
+}
+
+function renderDnsConfig(
+  dns: MihomoDnsConfig | undefined,
+  outbound: string,
+  opts: {
+    tun: boolean;
+    extraFakeIpFilter?: string[];
+    extraPolicy?: Record<string, string>;
+  },
+): Record<string, unknown> {
+  const splitMode = sanitizeMihomoDnsSplitMode(dns?.splitMode);
+  const directCountry = sanitizeMihomoDnsDirectCountry(dns?.directCountry)
+    ?? ((dns?.splitMode as string | undefined) === 'cn-direct' || (dns?.splitMode as string | undefined) === 'cn-fallback'
+      ? 'CN'
+      : undefined);
+  const overseas = resolveDnsNameservers(dns, outbound);
+  const direct = resolveDirectDnsNameservers(dns);
+  const basePolicy: Record<string, string | string[]> = {
+    ...LOCAL_DNS_POLICY,
+    ...(opts.extraPolicy ?? {}),
+  };
+  const base: Record<string, unknown> = {
+    enable: true,
+    ipv6: opts.tun,
+    ...(opts.tun ? {
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-range': '198.18.0.1/16',
+      'fake-ip-range6': 'fc00::/18',
+      'fake-ip-filter': [
+        '*.lan',
+        '*.local',
+        'localhost',
+        '*.localhost',
+        ...(opts.extraFakeIpFilter ?? []),
+      ],
+    } : {}),
+    'proxy-server-nameserver': ['system'],
+  };
+  if (splitMode === 'geo-fallback' && directCountry) {
+    return {
+      ...base,
+      'direct-nameserver': direct,
+      nameserver: direct,
+      fallback: overseas,
+      'fallback-filter': {
+        geoip: true,
+        'geoip-code': directCountry,
+        ipcidr: ['240.0.0.0/4'],
+      },
+      'nameserver-policy': {
+        ...basePolicy,
+        'geosite:private': 'system',
+        ...(directCountry === 'CN' ? {
+          'geosite:cn': direct,
+          'geosite:gfw': overseas,
+          'geosite:geolocation-!cn': overseas,
+        } : {}),
+      },
+    };
+  }
+  if (splitMode === 'rules' || splitMode === 'geo-fallback') {
+    return {
+      ...base,
+      'respect-rules': true,
+      'direct-nameserver': direct,
+      nameserver: overseas,
+      'nameserver-policy': {
+        ...basePolicy,
+        ...(directCountry ? { 'geosite:private': 'system' } : {}),
+        ...(directCountry === 'CN' ? { 'geosite:cn': direct } : {}),
+      },
+    };
+  }
+  return {
+    ...base,
+    nameserver: overseas,
+    // The resolver behind every DIRECT dial, in BOTH modes (default `system`).
+    // A direct connection is plaintext on the local network anyway, so
+    // resolving its name there leaks nothing the connection itself does not —
+    // and it is exactly how the gateway's own direct dials resolve without TUN.
+    // Without this, `nameserver` was the only resolver: with the group on
+    // DIRECT, or on an unreachable node, the encrypted upstreams (1.1.1.1 /
+    // 8.8.8.8) cannot be reached from networks that block them, the core
+    // resolves NO name, and under TUN that is the whole machine offline — the
+    // gateway's own sealed direct egress included. With it, a dead upstream
+    // degrades exactly as it does without TUN: only destinations that need the
+    // proxy fail. Proxied names still never resolve locally (the node resolves
+    // them remotely), so leak protection is unchanged.
+    'direct-nameserver': direct,
+    'nameserver-policy': basePolicy,
+  };
+}
 
 function assertPort(label: string, value: number): number {
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
@@ -162,10 +303,13 @@ function assertRuleSafeName(label: string, value: string): string {
 }
 
 function uniqueProxyName(base: string, reserved: Set<string>): string {
-  if (!reserved.has(base)) return base;
+  // Group and node names collide case-insensitively in the config sanitizer, so
+  // the generated TUN helper must avoid a differently-cased operator name too.
+  const used = new Set([...reserved].map((name) => name.toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${base}-${i}`;
-    if (!reserved.has(candidate)) return candidate;
+    if (!used.has(candidate.toLowerCase())) return candidate;
   }
   throw new Error('no free tun ingress proxy name');
 }
@@ -219,7 +363,7 @@ function resolveGroupInterval(input: RenderMihomoInput): number {
   return DEFAULT_MIHOMO_GROUP_INTERVAL_SEC;
 }
 /**
- * The one proxy group the gateway generates. `select` keeps `DIRECT` as a
+ * The main proxy group the gateway generates. `select` keeps `DIRECT` as a
  * manual escape hatch; the automatic modes must NOT — a direct route measures
  * ~0 ms, so `url-test` would pick it every cycle and silently bypass the
  * tunnel, and `fallback` would hand everything to it the moment a node failed.
@@ -230,25 +374,153 @@ function renderGroup(
   group: string,
   use: string[],
   manualNames: string[],
+  mainGroupGroups: string[],
 ): Record<string, unknown> {
-  const type: MihomoGroupType = input.groupType ?? 'select';
+  const type: MihomoGroupType = sanitizeGroupType(input.groupType);
   if (type === 'select') {
     return {
       name: group,
       type: 'select',
       ...(use.length ? { use } : {}),
-      proxies: [...manualNames, 'DIRECT'],
+      proxies: [...mainGroupGroups, ...manualNames, 'DIRECT'],
+    };
+  }
+  const allProxies = [...mainGroupGroups, ...manualNames];
+  // Never emit an empty automatic group (mihomo rejects groups with neither
+  // `use` nor `proxies`), e.g. when every subscription is disabled.
+  if (use.length === 0 && allProxies.length === 0) {
+    return {
+      name: group,
+      type: 'select',
+      proxies: ['DIRECT'],
     };
   }
   return {
     name: group,
     type,
     ...(use.length ? { use } : {}),
-    ...(manualNames.length ? { proxies: manualNames } : {}),
+    ...(allProxies.length ? { proxies: allProxies } : {}),
     url: input.testUrl ?? DEFAULT_MIHOMO_TEST_URL,
     interval: resolveGroupInterval(input),
     ...(type === 'url-test' ? { tolerance: input.groupTolerance ?? DEFAULT_MIHOMO_GROUP_TOLERANCE_MS } : {}),
+    ...(type === 'load-balance' ? { strategy: sanitizeLoadBalanceStrategy(input.groupStrategy) } : {}),
   };
+}
+
+interface PreparedCustomGroup {
+  name: string;
+  type: MihomoGroupType;
+  strategy?: MihomoLoadBalanceStrategy;
+  use: string[];
+  proxies: string[];
+  /** Group-level regex filter (either exact-name patterns for picked nodes or
+   *  operator regex for whole-subscription `use`). */
+  filter?: string;
+  /** Optional exclude-filter regex for whole-subscription `use`. */
+  excludeFilter?: string;
+}
+
+/**
+ * One exact-name regex for a picked subscription node. mihomo splits a
+ * group's `filter` on backticks into separate regexes and matches them against
+ * each provider node name, so regex metacharacters are escaped and a backtick
+ * inside the name becomes `\x60` (the delimiter itself must never survive).
+ */
+function filterPatternForNode(name: string): string {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/`/g, '\\x60');
+  return `^${escaped}$`;
+}
+
+/**
+ * Defensive empty-group pruning on the render boundary. Only enabled
+ * subscriptions contribute providers (resolveRenderableGroups, shared with the
+ * runtime route resolver); if a nested group's sole member chain was backed by
+ * disabled subscriptions, fixpoint pruning drops the whole dead chain so mihomo
+ * never rejects the document.
+ */
+function prepareCustomGroups(
+  input: RenderMihomoInput,
+  mainGroup: string,
+): { customGroups: PreparedCustomGroup[]; mainGroupGroups: string[] } {
+  const resolved = resolveRenderableGroups({
+    selectedGroup: mainGroup,
+    groupType: input.groupType,
+    mainGroupGroups: input.mainGroupGroups,
+    groups: input.groups,
+    subscriptions: input.subscriptions,
+    manualNodes: input.manualNodes,
+  });
+  const customGroups: PreparedCustomGroup[] = [];
+  for (const group of resolved.groups) {
+    if (group.use && group.use.length > 0) {
+      customGroups.push({
+        name: group.name,
+        type: group.type,
+        ...(group.strategy ? { strategy: group.strategy } : {}),
+        use: group.use,
+        proxies: group.proxies ?? [],
+        ...(group.filter ? { filter: group.filter } : {}),
+        ...(group.excludeFilter ? { excludeFilter: group.excludeFilter } : {}),
+      });
+      continue;
+    }
+    const use: string[] = [];
+    const filterParts: string[] = [];
+    const picks = group.subscriptionNodes ?? {};
+    for (const id of renderableSubscriptionIds(input.subscriptions)) {
+      const names = picks[id];
+      if (!names || names.length === 0) continue;
+      use.push(id);
+      for (const nodeName of names) filterParts.push(filterPatternForNode(nodeName));
+    }
+    const filter = filterParts.join('`');
+    customGroups.push({
+      name: group.name,
+      type: group.type,
+      ...(group.strategy ? { strategy: group.strategy } : {}),
+      use,
+      proxies: group.proxies ?? [],
+      ...(filter ? { filter } : {}),
+    });
+  }
+  return { customGroups, mainGroupGroups: resolved.mainGroupGroups };
+}
+
+/** A custom group. Unlike the main `select` group it carries `DIRECT` only
+ *  when the operator put it in the member list; automatic groups never do. */
+function renderCustomGroup(input: RenderMihomoInput, custom: PreparedCustomGroup): Record<string, unknown> {
+  const common = {
+    name: custom.name,
+    type: custom.type,
+    ...(custom.use.length ? { use: custom.use } : {}),
+    ...(custom.filter ? { filter: custom.filter } : {}),
+    ...(custom.excludeFilter ? { 'exclude-filter': custom.excludeFilter } : {}),
+    ...(custom.proxies.length ? { proxies: custom.proxies } : {}),
+  };
+  if (custom.type === 'select') {
+    return common;
+  }
+  return {
+    ...common,
+    url: input.testUrl ?? DEFAULT_MIHOMO_TEST_URL,
+    interval: resolveGroupInterval(input),
+    ...(custom.type === 'url-test' ? { tolerance: input.groupTolerance ?? DEFAULT_MIHOMO_GROUP_TOLERANCE_MS } : {}),
+    ...(custom.type === 'load-balance' ? { strategy: sanitizeLoadBalanceStrategy(custom.strategy) } : {}),
+  };
+}
+
+function resolveRuleTarget(
+  rawTarget: string | undefined,
+  mainGroup: string,
+  customByKey: ReadonlyMap<string, string>,
+  manualByKey: ReadonlyMap<string, string>,
+): string {
+  const trimmed = typeof rawTarget === 'string' ? rawTarget.trim() : '';
+  const upper = trimmed.toUpperCase();
+  if (!upper || upper === 'PROXY') return mainGroup;
+  if (upper === 'DIRECT' || upper === 'REJECT') return upper;
+  const lower = trimmed.toLowerCase();
+  return customByKey.get(lower) ?? manualByKey.get(lower) ?? mainGroup;
 }
 
 /**
@@ -257,24 +529,80 @@ function renderGroup(
  * renaming the group never orphans a rule. IP rules carry `no-resolve`: without
  * it every IP rule forces mihomo to resolve a candidate hostname first, which
  * both costs a DNS round-trip and lets a resolved IP match a rule that the
- * operator wrote against literal addresses. `GEOIP` deliberately does NOT carry
- * it — matching a CONNECT hostname against the country database is the whole
- * point. Geo payloads are normalized to the spelling mihomo expects (country
- * codes upper-case, geosite categories lower-case) whatever casing the operator
- * typed.
+ * operator wrote against literal addresses. `GEOIP,PRIVATE` also carries
+ * `no-resolve`; country `GEOIP` rows (e.g. `CN`) deliberately do NOT — matching
+ * a CONNECT hostname against the country database is the whole point. Geo
+ * payloads are normalized to the spelling mihomo expects (country codes
+ * upper-case, geosite categories lower-case). `RULE-SET` rows keep the exact
+ * provider id and are omitted if the provider is not active in this render.
  */
-function renderCustomRules(input: RenderMihomoInput): string[] {
+function renderCustomRules(
+  input: RenderMihomoInput,
+  customGroupNames: readonly string[],
+  manualNames: readonly string[],
+  activeRuleProviderIds: ReadonlySet<string>,
+): string[] {
   const group = input.group || DEFAULT_MIHOMO_GROUP;
+  const customByKey = new Map(customGroupNames.map((name) => [name.toLowerCase(), name]));
+  // Manual node names containing commas cannot be safely encoded in mihomo's
+  // comma-delimited `TYPE,PAYLOAD,TARGET` rule lines.
+  const manualByKey = new Map(
+    manualNames.filter((name) => !name.includes(',')).map((name) => [name.toLowerCase(), name]),
+  );
   const out: string[] = [];
   for (const rule of input.rules ?? []) {
-    const target = rule.target === 'PROXY' ? group : rule.target;
-    const noResolve = rule.type === 'IP-CIDR' || rule.type === 'IP-CIDR6' ? ',no-resolve' : '';
+    const trimmedPayload = rule.type === 'RULE-SET' ? rule.payload.trim() : rule.payload;
+    if (rule.type === 'RULE-SET' && !activeRuleProviderIds.has(trimmedPayload)) continue;
+    const target = resolveRuleTarget(rule.target, group, customByKey, manualByKey);
     const payload = rule.type === 'GEOIP'
-      ? rule.payload.toUpperCase()
-      : rule.type === 'GEOSITE' ? rule.payload.toLowerCase() : rule.payload;
+      ? trimmedPayload.toUpperCase()
+      : rule.type === 'GEOSITE' ? trimmedPayload.toLowerCase() : trimmedPayload;
+    const noResolve = (rule.type === 'IP-CIDR' || rule.type === 'IP-CIDR6' || (rule.type === 'GEOIP' && payload === 'PRIVATE'))
+      ? ',no-resolve'
+      : '';
     out.push(`${rule.type},${payload},${target}${noResolve}`);
   }
   return out;
+}
+
+/**
+ * Derived model-split route layer (ADR-0022 amendment 2026-12-28, mihomo mode).
+ * Each requested group name resolves to the main group (symbolic `PROXY` or its
+ * actual name) or a custom group; a dangling name is skipped so the resolver
+ * falls back to the default mixed port. For every resolved group this emits one
+ * `IN-USER,<username>,<group>` rule and one per-group `authentication` entry,
+ * both derived from the controller secret via the shared credential helper. The
+ * rules sit AHEAD of operator rules so a routed model is forced to its group
+ * regardless of host rules, and `IN-USER` only matches the specific route user —
+ * normal mixed-port traffic (the base `ocr` user) is untouched. No extra listener
+ * or port: the gateway dials the same mixed port with the group's credential.
+ */
+function renderRouteRules(
+  input: RenderMihomoInput,
+  mainGroup: string,
+  customGroupNames: readonly string[],
+): { rules: string[]; authEntries: string[] } {
+  const customByKey = new Map(customGroupNames.map((name) => [name.toLowerCase(), name]));
+  const mainLower = mainGroup.toLowerCase();
+  const seen = new Set<string>();
+  const rules: string[] = [];
+  const authEntries: string[] = [];
+  for (const raw of input.routeGroups ?? []) {
+    const name = typeof raw === 'string' ? raw.trim() : '';
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    const target = (name === PRIMARY_PROXY_TARGET || lower === 'proxy' || lower === mainLower)
+      ? mainGroup
+      : customByKey.get(lower);
+    // Dangling group, or a name that cannot be encoded in a comma-delimited rule.
+    if (!target || target.includes(',')) continue;
+    const { username } = mihomoRouteAuthParts(input.secret, target);
+    if (seen.has(username)) continue;
+    seen.add(username);
+    rules.push(`IN-USER,${username},${target}`);
+    authEntries.push(mihomoRouteAuthEntry(input.secret, target));
+  }
+  return { rules, authEntries };
 }
 
 interface TunUpstreamEndpoint {
@@ -303,6 +631,12 @@ function tunUpstreamEndpoint(raw: string): TunUpstreamEndpoint {
   const port = Number(url.port || (scheme === 'https' ? 443 : 80));
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('tun upstreamUrl has an invalid endpoint');
+  }
+  // Rule lines are comma-delimited: a comma in the hostname would split the
+  // `DOMAIN,<host>` sub-rule of the TUN DIRECT exemption into extra fields and
+  // the core would reject the whole config.
+  if (host.includes(',')) {
+    throw new Error('tun upstreamUrl host cannot contain a comma');
   }
   let username: string | undefined;
   let password: string | undefined;
@@ -368,6 +702,8 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
   const manual = input.manualNodes ?? [];
   const proxies = manual.map(renderManualProxy);
   const manualNames = manual.map((node) => node.name);
+  const { customGroups, mainGroupGroups } = prepareCustomGroups(input, group);
+  const customGroupNames = customGroups.map((custom) => custom.name);
   let tun: RenderedMihomoConfig['tun'];
   let tunFields: Record<string, unknown> = {};
   let tunRules: string[] = [];
@@ -377,10 +713,12 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
     const upstreamPort = input.tun.upstreamPort !== undefined
       ? assertPort('tun upstreamPort', input.tun.upstreamPort)
       : undefined;
-    if (input.tun.upstreamUrl && upstreamPort === undefined) {
+    const upstreamUrls = [...new Set((input.tun.upstreamUrls ?? (input.tun.upstreamUrl ? [input.tun.upstreamUrl] : []))
+      .map(url => url.trim()).filter(Boolean))];
+    if (upstreamUrls.length && upstreamPort === undefined) {
       throw new Error('tun upstreamUrl requires upstreamPort');
     }
-    const upstream = input.tun.upstreamUrl ? tunUpstreamEndpoint(input.tun.upstreamUrl) : undefined;
+    const upstreams = upstreamUrls.map(url => ({ url, endpoint: tunUpstreamEndpoint(url), auth: mihomoTunUpstreamAuthParts(input.secret, url) }));
     const udpForward = input.tun.udpForward ?? 'reject';
     // The SOCKS5 outlet is needed whenever TUN has any non-HTTP TCP or UDP to
     // hand over: `socksPort` is supplied by the sidecar for every TUN config,
@@ -409,6 +747,7 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
       group,
       ...manualNames,
       ...use,
+      ...customGroupNames,
     ]);
     const ingressProxyName = uniqueProxyName(ingressBase, reserved);
     reserved.add(ingressProxyName);
@@ -424,12 +763,13 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
         udp: true,
       });
     }
-    let upstreamProxyName: string | undefined;
-    if (upstream && upstreamPort !== undefined) {
-      upstreamProxyName = uniqueProxyName(TUN_UPSTREAM_BASE_NAME, reserved);
-      reserved.add(upstreamProxyName);
-      proxies.push({ name: upstreamProxyName, ...upstream.mapping });
-    }
+    const upstreamRoutes = upstreams.map(entry => {
+      const name = uniqueProxyName(TUN_UPSTREAM_BASE_NAME, reserved);
+      reserved.add(name);
+      proxies.push({ name, ...entry.endpoint.mapping });
+      return { ...entry, name };
+    });
+    const upstreamProxyName = upstreamRoutes[0]?.name;
     tun = {
       ingressProxyName,
       directListenerName,
@@ -459,7 +799,7 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
           port: upstreamPort,
           listen: '127.0.0.1',
           udp: true,
-          users: [{ username: auth.username, password: auth.password }],
+          users: [...upstreamRoutes.map(({ auth: user }) => user), mihomoTunUpstreamAuthParts(input.secret, upstreamUrls[0], true)],
         }] : []),
       ],
       tun: {
@@ -474,38 +814,13 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
         // is a separate entry (otherwise DNS-over-TCP leaks past the resolver).
         'dns-hijack': ['any:53', 'tcp://any:53'],
       },
-      dns: {
-        enable: true,
-        // Capture IPv6 too: with top-level ipv6=false the TUN device carries no
-        // IPv6 address/route and AAAA/IPv6 sockets bypass capture entirely.
-        ipv6: true,
-        'enhanced-mode': 'fake-ip',
-        'fake-ip-range': '198.18.0.1/16',
-        'fake-ip-range6': 'fc00::/18',
-        'fake-ip-filter': [
-          '*.lan',
-          '*.local',
-          'localhost',
-          '*.localhost',
-          // A manual proxy must resolve to its real endpoint. Handing a fake
-          // address to DIRECT would blackhole the last-resort exemption.
-          ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? [upstream.host] : []),
-        ],
-        // Upstream DNS rides the outbound (the TUN upstream proxy when one is
-        // configured, otherwise the selected group) so real resolutions do not
-        // leave through the local resolver in plaintext.
-        nameserver: resolveDnsNameservers(input.dns, upstreamProxyName ?? group),
-        // A name dialed DIRECT (the gateway's sealed `ocr-direct` egress above
-        // all) resolves on the OS resolver — see DIRECT_DNS_NAMESERVERS.
-        'direct-nameserver': [...DIRECT_DNS_NAMESERVERS],
-        // Bootstrap only: proxy server hostnames must resolve before any tunnel
-        // exists; this resolves node/upstream hostnames, not request domains.
-        'proxy-server-nameserver': ['system'],
-        'nameserver-policy': {
-          ...LOCAL_DNS_POLICY,
-          ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? { [upstream.host]: 'system' } : {}),
-        },
-      },
+      dns: renderDnsConfig(input.dns, upstreamProxyName ?? group, {
+        tun: true,
+        // A manual proxy must resolve to its real endpoint. Handing a fake
+        // address to DIRECT would blackhole the last-resort exemption.
+        extraFakeIpFilter: upstreams.map(({ endpoint }) => endpoint).filter(e => !e.loopback && net.isIP(e.host) === 0).map(e => e.host),
+        extraPolicy: Object.fromEntries(upstreams.map(({ endpoint }) => endpoint).filter(e => !e.loopback && net.isIP(e.host) === 0).map(e => [e.host, 'system'])),
+      }),
       sniffer: {
         enable: true,
         sniff: {
@@ -527,11 +842,13 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
     const tunUdpRule = udpToSocks
       ? `AND,((NETWORK,UDP),(IN-TYPE,TUN)),${socksProxyName}`
       : 'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT';
-    const endpointDirectRule = upstream ? tunEndpointDirectRule(upstream) : null;
+    const endpointDirectRules = [...new Set(upstreams.map(({ endpoint }) => tunEndpointDirectRule(endpoint)).filter((rule): rule is string => rule !== null))];
     const protectedIngressRules = [
       `IN-NAME,${tun.directListenerName},DIRECT`,
-      ...(upstreamProxyName ? [`IN-NAME,${TUN_UPSTREAM_LISTENER_NAME},${upstreamProxyName}`] : []),
-      ...(endpointDirectRule ? [endpointDirectRule] : []),
+      ...upstreamRoutes.map(({ auth: user, name }) => `IN-USER,${user.username},${name}`),
+      ...(upstreamProxyName ? [`AND,((NETWORK,UDP),(IN-NAME,${TUN_UPSTREAM_LISTENER_NAME})),${upstreamProxyName}`] : []),
+      ...(upstreamProxyName ? [`IN-NAME,${TUN_UPSTREAM_LISTENER_NAME},REJECT`] : []),
+      ...endpointDirectRules,
     ];
     if (socksProxyName) {
       // TUN TCP: HTTP/HTTPS ports still enter the decrypting HTTP ingress (the
@@ -553,6 +870,32 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
       ];
     }
   }
+  // Emit `rule-providers` strictly for enabled providers actually referenced by
+  // a `RULE-SET` rule, always as `type: file` (offline-safe, zero load-time fetches).
+  const referencedRuleSets = new Set(
+    (input.rules ?? []).filter((rule) => rule.type === 'RULE-SET').map((rule) => rule.payload.trim()),
+  );
+  const ruleProvidersDoc: Record<string, unknown> = {};
+  const activeRuleProviderIds = new Set<string>();
+  for (const provider of input.ruleProviders ?? []) {
+    if (provider.enabled === false) continue;
+    if (!referencedRuleSets.has(provider.id)) continue;
+    if (provider.format === 'mrs' && provider.behavior === 'classical') continue;
+    ruleProvidersDoc[provider.id] = {
+      type: 'file',
+      behavior: provider.behavior,
+      format: provider.format,
+      path: ruleSetRelativePath(provider),
+    };
+    activeRuleProviderIds.add(provider.id);
+  }
+  const customByKey = new Map(customGroupNames.map((name) => [name.toLowerCase(), name]));
+  const manualByKey = new Map(
+    manualNames.filter((name) => !name.includes(',')).map((name) => [name.toLowerCase(), name]),
+  );
+  const matchTarget = resolveRuleTarget(input.matchTarget, group, customByKey, manualByKey);
+  // Derived model-split route layer (mihomo mode only; empty in URL mode).
+  const routeLayer = renderRouteRules(input, group, customGroupNames);
   const doc: Record<string, unknown> = {
     'mixed-port': input.mixedPort,
     'allow-lan': false,
@@ -569,30 +912,22 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
     secret: input.secret,
     // The mixed port is an internal hop: seal it so only the gateway (which
     // derives the credential from the controller secret) and clients explicitly
-    // pointed at the ingress proxy can use it.
-    authentication: [mihomoMixedAuthEntry(input.secret)],
+    // pointed at the ingress proxy can use it. Per-group route users follow the
+    // base user; each pairs with a derived IN-USER rule below.
+    authentication: [mihomoMixedAuthEntry(input.secret), ...routeLayer.authEntries],
     'unified-delay': true,
     profile: { 'store-selected': true },
     ...tunFields,
     ...(tun ? {} : {
       // Even without TUN the core resolves names for rules, provider refreshes
-      // and health checks; pin those to the encrypted upstream through the
-      // group instead of the core's built-in defaults. DIRECT dials (a group
-      // on DIRECT, subscription pulls) resolve on the OS resolver like every
-      // other direct connection — see DIRECT_DNS_NAMESERVERS.
-      dns: {
-        enable: true,
-        ipv6: false,
-        nameserver: resolveDnsNameservers(input.dns, group),
-        'direct-nameserver': [...DIRECT_DNS_NAMESERVERS],
-        'proxy-server-nameserver': ['system'],
-        'nameserver-policy': { ...LOCAL_DNS_POLICY },
-      },
+      // and health checks; pin those to the configured DNS policy.
+      dns: renderDnsConfig(input.dns, group, { tun: false }),
     }),
     ...(proxies.length ? { proxies } : {}),
-    'proxy-groups': [renderGroup(input, group, use, manualNames)],
-    rules: [...tunRules, ...renderCustomRules(input), `MATCH,${group}`],
+    'proxy-groups': [renderGroup(input, group, use, manualNames, mainGroupGroups), ...customGroups.map((custom) => renderCustomGroup(input, custom))],
+    rules: [...tunRules, ...routeLayer.rules, ...renderCustomRules(input, customGroupNames, manualNames, activeRuleProviderIds), `MATCH,${matchTarget}`],
   };
   if (use.length) doc['proxy-providers'] = providers;
+  if (activeRuleProviderIds.size > 0) doc['rule-providers'] = ruleProvidersDoc;
   return { yaml: stringify(doc), group, providerNames: use, ...(tun ? { tun } : {}) };
 }

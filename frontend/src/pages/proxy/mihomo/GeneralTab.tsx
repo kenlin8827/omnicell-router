@@ -1,17 +1,27 @@
 import React from 'react';
-import { Activity, Send, Cpu, Database, Loader2, Network, Play, RefreshCw, Square } from 'lucide-react';
+import { Activity, Send, Cpu, Database, Loader2, Play, RefreshCw, Square } from 'lucide-react';
+import { ActionSegGroup } from '../../../components/ActionSegGroup';
 import { SegGroup } from '../../../components/SegGroup';
 import { Switch } from '../../../components/Switch';
-import { ICON_SIZE } from '../../../lib/icon-size';
-import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS } from '../../../lib/defaults';
+import {
+  DEFAULT_MIHOMO_CONTROLLER_PORT,
+  DEFAULT_MIHOMO_GROUP_INTERVAL_SEC,
+  DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
+  DEFAULT_MIHOMO_MIXED_PORT,
+  DEFAULT_MIHOMO_TEST_URL,
+  MIHOMO_GROUP_INTERVAL_MAX_SEC,
+  MIHOMO_GROUP_INTERVAL_MIN_SEC,
+  MIHOMO_GROUP_TOLERANCE_MAX_MS,
+} from '../../../lib/defaults';
 import { formatTimestamp } from '../../../lib/format';
-import type { MihomoGeoRoute, MihomoGroupType, MihomoRoutingMode } from '../../../lib/api';
+import type { MihomoGeoRoute, MihomoRoutingMode } from '../../../lib/api';
 import { CORE_ERROR_KEYS, SPIN, fieldLabel, sectionTitle } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const GeneralTab: React.FC = () => {
   const {
-    t, busy, changeRoutingMode, coreReady, coreRun, geo, geoBusy, geoRoute, geoSyncPaused, geoSyncRun,
+    t, busy, changeRoutingMode, coreReady, coreRun, geo, geoBusy, geoRoute, geoTransferId, geoSyncPaused, geoSyncRun,
     installLabel, mihomo, mihomoTransferActions, mode, openEndpointTest, patchMihomo, routingPending, runCore, saveBar,
     setAutoStart, setGeoRoute, setTab, status, syncGeo,
   } = useMihomoPanel();
@@ -79,7 +89,7 @@ export const GeneralTab: React.FC = () => {
                   >
                     <span style={{ display: 'flex', flexDirection: 'column', gap: '2px', paddingTop: '2px', fontSize: 'var(--text-sm)' }}>
                       <span>{t('proxy.mihomoAutoStart')}</span>
-                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                         {t('proxy.mihomoAutoStartHint')}
                       </span>
                     </span>
@@ -96,12 +106,12 @@ export const GeneralTab: React.FC = () => {
                   </label>
                   <div className="mihomo-core-actions">
                     <div className="mihomo-core-action-group">
-                      <button className="btn btn-sm btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={ICON_SIZE['sm']} /><span>{t('proxy.start')}</span></button>
-                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={ICON_SIZE['sm']} /><span>{t('proxy.stop')}</span></button>
-                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={ICON_SIZE['sm']} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
+                      <button className="btn btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={ICON_SIZE['sm']} /><span>{t('proxy.start')}</span></button>
+                      <button className="btn" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={ICON_SIZE['sm']} /><span>{t('proxy.stop')}</span></button>
+                      <button className="btn" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={ICON_SIZE['sm']} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
                     </div>
                     <div className="mihomo-core-action-group mihomo-core-binary-actions">
-                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.stopFirst') : undefined} onClick={() => void runCore('install')}>
+                      <button className="btn" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.stopFirst') : undefined} onClick={() => void runCore('install')}>
                         {coreRun && <Loader2 size={ICON_SIZE['sm']} style={SPIN} />}
                         <span>{installLabel()}</span>
                       </button>
@@ -109,14 +119,10 @@ export const GeneralTab: React.FC = () => {
                           stop, the bytes already fetched stay staged, and the next
                           attempt resumes from them (ADR-0022). Restart discards the
                           staged part and fetches from byte zero. */}
-                      {mihomoTransferActions('mihomo:core')}
+                      {mihomoTransferActions('mihomo:core', 'md')}
                     </div>
                   </div>
                 </div>
-                {/* Traffic policy and node selection are sibling decisions. On a
-                    wide pane they sit side by side; the grid falls back to one
-                    column before either control group becomes cramped. */}
-                <div className="mihomo-general-grid">
                 {/* Outbound mode + listening ports. `direct` is the quick kill switch
                     that keeps the core (and its subscription updates) alive while
                     traffic bypasses the tunnel; `rule` applies the generated MATCH
@@ -173,63 +179,18 @@ export const GeneralTab: React.FC = () => {
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.portsLocked')}</div>
                   )}
                 </div>
-                {/* Who picks the node. Applied by the generated config, so unlike
-                    the outbound mode this one takes a save (and a core restart);
-                    `url-test`/`fallback` also disable the console's own picker. */}
+                {/* Health checks and timing are global: one probe URL drives the
+                    core/provider checks, every automatic group and endpoint
+                    probes, and one interval/tolerance drives every automatic
+                    group. They live here, not under the main group card, so
+                    they read as shared settings. */}
                 <div className="sub-card mihomo-settings-card">
                   <div style={sectionTitle}>
-                    <Network size={ICON_SIZE['sm']} />
-                    <span>{t('proxy.tabNodes')}</span>
+                    <Activity size={ICON_SIZE['sm']} />
+                    <span>{t('proxy.healthProbeTitle')}</span>
                   </div>
-                  <div className="mihomo-setting-block">
-                    <label style={fieldLabel}>{t('proxy.groupTypeLabel')}</label>
-                    <SegGroup
-                      value={mihomo.groupType ?? 'select'}
-                      onChange={v => patchMihomo({ groupType: v as MihomoGroupType })}
-                      options={[
-                        { value: 'select', label: t('proxy.groupSelect') },
-                        { value: 'url-test', label: t('proxy.groupUrlTest') },
-                        { value: 'fallback', label: t('proxy.groupFallback') },
-                      ]}
-                    />
-                    <div className="mihomo-setting-hint">{t('proxy.groupHint')}</div>
-                  </div>
-                  {(mihomo.groupType ?? 'select') !== 'select' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                      <div>
-                        <label style={fieldLabel}>{t('proxy.groupInterval')}</label>
-                        <input
-                          className="input"
-                          type="number"
-                          min={MIHOMO_GROUP_INTERVAL_MIN_SEC}
-                          max={MIHOMO_GROUP_INTERVAL_MAX_SEC}
-                          value={mihomo.groupInterval ?? DEFAULT_MIHOMO_GROUP_INTERVAL_SEC}
-                          onChange={e => patchMihomo({ groupInterval: Number(e.target.value) })}
-                        />
-                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 4 }}>
-                          {t('proxy.groupIntervalHint', { sec: mihomo.groupInterval ?? DEFAULT_MIHOMO_GROUP_INTERVAL_SEC })}
-                        </div>
-                      </div>
-                      {(mihomo.groupType ?? 'select') === 'url-test' && (
-                        <div>
-                          <label style={fieldLabel}>{t('proxy.groupTolerance')}</label>
-                          <input
-                            className="input"
-                            type="number"
-                            min={0}
-                            max={MIHOMO_GROUP_TOLERANCE_MAX_MS}
-                            value={mihomo.groupTolerance ?? DEFAULT_MIHOMO_GROUP_TOLERANCE_MS}
-                            onChange={e => patchMihomo({ groupTolerance: Number(e.target.value) })}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {/* The health check does not only drive latency readouts: an
-                      automatic group's own url-test uses this same URL, and the
-                      generated provider health-check carries it too. That makes
-                      it a basic setting, not a nodes-table filter. */}
-                  <div className="mihomo-probe-setting">
+                  <div className="mihomo-setting-hint">{t('proxy.healthProbeHint')}</div>
+                  <div>
                     <label style={fieldLabel}>{t('proxy.nodeTestUrl')}</label>
                     <div className="mihomo-probe-field">
                       <input
@@ -240,11 +201,6 @@ export const GeneralTab: React.FC = () => {
                         spellCheck={false}
                         onChange={e => patchMihomo({ testUrl: e.target.value })}
                       />
-                      {/* The probe surface is the nodes header's dialog: it is
-                          about endpoints, the same current node and several
-                          cards, not a settings field. Setting a winner here stays
-                          a field edit, so the save that writes it is the
-                          settings card's. */}
                       <button
                         className="btn"
                         onClick={() => { openEndpointTest(); setTab('nodes'); }}
@@ -258,7 +214,33 @@ export const GeneralTab: React.FC = () => {
                       {t('proxy.nodeTestUrlHint')}
                     </div>
                   </div>
-                </div>
+                  <div className="mihomo-port-grid">
+                    <div>
+                      <label style={fieldLabel}>{t('proxy.groupInterval')}</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={MIHOMO_GROUP_INTERVAL_MIN_SEC}
+                        max={MIHOMO_GROUP_INTERVAL_MAX_SEC}
+                        value={mihomo.groupInterval ?? DEFAULT_MIHOMO_GROUP_INTERVAL_SEC}
+                        onChange={e => patchMihomo({ groupInterval: Number(e.target.value) })}
+                      />
+                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 4 }}>
+                        {t('proxy.groupIntervalHint', { sec: mihomo.groupInterval ?? DEFAULT_MIHOMO_GROUP_INTERVAL_SEC })}
+                      </div>
+                    </div>
+                    <div>
+                      <label style={fieldLabel}>{t('proxy.groupTolerance')}</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        max={MIHOMO_GROUP_TOLERANCE_MAX_MS}
+                        value={mihomo.groupTolerance ?? DEFAULT_MIHOMO_GROUP_TOLERANCE_MS}
+                        onChange={e => patchMihomo({ groupTolerance: Number(e.target.value) })}
+                      />
+                    </div>
+                  </div>
                 </div>
                 {/* Geo databases: GEOIP / GEOSITE rules read them from the core's
                     work dir. The core never updates them on its own — a failed
@@ -273,26 +255,20 @@ export const GeneralTab: React.FC = () => {
                       <Database size={ICON_SIZE['sm']} />
                       <span>{t('proxy.geoSyncTitle')}</span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px', flexWrap: 'wrap' }}>
-                      <SegGroup
-                        size="sm"
-                        value={geoRoute}
-                        onChange={v => setGeoRoute(v as MihomoGeoRoute)}
-                        options={[
-                          { value: 'machine', label: t('proxy.geoSyncRouteMachine') },
-                          { value: 'node', label: t('proxy.geoSyncRouteNode'), title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore') },
-                        ]}
-                      />
-                      <button
-                        className="btn btn-sm"
-                        disabled={geoBusy || (geoRoute === 'node' && !coreReady)}
-                        title={geoRoute === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
-                        onClick={() => void syncGeo()}
-                      >
-                        {geoBusy ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
-                        <span>{t('proxy.geoSyncAction')}</span>
-                      </button>
-                    </div>
+                    <ActionSegGroup
+                      ariaLabel={t('proxy.geoSyncGroup')}
+                      value={geoRoute}
+                      onChange={v => setGeoRoute(v as MihomoGeoRoute)}
+                      options={[
+                        { value: 'machine', label: t('proxy.geoSyncRouteMachine') },
+                        { value: 'node', label: t('proxy.geoSyncRouteNode'), title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore') },
+                      ]}
+                      actionLabel={t('proxy.geoSyncAction')}
+                      actionIcon={geoBusy ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
+                      onAction={() => void syncGeo()}
+                      actionDisabled={geoBusy || (geoRoute === 'node' && !coreReady)}
+                      actionTitle={geoRoute === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
+                    />
                   </div>
                   {(geo?.files ?? []).map(file => (
                     <div key={file.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -302,7 +278,7 @@ export const GeneralTab: React.FC = () => {
                       {file.stale ? <span className="badge badge-warning">{t('proxy.geoStale')}</span> : null}
                     </div>
                   ))}
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     <div>{t('proxy.geoSyncHint')}</div>
                     <div style={{ marginTop: 2 }}>
                       {geoRoute === 'node' && !coreReady
@@ -324,7 +300,7 @@ export const GeneralTab: React.FC = () => {
                         </>
                       )}
                       {geoSyncPaused && <span>{t('localModels.modelDownloadPaused')}</span>}
-                      {mihomoTransferActions(`mihomo:geo:${geoRoute}`)}
+                      {mihomoTransferActions(geoTransferId)}
                     </div>
                   )}
                 </div>

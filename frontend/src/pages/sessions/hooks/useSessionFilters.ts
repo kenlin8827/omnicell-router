@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, type SessionRecord } from '../../../lib/api';
+import { api } from '../../../lib/api';
 import {
   HIDE_INTERNAL_KEY,
   HIDE_ONE_SHOT_KEY,
@@ -30,8 +30,7 @@ export interface SessionFilters extends SessionQueryParams {
   setHasChildren: (v: boolean) => void;
   viewMode: SessionsViewMode;
   setViewMode: (v: SessionsViewMode) => void;
-  /** Accumulate client-family options from a loaded page (never pruned). */
-  collectClientFamilies: (sessions: SessionRecord[]) => void;
+  setClientOptions: (families: { id: string; label: string }[]) => void;
 }
 
 /**
@@ -55,9 +54,7 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
   // Per-client selector (server-side ?client=, filtered on the derived client
   // FAMILY id, never the raw User-Agent).
   const [clientFilter, setClientFilterState] = useState(searchParams.get('client') || '');
-  // Family options are ACCUMULATED from every page load and never pruned: while
-  // a filter is active only its families come back, so rebuilding the list from
-  // the current page alone would collapse the dropdown to one entry.
+  // The server provides families across all sessions, independent of filters.
   const [clientOptions, setClientOptions] = useState<{ id: string; label: string }[]>([]);
   // Exact-value selector (server-side ?tier=), URL seeded.
   const [tierFilter, setTierFilterState] = useState(searchParams.get('tier') || '');
@@ -195,18 +192,6 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     writeViewModePref(mode);
   }, []);
 
-  const collectClientFamilies = useCallback((sessions: SessionRecord[]) => {
-    setClientOptions((prev) => {
-      const byId = new Map(prev.map((o) => [o.id, o]));
-      for (const s of sessions) {
-        for (const f of s.clientFamilies ?? []) {
-          if (!byId.has(f.id)) byId.set(f.id, f);
-        }
-      }
-      return byId.size === prev.length ? prev : [...byId.values()];
-    });
-  }, []);
-
   return {
     filterInput,
     setFilterInput,
@@ -231,6 +216,6 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     setHasChildren,
     viewMode,
     setViewMode,
-    collectClientFamilies,
+    setClientOptions,
   };
 }

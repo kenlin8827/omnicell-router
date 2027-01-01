@@ -135,6 +135,9 @@ export const MIHOMO_GROUP_INTERVAL_MAX_SEC = 86400;
 export const DEFAULT_MIHOMO_GROUP_TOLERANCE_MS = 50;
 export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
 
+/** Backend cap on operator-authored proxy groups (`proxy.mihomo.groups`). */
+export const MIHOMO_GROUPS_MAX = 32;
+
 /** `proxy.mihomo.testUrl` backend default (mihomo's 204 health-check URL). */
 export const DEFAULT_MIHOMO_TEST_URL = 'https://www.gstatic.com/generate_204';
 
@@ -144,6 +147,20 @@ export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
   'https://1.1.1.1/dns-query',
   'https://8.8.8.8/dns-query',
 ];
+
+/** `proxy.mihomo.dns.directNameservers` backend default — region-neutral direct
+ *  resolver when DNS split mode is enabled. */
+export const DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS = ['system'];
+
+/** Optional encrypted Mainland China DoH resolvers offered as a regional
+ *  preset for `dns.directNameservers` (mirrors the backend constant). */
+export const MIHOMO_CN_DNS_DIRECT_NAMESERVERS = [
+  'https://223.5.5.5/dns-query',
+  'https://1.12.12.12/dns-query',
+];
+
+/** Cap on operator-configured rule-set providers (mirrors the backend cap). */
+export const MIHOMO_RULE_PROVIDERS_MAX = 64;
 
 /** `directives.prefix` backend default (`@ocr-*` reserved namespace). */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';
@@ -274,6 +291,90 @@ export const MEMBER_WEIGHT_MAX = 1_000_000;
  *  unless this is `'never'`. Mirrors backend `DEFAULT_CONFIG.routing`. Update
  *  both in the same commit. */
 export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';
+
+/** Price labels of the auto tier policy (ADR-0003 §2) — mirrors backend
+ *  `PRICE_LABEL_FREE` / `PRICE_LABEL_UNKNOWN` / `DEFAULT_PRICE_LABELS` /
+ *  `DEFAULT_TIER_PRICE_LABELS` (backend/src/config/defaults.ts). USD per 1M
+ *  tokens, inclusive bounds, last range label is the open top. Update both
+ *  copies in the same commit. */
+export const PRICE_LABEL_FREE = 'free';
+export const PRICE_LABEL_UNKNOWN = 'unknown';
+export interface PriceLabel {
+  id: string;
+  name?: string;
+  maxInput?: number;
+  maxOutput?: number;
+}
+export const DEFAULT_PRICE_LABELS: readonly PriceLabel[] = [
+  { id: 'economy', maxInput: 0.3, maxOutput: 1.2 },
+  { id: 'standard', maxInput: 3, maxOutput: 15 },
+  { id: 'flagship' },
+];
+export const DEFAULT_TIER_PRICE_LABELS: Readonly<Record<'lite' | 'plus' | 'pro' | 'ultra', readonly string[]>> = {
+  lite: ['economy', 'free'],
+  plus: ['economy', 'standard'],
+  pro: ['standard', 'flagship', 'unknown'],
+  ultra: ['flagship', 'standard', 'unknown'],
+};
+
+/** Shared chip palette for price labels: Models, Tiers auto notes and the
+ *  price→tier dialog all resolve their color through this one function. Uses
+ *  the theme accent tokens (so light/dark switch together), leaves amber for
+ *  warnings and emerald for `free`; range labels follow the saved table order
+ *  so adjacent thresholds stay visually distinct, with a hash fallback. */
+const PRICE_LABEL_PALETTE = [
+  'var(--accent)',
+  'var(--accent-blue)',
+  'var(--accent-violet)',
+  'var(--accent-rose)',
+] as const;
+const PRICE_LABEL_NAMED_COLORS: Record<string, string> = {
+  [PRICE_LABEL_FREE]: 'var(--accent-emerald)',
+  [PRICE_LABEL_UNKNOWN]: 'var(--text-dim)',
+  economy: PRICE_LABEL_PALETTE[0]!,
+  standard: PRICE_LABEL_PALETTE[1]!,
+  flagship: PRICE_LABEL_PALETTE[2]!,
+};
+export const priceLabelColor = (id: string, labels?: readonly PriceLabel[]): string => {
+  const named = PRICE_LABEL_NAMED_COLORS[id];
+  if (named) return named;
+  if (labels) {
+    const i = labels.findIndex((l) => l.id === id);
+    if (i >= 0) return PRICE_LABEL_PALETTE[i % PRICE_LABEL_PALETTE.length]!;
+  }
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return PRICE_LABEL_PALETTE[hash % PRICE_LABEL_PALETTE.length]!;
+};
+
+/** Locale key of a fixed price label's display name. */
+export const PRICE_LABEL_FIXED_NAME_KEYS: Record<string, string> = {
+  [PRICE_LABEL_FREE]: 'tierPolicy.priceLabelFree',
+  [PRICE_LABEL_UNKNOWN]: 'tierPolicy.priceLabelUnknown',
+};
+/** Locale key of a factory range label's display name. */
+export const PRICE_LABEL_FACTORY_NAME_KEYS: Record<string, string> = {
+  economy: 'tierPolicy.priceLabelEconomy',
+  standard: 'tierPolicy.priceLabelStandard',
+  flagship: 'tierPolicy.priceLabelFlagship',
+};
+
+/** Display name of a price-label id: fixed labels, the operator's name, a
+ *  factory id's localized name, else the raw id. Mirrors the backend's
+ *  operator-name-wins resolution. Shared by the Tiers page, its price→tier
+ *  dialog and the Models page badge. */
+export const priceLabelName = (
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  id: string,
+  labels: readonly PriceLabel[],
+): string => {
+  const fixed = PRICE_LABEL_FIXED_NAME_KEYS[id];
+  if (fixed) return t(fixed);
+  const custom = labels.find((l) => l.id === id)?.name?.trim();
+  if (custom) return custom;
+  const factory = PRICE_LABEL_FACTORY_NAME_KEYS[id];
+  return factory ? t(factory) : id;
+};
 
 /** `routing.effortFallback` backend default (ADR-0011) — the ask is a ceiling
  *  when a model cannot serve it exactly. Mirrors

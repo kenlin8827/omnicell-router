@@ -3,16 +3,16 @@ import React from 'react';
 import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 import { BrandIcon } from '../../../components/BrandIcons';
 import { InfoTip } from '../../../components/InfoTip';
-import { ICON_SIZE } from '../../../lib/icon-size';
 import { ProviderLogo } from '../../../components/ProviderLogo';
 import { logoPlateStyle } from '../../../lib/logo-plate';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoNodeSource, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
+import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoLoadBalanceStrategy, MihomoManualNode, MihomoNodeSource, MihomoProxyGroupConfig, MihomoRuleProvider, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
 import { delayColor } from '../../../lib/delay';
 import { useI18n } from '../../../i18n/I18nContext';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
-export type ProxyMode = 'manual' | 'mihomo';
-export type Tab = 'dashboard' | 'general' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
+export type ProxyMode = 'url' | 'mihomo';
+export type Tab = 'dashboard' | 'general' | 'groups' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
 
 export const MIHOMO_EGRESS_PATH = '/proxy/egress';
 
@@ -23,7 +23,7 @@ export const MIHOMO_EGRESS_PATH = '/proxy/egress';
 export const MIHOMO_SECTION_PATH = `${MIHOMO_EGRESS_PATH}/mihomo`;
 
 export const isMihomoTab = (value: string | undefined): value is Tab =>
-  value === 'dashboard' || value === 'general' || value === 'subscriptions'
+  value === 'dashboard' || value === 'general' || value === 'groups' || value === 'subscriptions'
   || value === 'nodes' || value === 'rules' || value === 'dns' || value === 'logs';
 
 export const mihomoTabPath = (tab: Tab): string => `${MIHOMO_SECTION_PATH}/${tab}`;
@@ -38,7 +38,7 @@ export type EgressRoute =
  *  spelling resolves to the same tab flagged `legacy` so EgressPage rewrites
  *  the address. The retired `test` section (endpoint probe now a dialog on the
  *  nodes page) lands on nodes flagged `openTest` so old links still open it.
- *  Everything else is normalized by EgressPage (`root` in manual mode, dashboard
+ *  Everything else is normalized by EgressPage (`root` in URL mode, dashboard
  *  in proxy core mode). */
 export const parseEgressRoute = (splat: string | undefined): EgressRoute => {
   const segments = (splat ?? '').split('/').filter(Boolean);
@@ -71,16 +71,11 @@ export const RULE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'IP-CIDR6', label: 'IP-CIDR6' },
   { value: 'GEOIP', label: 'GEOIP' },
   { value: 'GEOSITE', label: 'GEOSITE' },
+  { value: 'RULE-SET', label: 'RULE-SET' },
   { value: 'DST-PORT', label: 'DST-PORT' },
   { value: 'SRC-PORT', label: 'SRC-PORT' },
   { value: 'PROCESS-NAME', label: 'PROCESS-NAME' },
   { value: 'PROCESS-PATH', label: 'PROCESS-PATH' },
-];
-
-export const RULE_TARGET_OPTIONS: { value: string; label: string }[] = [
-  { value: 'PROXY', label: 'PROXY' },
-  { value: 'DIRECT', label: 'DIRECT' },
-  { value: 'REJECT', label: 'REJECT' },
 ];
 
 /** Payload syntax differs per type; an example beats an empty box. */
@@ -92,6 +87,7 @@ export const RULE_PAYLOADS: Record<string, string> = {
   'IP-CIDR6': '2001:db8::/32',
   GEOIP: 'CN',
   GEOSITE: 'cn',
+  'RULE-SET': 'provider-id',
   'DST-PORT': '443',
   'SRC-PORT': '1024-65535',
   'PROCESS-NAME': 'chrome.exe',
@@ -117,21 +113,25 @@ export interface ProxyShape {
     subscriptions?: MihomoSubscription[];
     selectedGroup?: string;
     selectedNodes?: Record<string, string>;
+    groups?: MihomoProxyGroupConfig[];
     routingMode?: MihomoRoutingMode;
     groupType?: MihomoGroupType;
+    groupStrategy?: MihomoLoadBalanceStrategy;
+    mainGroupGroups?: string[];
     groupInterval?: number;
     groupTolerance?: number;
     /** Health-check / delay-test URL; absent = the factory default. */
     testUrl?: string;
     /** Operator-authored rules, rendered ahead of the final MATCH. */
     rules?: MihomoCustomRule[];
+    /** Fallback target for the final MATCH rule (default `'PROXY'`). */
+    matchTarget?: string;
+    /** Offline-managed rule-set providers referenced by RULE-SET rows. */
+    ruleProviders?: MihomoRuleProvider[];
     /** Hand-authored nodes written into the generated config (ADR-0022). */
     manualNodes?: MihomoManualNode[];
     /** Upstream DNS + leak policy written into the generated config. */
-    dns?: {
-      viaProxy?: boolean;
-      nameservers?: string[];
-    };
+    dns?: MihomoDnsConfig;
   };
 }
 
@@ -274,14 +274,14 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
   );
 };
 
-/** Header of one `.sub-card` block on the general tab: icon + label, so every
+/** Header of one `.sub-card` block on a proxy core tab: icon + label, so every
  *  section reads at the same weight instead of the old flat run of fields. */
 export const sectionTitle: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
   fontSize: 'var(--text-md)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
 };
 
 /** Backend mihomo codes → localized copy. The sidecar/binary layers speak
@@ -301,6 +301,19 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
   'geo-missing': 'proxy.errGeoMissing',
   'geo-download-failed': 'proxy.errGeoDownload',
   'geo-download-too-large': 'proxy.errGeoDownload',
+  'ruleset-missing': 'proxy.errRuleSetMissing',
+  'ruleset-in-use': 'proxy.errRuleSetInUse',
+  'ruleset-download-failed': 'proxy.errRuleSetDownload',
+  'ruleset-download-too-large': 'proxy.errRuleSetDownload',
+  'ruleset-invalid-content': 'proxy.errRuleSetInvalidContent',
+  'dns-country-required': 'proxy.dnsDirectCountryRequired',
+  // Endpoint names must share the mihomo group-name charset so a route target
+  // survives a mode switch (ADR-0022 amendment 2026-12-28).
+  'endpoint-name-invalid': 'proxy.endpointNameInvalid',
+  'group-empty': 'proxy.errGroupEmpty',
+  'group-cycle': 'proxy.errGroupCycle',
+  'group-mixed-subscription': 'proxy.errGroupMixedSub',
+  'group-invalid': 'proxy.errGroupInvalid',
   'binary-missing': 'proxy.errBinaryMissing',
   'spawn-failed': 'proxy.errStart',
   'reload-failed': 'proxy.errReload',
@@ -329,8 +342,29 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
   'no-node': 'proxy.nodeNone',
 };
 
+/** Localized copy for a thrown error or failed result that speaks a mapped
+ *  backend code (`code` from save-config 400s, `reasonCode` from OcApiError),
+ *  or undefined when no key covers it — callers then show the raw message.
+ *  Both egress modes and the core panel share this so the console never leaks
+ *  the backend's English diagnostics. */
+export function coreErrorText(
+  err: { code?: unknown; reasonCode?: unknown } | null | undefined,
+  t: (key: string) => string,
+): string | undefined {
+  const code = typeof err?.code === 'string' ? err.code : typeof err?.reasonCode === 'string' ? err.reasonCode : undefined;
+  const key = code ? CORE_ERROR_KEYS[code] : undefined;
+  return key ? t(key) : undefined;
+}
+
 /** Stable filter key for a node origin: subscriptions are keyed by their id,
  *  manual/built-in rows by their kind. */
 export function nodeSourceKey(source: MihomoNodeSource): string {
   return source.kind === 'subscription' ? `sub:${source.id ?? ''}` : source.kind;
 }
+
+/** Rule-set byte size for provider rows, catalog entries and content pages. */
+export const formatSize = (bytes: number): string => {
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+};

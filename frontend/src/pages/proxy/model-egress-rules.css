@@ -1,0 +1,238 @@
+.model-egress-rules,
+.model-egress-rules__stack,
+.model-egress-rules__step,
+.model-egress-rules__status {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.model-egress-rules {
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+  container-type: inline-size;
+}
+
+/* One viewport-bounded card: header and save footer stay pinned while only
+   the middle rule body scrolls inside the card frame. */
+.model-egress-rules > .card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.model-egress-rules__header {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.model-egress-rules__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 22px 20px;
+  overflow-y: auto;
+}
+
+.model-egress-rules__footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--divider);
+  background: var(--card-bg);
+}
+
+.model-egress-rules__stack {
+  max-width: 760px;
+}
+
+.model-egress-rules__row,
+.model-egress-rules__heading,
+.model-egress-rules__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.model-egress-rules__row {
+  justify-content: space-between;
+}
+
+.model-egress-rules h2,
+.model-egress-rules__heading h3 {
+  margin: 0;
+}
+
+.model-egress-rules__heading h3 {
+  font-size: var(--text-md);
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-20);
+}
+
+.model-egress-rules__heading-link {
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+
+.model-egress-rules__step {
+  min-height: 112px;
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--divider);
+}
+
+.model-egress-rules__status {
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+
+/* The status strip is the page's primary answer, not an annotation: lift its
+   pill, endpoint and labels one step above the muted body notes. */
+.model-egress-rules__status .badge {
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-normal);
+}
+
+.model-egress-rules__status code,
+.model-egress-rules__status .model-egress-rules__note {
+  font-size: var(--text-md);
+}
+
+.model-egress-rules__note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.model-egress-rules__warning {
+  color: var(--accent-amber);
+}
+
+.model-egress-rules__status code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+/* One row per rule: pattern, destination and row actions share a line. The
+   table tracks keep the columns aligned across rows and the header, and an
+   `.input` (including the destination Combobox trigger) fills its cell
+   instead of inflating a flex item onto a second line. */
+.model-egress-rules__table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.model-egress-rules__table {
+  width: 100%;
+  min-width: 480px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.model-egress-rules__table--direct {
+  min-width: 280px;
+}
+
+.model-egress-rules__target-col {
+  width: 200px;
+}
+
+.model-egress-rules__actions-col {
+  width: 104px;
+}
+
+.model-egress-rules__table--direct .model-egress-rules__actions-col {
+  width: 56px;
+}
+
+.model-egress-rules__table th {
+  padding: 0 8px 6px 0;
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-16);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.model-egress-rules__col-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.model-egress-rules__table td {
+  padding: 6px 8px 6px 0;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--divider);
+}
+
+.model-egress-rules__table th:last-child,
+.model-egress-rules__table td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.model-egress-rules__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.model-egress-rules__table td.model-egress-rules__empty {
+  padding: 10px 0;
+  border-bottom: none;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.model-egress-rules__table .input {
+  min-width: 0;
+}
+
+.model-egress-rules__pattern {
+  font-family: var(--font-mono);
+}
+
+.model-egress-rules__row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.model-egress-rules__add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-egress-rules__add--provider {
+  grid-template-columns: minmax(0, 1fr) auto minmax(140px, 220px);
+}
+
+.model-egress-rules__add > * {
+  min-width: 0;
+}
+
+@container (max-width: 560px) {
+  .model-egress-rules__add--provider {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .model-egress-rules__add--provider > [role='combobox'] {
+    grid-column: 1 / -1;
+  }
+}

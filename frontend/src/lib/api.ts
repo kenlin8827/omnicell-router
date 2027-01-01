@@ -1,4 +1,5 @@
 import type { Lang } from '../i18n/types';
+import type { PriceLabel } from './defaults';
 import type { ReasoningEffort } from './effort';
 import type { SelectionStrategy } from './selection';
 
@@ -1003,7 +1004,7 @@ export type PathProbeDns =
 
 /** Egress step: the same decision a live dial makes for this host. */
 export type PathProbeEgress =
-  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'manual' }
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url' }
   | { via: 'direct'; tunBypass: boolean }
   | {
       via: 'blocked';
@@ -2452,7 +2453,7 @@ export interface TierPoolModel {
   outputPrice?: number;
   healthy: boolean;
   weight: number;
-  reason?: { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] };
+  reason?: { admitted: boolean; excludeReason?: string; priceLabel?: string; notes: string[]; tiers: string[] };
 }
 
 export interface TierPoolInfo {
@@ -2464,7 +2465,7 @@ export interface TierPoolsResponse {
   status: string;
   pools: Record<string, TierPoolInfo>;
   membershipModes?: Record<string, 'auto' | 'manual'>;
-  autoVerdicts?: { id: string; admitted: boolean; excludeReason?: string; tiers: string[]; notes: string[] }[];
+  autoVerdicts?: { id: string; admitted: boolean; excludeReason?: string; priceLabel?: string; tiers: string[]; notes: string[] }[];
   /** resolved member lists (post-sanitize) — the routing source of truth */
   members?: Record<string, TierMemberRule[]>;
 }
@@ -2867,7 +2868,7 @@ export interface MihomoStatus {
    *  handle of the gateway. Implied by `managed`. */
   supervised: boolean;
   pid: number | null;
-  mode: 'manual' | 'mihomo';
+  mode: 'url' | 'mihomo';
   /** The outbound master switch (`proxy.enabled`) — not a core-run signal. */
   enabled: boolean;
   /** Whether the core is SUPPOSED to be running. Independent of `mode`: a core
@@ -2892,10 +2893,12 @@ export type MihomoRuleType =
   | 'DOMAIN' | 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD'
   | 'IP-CIDR' | 'IP-CIDR6'
   | 'GEOIP' | 'GEOSITE'
+  | 'RULE-SET'
   | 'DST-PORT' | 'SRC-PORT'
   | 'PROCESS-NAME' | 'PROCESS-PATH';
 
-export type MihomoRuleTarget = 'PROXY' | 'DIRECT' | 'REJECT';
+/** `PROXY` is the main group alias; built-ins and custom group names are also valid. */
+export type MihomoRuleTarget = string;
 
 /** One operator-authored rule, rendered ahead of the final `MATCH` rule. */
 export interface MihomoCustomRule {
@@ -2924,20 +2927,141 @@ export interface MihomoRuleImportResult {
   skipped: { reason: string; count: number }[];
   total: number;
   mappedToProxy: number;
+  /** The source list's own MATCH policy, when it declared one. */
+  matchTarget?: MihomoRuleTarget;
 }
 
 export interface MihomoCustomRulesResult {
   status: 'ok' | 'error';
   rules?: MihomoCustomRule[];
+  matchTarget?: MihomoRuleTarget;
   message?: string;
+}
+
+/** One offline-managed rule-set provider (rendered as `type: file`). */
+export type MihomoRuleProviderBehavior = 'domain' | 'ipcidr' | 'classical';
+export type MihomoRuleProviderFormat = 'mrs' | 'yaml' | 'text';
+export interface MihomoRuleProvider {
+  id: string;
+  name: string;
+  behavior: MihomoRuleProviderBehavior;
+  format: MihomoRuleProviderFormat;
+  url: string;
+  enabled?: boolean;
+}
+
+/** A configured provider joined with its local file state. */
+export interface MihomoRuleProviderFileInfo extends MihomoRuleProvider {
+  enabled: boolean;
+  file: string;
+  exists: boolean;
+  size: number;
+  updatedAt?: number;
+  stale: boolean;
+}
+
+export interface MihomoRuleSetReport {
+  status?: 'ok' | 'error';
+  present: boolean;
+  providers: MihomoRuleProviderFileInfo[];
+}
+
+export interface MihomoRuleCatalogEntry extends MihomoRuleProvider {
+  size?: number;
+  featured?: boolean;
+}
+
+export interface MihomoRuleCatalogMeta {
+  source: 'cache' | 'builtin';
+  total: number;
+  updatedAt?: number;
+  stale: boolean;
+  refreshing: boolean;
+  error?: string;
+}
+
+export interface MihomoRuleCatalogResult {
+  status: 'ok' | 'error';
+  ok?: boolean;
+  catalog: MihomoRuleCatalogEntry[];
+  catalogMeta: MihomoRuleCatalogMeta;
+  error?: string;
+}
+
+export interface MihomoRuleSetContentPage {
+  status?: 'ok';
+  id: string;
+  name: string;
+  behavior: MihomoRuleProviderBehavior;
+  format: MihomoRuleProviderFormat;
+  file: string;
+  size: number;
+  updatedAt: number;
+  total: number;
+  filtered: number;
+  offset: number;
+  limit: number;
+  entries: string[];
+  truncated: boolean;
+}
+
+export interface MihomoRuleProviderSaveResult extends MihomoRuleSetReport {
+  status: 'ok';
+  provider: MihomoRuleProvider;
+  needsSync?: boolean;
+}
+
+export interface MihomoRuleProviderDeleteResult extends MihomoRuleSetReport {
+  status: 'ok';
+  rules?: MihomoCustomRule[];
+}
+
+export interface MihomoRuleSetSyncResult extends MihomoRuleSetReport {
+  type: 'result';
+  status: 'ok' | 'error';
+  ok: boolean;
+  updatedIds?: string[];
+  failures?: Array<{ id: string; code?: string; error?: string }>;
+  code?: string;
+  error?: string;
+  failedId?: string;
+}
+
+export interface MihomoRuleProviderSyncInput {
+  id?: string;
+  route?: MihomoGeoRoute;
+  refresh?: boolean;
+  restart?: boolean;
+  onProgress?: (file: string, downloaded: number, total: number) => void;
+  signal?: AbortSignal;
 }
 
 /** Direct-bypass presets served by the backend, so the row payloads have one
  *  declaration (the seeded LAN baseline and the opted-in CN rows). */
+export interface MihomoRulePresetGroup {
+  rules: MihomoCustomRule[];
+  matchTarget: MihomoRuleTarget;
+  recommendedDnsSplitMode: MihomoDnsSplitMode;
+  recommendedDirectCountry: string;
+}
+
 export interface MihomoRulePresets {
   status: 'ok';
   defaults: MihomoCustomRule[];
   cn: MihomoCustomRule[];
+  blacklist: MihomoRulePresetGroup;
+  whitelist: MihomoRulePresetGroup;
+  region?: MihomoRulePresetGroup & { country: string };
+}
+
+export type MihomoDnsSplitMode = 'off' | 'rules' | 'geo-fallback';
+
+export interface MihomoDnsConfig {
+  viaProxy?: boolean;
+  nameservers?: string[];
+  splitMode?: MihomoDnsSplitMode;
+  directNameservers?: string[];
+  directCountry?: string;
 }
 
 export interface MihomoGeoFileInfo {
@@ -2971,7 +3095,7 @@ export interface MihomoGeoDownloadResult {
   error?: string;
 }
 
-/** mihomo's outbound mode — NOT the gateway's `proxy.mode` (manual vs. core). */
+/** mihomo's outbound mode — NOT the gateway's `proxy.mode` (URL vs. core). */
 export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
 
 export interface MihomoRoutingModeResult {
@@ -3152,6 +3276,34 @@ export interface MihomoRuleRow {
   system?: boolean;
 }
 
+export type MihomoRuleProbeOutcome = 'connected' | 'rejected' | 'timeout' | 'unreachable';
+
+export interface MihomoRuleProbeMatchedRule {
+  index: number;
+  operatorIndex: number | null;
+  type: string;
+  payload: string;
+  proxy: string;
+  system: boolean;
+}
+
+export interface MihomoRuleProbeResult {
+  input: string;
+  host: string;
+  port: number;
+  routingMode: MihomoRoutingMode | null;
+  outcome: MihomoRuleProbeOutcome;
+  reachable: boolean;
+  ms?: number;
+  error?: string;
+  rule: string;
+  rulePayload: string;
+  chains: string[];
+  destinationIP?: string;
+  matchedRule: MihomoRuleProbeMatchedRule | null;
+  verdictSource: 'connections' | 'logs' | 'none';
+}
+
 /** One live connection in the core's `/connections` snapshot. */
 export interface MihomoConnectionInfo {
   id: string;
@@ -3183,23 +3335,63 @@ export interface MihomoDashboardSnapshot {
 }
 
 /** How the running group picks a node: only `select` lets the console choose. */
-export type MihomoGroupType = 'select' | 'url-test' | 'fallback';
+export type MihomoGroupType = 'select' | 'url-test' | 'fallback' | 'load-balance';
+
+/** Strategy for `load-balance` proxy groups. */
+export type MihomoLoadBalanceStrategy = 'consistent-hashing' | 'round-robin';
+
+/** One operator-authored proxy group beyond the main group. */
+export interface MihomoProxyGroupConfig {
+  name: string;
+  type: MihomoGroupType;
+  /** Load-balancing strategy (used only when `type === 'load-balance'`). */
+  strategy?: MihomoLoadBalanceStrategy;
+  /** Manual-node names, nested custom group names (DAG), plus `DIRECT`, `REJECT`,
+   *  and symbolic `PROXY` for `select` groups. */
+  proxies?: string[];
+  /** Whole-subscription provider ids included in this group. */
+  use?: string[];
+  /** Optional Go/mihomo regex filter applied to whole-subscription `use`. */
+  filter?: string;
+  /** Optional Go/mihomo exclude-filter regex applied to whole-subscription `use`. */
+  excludeFilter?: string;
+  /** Individual subscription node names picked into this group, keyed by
+   *  subscription id. Rendered as provider `use` plus an exact-name `filter`. */
+  subscriptionNodes?: Record<string, string[]>;
+}
+
+/** One provider node read from a subscription's cached document. */
+export interface MihomoSubscriptionNode {
+  name: string;
+  /** Protocol type declared by the subscription document, when present. */
+  type?: string;
+}
+
+/** One subscription's cached node catalogue row. */
+export interface MihomoSubscriptionNodes {
+  id: string;
+  name: string;
+  enabled: boolean;
+  nodes: MihomoSubscriptionNode[];
+}
 
 export interface MihomoProxyNode {
   name: string;
   type: string;
   delay: number | null;
   selected: boolean;
-  /** Manual-node id when this row is hand-authored; null for subscription/built-in rows. */
+  /** Manual-node id when this row is hand-authored; null for subscription/built-in/group rows. */
   manualId: string | null;
   /** One origin per row: filter key and label source. */
   source: MihomoNodeSource;
+  /** Live active member name when this row is a nested proxy group. */
+  now?: string | null;
 }
 
 /** Where one node row came from: the subscription that contributed it, the
- *  operator's manual list, or mihomo itself (DIRECT/REJECT/PASS). */
+ *  operator's manual list, a nested proxy group, or mihomo itself (DIRECT/REJECT/PASS). */
 export interface MihomoNodeSource {
-  kind: 'subscription' | 'manual' | 'builtin';
+  kind: 'subscription' | 'manual' | 'group' | 'builtin';
   /** Subscription id for `subscription`; the manual node id for `manual`. */
   id: string | null;
 }
@@ -5842,7 +6034,7 @@ export const api = {
     return body?.config ?? body;
   },
 
-  async saveConfig(config: any): Promise<{ status: string; message: string }> {
+  async saveConfig(config: any): Promise<{ status: string; message: string; proxy?: unknown }> {
     const res = await fetch('/api/admin/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5850,7 +6042,9 @@ export const api = {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `HTTP ${res.status}`);
+      const error = new Error(err.message || `HTTP ${res.status}`) as Error & { code?: string };
+      if (typeof err.code === 'string') error.code = err.code;
+      throw error;
     }
     return res.json();
   },
@@ -5895,6 +6089,21 @@ export const api = {
     return (body?.rules ?? []) as MihomoRuleRow[];
   },
 
+  async probeMihomoRule(target: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<MihomoRuleProbeResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/rules/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: opts?.signal,
+      body: JSON.stringify({
+        target,
+        ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleProbeResult;
+  },
+
   async setMihomoRoutingMode(mode: MihomoRoutingMode): Promise<MihomoRoutingModeResult> {
     const res = await fetch('/api/admin/proxy/mihomo/routing-mode', {
       method: 'POST',
@@ -5919,23 +6128,156 @@ export const api = {
   },
 
   /** Writes the whole ordered rule list and lets the core pick it up. */
-  async setMihomoCustomRules(rules: MihomoCustomRule[]): Promise<MihomoCustomRulesResult> {
+  async setMihomoCustomRules(rules: MihomoCustomRule[], matchTarget?: MihomoRuleTarget): Promise<MihomoCustomRulesResult> {
     const res = await fetch('/api/admin/proxy/mihomo/rules', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules }),
+      body: JSON.stringify({ rules, ...(matchTarget !== undefined ? { matchTarget } : {}) }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw mihomoError(body, res.status);
     return body as MihomoCustomRulesResult;
   },
 
-  /** The LAN baseline and the opt-in CN direct rows. */
-  async getMihomoRulePresets(): Promise<MihomoRulePresets> {
-    const res = await fetch('/api/admin/proxy/mihomo/rules/presets');
+  /** The LAN baseline, the opt-in CN direct rows and the split presets. */
+  async getMihomoRulePresets(country?: string): Promise<MihomoRulePresets> {
+    const query = country && /^[A-Za-z]{2}$/.test(country) ? `?country=${encodeURIComponent(country.toUpperCase())}` : '';
+    const res = await fetch(`/api/admin/proxy/mihomo/rules/presets${query}`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw mihomoError(body, res.status);
     return body as MihomoRulePresets;
+  },
+
+  async getMihomoRuleProviders(): Promise<MihomoRuleSetReport & { status: 'ok'; catalog: MihomoRuleCatalogEntry[]; catalogMeta: MihomoRuleCatalogMeta }> {
+    const res = await fetch('/api/admin/proxy/mihomo/rule-providers');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body;
+  },
+
+  async getMihomoRuleProviderCatalog(): Promise<MihomoRuleCatalogResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/rule-providers/catalog');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleCatalogResult;
+  },
+
+  async refreshMihomoRuleProviderCatalog(route: MihomoGeoRoute = 'machine'): Promise<MihomoRuleCatalogResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/rule-providers/catalog/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ route }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleCatalogResult;
+  },
+
+  async getMihomoRuleProviderCatalogContent(
+    id: string,
+    opts: { route?: MihomoGeoRoute; q?: string; offset?: number; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<MihomoRuleSetContentPage> {
+    const params = new URLSearchParams();
+    if (opts.route) params.set('route', opts.route);
+    if (opts.q) params.set('q', opts.q);
+    if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const res = await fetch(`/api/admin/proxy/mihomo/rule-providers/catalog/${encodeURIComponent(id)}/content${qs ? `?${qs}` : ''}`, {
+      signal: opts.signal,
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleSetContentPage;
+  },
+
+  async getMihomoRuleProviderContent(
+    id: string,
+    opts: { q?: string; offset?: number; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<MihomoRuleSetContentPage> {
+    const params = new URLSearchParams();
+    if (opts.q) params.set('q', opts.q);
+    if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const res = await fetch(`/api/admin/proxy/mihomo/rule-providers/${encodeURIComponent(id)}/content${qs ? `?${qs}` : ''}`, {
+      signal: opts.signal,
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleSetContentPage;
+  },
+
+  async createMihomoRuleProvider(draft: MihomoRuleProvider): Promise<MihomoRuleProviderSaveResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/rule-providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(draft),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleProviderSaveResult;
+  },
+
+  async updateMihomoRuleProvider(id: string, draft: Omit<MihomoRuleProvider, 'id'>): Promise<MihomoRuleProviderSaveResult> {
+    const res = await fetch(`/api/admin/proxy/mihomo/rule-providers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...draft, id }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleProviderSaveResult;
+  },
+
+  async deleteMihomoRuleProvider(id: string, force = false): Promise<MihomoRuleProviderDeleteResult> {
+    const res = await fetch(`/api/admin/proxy/mihomo/rule-providers/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, {
+      method: 'DELETE',
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw mihomoError(body, res.status);
+    return body as MihomoRuleProviderDeleteResult;
+  },
+
+  /**
+   * Download offline rule-set files. NDJSON: `progress` events carry the
+   * provider id and byte counts, then exactly one `result` with the fresh
+   * report. `id` syncs one provider; absent syncs every enabled provider.
+   */
+  async syncMihomoRuleProviders(opts: MihomoRuleProviderSyncInput = {}): Promise<MihomoRuleSetSyncResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/rule-providers/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(opts.id ? { id: opts.id } : {}),
+        ...(opts.route ? { route: opts.route } : {}),
+        ...(opts.refresh ? { refresh: true } : {}),
+        ...(opts.restart ? { restart: true } : {}),
+      }),
+      signal: opts.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.body || !contentType.includes('ndjson')) {
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw mihomoError(body, res.status);
+      return body as MihomoRuleSetSyncResult;
+    }
+    let out: MihomoRuleSetSyncResult | null = null;
+    await readNdjsonLines(res, (line) => {
+      let evt: Record<string, unknown>;
+      try {
+        evt = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return; // A malformed line must not kill the stream — skip it.
+      }
+      if (evt.type === 'progress' && typeof evt.downloaded === 'number') {
+        opts.onProgress?.(typeof evt.file === 'string' ? evt.file : '', evt.downloaded, typeof evt.total === 'number' ? evt.total : 0);
+      } else if (evt.type === 'result') {
+        out = evt as unknown as MihomoRuleSetSyncResult;
+      }
+    });
+    if (!out) throw new Error(`rule-set sync stream ended without a result (HTTP ${res.status})`);
+    return out;
   },
 
   async getMihomoGeo(): Promise<MihomoGeoReport> {
@@ -6081,6 +6423,14 @@ export const api = {
     return res.json();
   },
 
+  /** Cached node identities per subscription, used by the custom-group node
+   *  picker. Reads the core's provider cache; never fetches subscription URLs. */
+  async getMihomoSubscriptionNodes(): Promise<{ status: string; subscriptions: MihomoSubscriptionNodes[] }> {
+    const res = await fetch('/api/admin/proxy/mihomo/subscription-nodes');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
   async addMihomoSubscription(body: { name: string; url: string; interval?: number; proxy?: string; enabled?: boolean }): Promise<{ status: string; subscription?: MihomoSubscription; message?: string }> {
     const res = await fetch('/api/admin/proxy/mihomo/subscriptions', {
       method: 'POST',
@@ -6152,7 +6502,7 @@ export const api = {
     return json;
   },
 
-  async updateMihomoNode(id: string, body: Partial<MihomoManualNode> | { yaml: string }): Promise<{ status: string; node?: MihomoManualNode; nodes?: MihomoManualNode[]; message?: string }> {
+  async updateMihomoNode(id: string, body: Partial<MihomoManualNode> | { yaml: string }): Promise<{ status: string; node?: MihomoManualNode; nodes?: MihomoManualNode[]; groups?: MihomoProxyGroupConfig[]; mainGroupGroups?: string[]; selectedNodes?: Record<string, string>; subscriptions?: MihomoSubscription[]; rules?: MihomoCustomRule[]; matchTarget?: string; message?: string }> {
     const res = await fetch(`/api/admin/proxy/mihomo/nodes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -6163,12 +6513,11 @@ export const api = {
     return json;
   },
 
-  async deleteMihomoNode(id: string): Promise<void> {
+  async deleteMihomoNode(id: string): Promise<{ status?: string; groups?: MihomoProxyGroupConfig[]; mainGroupGroups?: string[]; selectedNodes?: Record<string, string>; subscriptions?: MihomoSubscription[]; rules?: MihomoCustomRule[]; matchTarget?: string }> {
     const res = await fetch(`/api/admin/proxy/mihomo/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      const json = await res.json().catch(() => ({}));
-      throw mihomoError(json, res.status);
-    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return json;
   },
 
   async testMihomoNode(body: { server: string; port: number } | { yaml: string }): Promise<{ status: string; reachable?: boolean; ms?: number; error?: string; message?: string }> {
@@ -6362,6 +6711,8 @@ export const api = {
     return res.json();
   },
 
+  /** Flips one rung's membership mode. Never writes members: a list already on
+   *  disk becomes that rung's manual list, an absent one leaves the rung empty. */
   async setTierMembershipMode(tier: string, mode: 'auto' | 'manual'): Promise<{ status: string; tier: string; membershipMode: 'auto' | 'manual'; membershipModes?: Record<string, 'auto' | 'manual'>; tiers?: unknown }> {
     const res = await fetch('/api/admin/tiers/membership-mode', {
       method: 'POST',
@@ -6915,7 +7266,7 @@ export const api = {
       /** Recency-window cutoff (epoch ms): only sessions active at/after it. */
       activeAfter?: number;
     } = {}
-  ): Promise<{ sessions: SessionRecord[]; total: number }> {
+  ): Promise<{ sessions: SessionRecord[]; total: number; clientFamilies: { id: string; label: string }[] }> {
     const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, hasChildren = false, activeAfter } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
@@ -6935,10 +7286,10 @@ export const api = {
     if (hasChildren) qs.set('hasChildren', '1');
     if (activeAfter) qs.set('activeAfter', String(activeAfter));
     const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
-    if (!res.ok) return { sessions: [], total: 0 };
+    if (!res.ok) return { sessions: [], total: 0, clientFamilies: [] };
     const json = await res.json();
     // /api/admin/sessions responds { object, total, limit?, offset, data }
-    return { sessions: json.data || [], total: json.total || 0 };
+    return { sessions: json.data || [], total: json.total || 0, clientFamilies: json.clientFamilies || [] };
   },
 
   /**
@@ -10322,7 +10673,7 @@ export type ProbeHintCode =
   | 'upstreamError'
   | 'businessRejected'
   | 'endpointNotFound'
-  /** Nothing was dialed: `proxy.includes` demanded the proxy and no endpoint is
+  /** Nothing was dialed: a model rule demanded the proxy and no endpoint is
    *  usable, so the dial was REFUSED (the fix is on the proxy page). */
   | 'egressRefused';
 
@@ -10423,6 +10774,8 @@ export interface OpenCodeModelView {
   disabled?: boolean;
   /** provider-level operator takedown: listed (aggregate) but not routable */
   providerDisabled?: boolean;
+  /** Price label under the saved `tiers.priceLabels` table (backend-computed). */
+  priceLabel?: string;
   source: string;
 }
 
@@ -11853,6 +12206,7 @@ export const opencodeApi = {
     source: string;
     total: number;
     models: OpenCodeModelView[];
+    priceLabels?: PriceLabel[];
   }> {
     const qs = new URLSearchParams();
     if (params?.provider) qs.set('provider', params.provider);

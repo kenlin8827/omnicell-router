@@ -14,7 +14,8 @@ export function routingModeForceTier(
   mode: RoutingMode | undefined,
 ): TierLevel | undefined {
   if (!mode || mode === 'smart' || routerOptions?.forceTier) return undefined;
-  if (model && model !== 'auto' && tierFromVirtualEntry(model) === '') return undefined;
+  const trimmed = model?.trim();
+  if (trimmed && trimmed !== 'auto' && tierFromVirtualEntry(trimmed) === '') return undefined;
   return mode === 'cost' ? 'lite' : 'pro';
 }
 
@@ -139,6 +140,7 @@ export class RouterEngine {
         ? (judgeReasonParams
           ? {
               ...judgeReasonParams,
+              ...(decision.targetTier !== judge?.tier ? { tier: decision.targetTier } : {}),
               ...(judgeCriteriaProfile && judgeCriteriaProfile !== 'balanced'
                 ? { criteriaProfile: judgeCriteriaProfile }
                 : {}),

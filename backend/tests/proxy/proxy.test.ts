@@ -1,7 +1,12 @@
 import { describe, expect, test, beforeEach, beforeAll, afterAll } from 'bun:test';
 import { initProxyConfig, isLoopbackUrl, redactProxyUrl, resolveEgress, resolveProxyUrl, proxiedFetch, directFetch, fetchViaProxy } from '../../src/utils/proxy.js';
 import { setTunDirectProxyUrlForTests, setTunUpstreamProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
+import { sanitizeProxyConfig } from '../../src/config/index.js';
+import { PRIMARY_PROXY_TARGET } from '../../src/config/defaults.js';
 import { ProxyConfig } from '../../src/config/types.js';
+import { parse } from 'yaml';
+import { renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
+import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint, mihomoRouteAuthEntry, mihomoRouteProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 
 describe('isLoopbackUrl', () => {
   test('matches loopback hosts', () => {
@@ -17,6 +22,62 @@ describe('isLoopbackUrl', () => {
     expect(isLoopbackUrl('https://openrouter.ai/api/v1/models')).toBe(false);
     expect(isLoopbackUrl('http://192.168.1.10:11434')).toBe(false);
     expect(isLoopbackUrl('not a url')).toBe(false);
+  });
+});
+
+describe('mode-independent primary route', () => {
+  test('the same primary target resolves to the URL primary and the Mihomo main group', () => {
+    const caller = { provider: 'openai', model: 'gpt-test' };
+    const routes = [{ pattern: 'openai/*', endpoint: PRIMARY_PROXY_TARGET }];
+    initProxyConfig({ enabled: true, mode: 'url', endpoints: [
+      { id: 'main', name: 'Office', url: 'http://main:8080', primary: true },
+    ], routes } as ProxyConfig);
+    const url = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(url.mode === 'proxy' && url.url).toBe('http://main:8080');
+    initProxyConfig({ enabled: true, mode: 'mihomo', routes,
+      mihomo: { mixedPort: 7890, controllerPort: 9090, controllerSecret: 'secret', selectedGroup: 'MAIN' },
+    } as ProxyConfig);
+    const core = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(core.mode === 'proxy' && core.url).toBe(mihomoRouteProxyEndpoint(7890, 'secret', 'MAIN').url);
+    const rendered = renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret: 'secret', group: 'MAIN', routeGroups: [PRIMARY_PROXY_TARGET] });
+    const doc = parse(rendered.yaml) as { authentication: string[]; rules: string[] };
+    const credential = mihomoRouteAuthEntry('secret', 'MAIN');
+    expect(doc.authentication).toContain(credential);
+    expect(doc.rules).toContain(`IN-USER,${credential.split(':')[0]},MAIN`);
+  });
+});
+
+describe('mihomo route targets resolve against the RENDERED groups', () => {
+  const caller = { provider: 'openai', model: 'gpt-test' };
+
+  test('an enabled custom group authenticates as that group', () => {
+    initProxyConfig({
+      enabled: true,
+      mode: 'mihomo',
+      routes: [{ pattern: 'openai/*', endpoint: 'Live' }],
+      mihomo: {
+        mixedPort: 7890, controllerPort: 9090, controllerSecret: 'secret', selectedGroup: 'MAIN',
+        subscriptions: [{ id: 'sub-on', name: 'On', url: 'https://example.com/on' }],
+        groups: [{ name: 'Live', type: 'select', use: ['sub-on'] }],
+      },
+    } as ProxyConfig);
+    const verdict = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(verdict.mode === 'proxy' && verdict.url).toBe(mihomoRouteProxyEndpoint(7890, 'secret', 'Live').url);
+  });
+
+  test('a group whose providers all come from disabled subscriptions is pruned by the renderer, so the route falls back to the mixed port', () => {
+    initProxyConfig({
+      enabled: true,
+      mode: 'mihomo',
+      routes: [{ pattern: 'openai/*', endpoint: 'Pruned' }],
+      mihomo: {
+        mixedPort: 7890, controllerPort: 9090, controllerSecret: 'secret', selectedGroup: 'MAIN',
+        subscriptions: [{ id: 'sub-off', name: 'Off', url: 'https://example.com/off', enabled: false }],
+        groups: [{ name: 'Pruned', type: 'select', use: ['sub-off'] }],
+      },
+    } as ProxyConfig);
+    const verdict = resolveEgress('https://api.openai.com/v1/x', caller);
+    expect(verdict.mode === 'proxy' && verdict.url).toBe(mihomoMixedProxyEndpoint(7890, 'secret').url);
   });
 });
 
@@ -438,5 +499,316 @@ describe('proxiedFetch against an authenticated mock proxy', () => {
     initProxyConfig({ enabled: true, url: `http://alice:secret@127.0.0.1:${listener.port}`, includes: ['*'] } as ProxyConfig);
     await proxiedFetch('https://192.0.2.1:9/x', { signal: AbortSignal.timeout(4000) }, { provider: 'fixture', model: 'm' }).catch(() => undefined);
     expect(seen.some(s => s.firstLine.startsWith('CONNECT') && s.auth === EXPECTED)).toBe(true);
+  });
+});
+
+// ADR-0022 amendment 2026-12-28: manual multi-endpoint + per-model routes.
+// These are pure resolver/sanitizer unit tests — no network. The config domain
+// is independent of mihomo (endpoints/routes never feed the core config), and
+// each endpoint carries its own credentials in the URL userinfo.
+describe('proxy.endpoints / proxy.routes (ADR-0022 amendment)', () => {
+  beforeEach(() => initProxyConfig(undefined));
+  const anthropic = { provider: 'anthropic', model: 'claude-opus-4' };
+  const openai = { provider: 'openai', model: 'gpt-4o' };
+
+  describe('sanitizeEndpoints', () => {
+    test('absent/empty/junk → undefined so legacy proxy.url round-trips', () => {
+      expect(sanitizeProxyConfig({ enabled: true, url: 'http://p:8080' }).endpoints).toBeUndefined();
+      expect(sanitizeProxyConfig({ enabled: true, endpoints: [] }).endpoints).toBeUndefined();
+      expect(sanitizeProxyConfig({ enabled: true, endpoints: [{ id: 'bad id!', name: 'x', url: 'http://p' }] }).endpoints).toBeUndefined();
+    });
+
+    test('drops duplicate ids, duplicate names and bad-scheme urls', () => {
+      const out = sanitizeProxyConfig({
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://a:8080' },
+          { id: 'a', name: 'dup-id', url: 'http://b:8080' }, // dup id → drop
+          { id: 'c', name: 'alpha', url: 'http://c:8080' }, // dup name → drop
+          { id: 'd', name: 'delta', url: 'ftp://d:21' },     // bad scheme → drop
+          { id: 'e', name: 'echo', url: 'socks5://e:1080' },
+        ],
+      }).endpoints!;
+      expect(out.map((e) => e.name)).toEqual(['alpha', 'echo']);
+    });
+
+    // Shared namespace (ADR-0022 amendment): `proxy.routes[].endpoint` is one
+    // token across modes, so one name — any case — must never name two rows.
+    test('name dedupe is case-insensitive: one token can never name two endpoints', () => {
+      const out = sanitizeProxyConfig({
+        endpoints: [
+          { id: 'a', name: 'Tokyo', url: 'http://a:8080' },
+          { id: 'b', name: 'tokyo', url: 'http://b:8080' },   // same token, other case → drop
+          { id: 'c', name: 'TOKYO', url: 'http://c:8080' },   // ditto
+          { id: 'd', name: 'Tokyo-2', url: 'http://d:8080' }, // distinct token → keep
+        ],
+      }).endpoints!;
+      expect(out.map((e) => e.name)).toEqual(['Tokyo', 'Tokyo-2']);
+    });
+
+    // The charset is a WRITE gate (console routes). Loading a config that
+    // already has a free-form name on disk must stay a no-op, otherwise an
+    // operator's existing rows would silently vanish on the next read.
+    test('legacy out-of-charset names survive a load untouched (grandfathered)', () => {
+      const out = sanitizeProxyConfig({
+        endpoints: [
+          { id: 'a', name: '东京出口', url: 'http://a:8080' },
+          { id: 'b', name: 'Bad Name!', url: 'http://b:8080' },
+        ],
+      }).endpoints!;
+      expect(out.map((e) => e.name)).toEqual(['东京出口', 'Bad Name!']);
+      expect(out.filter((e) => e.primary).map((e) => e.name)).toEqual(['东京出口']);
+    });
+
+    test('exactly one primary: first marked wins; if none marked, first row', () => {
+      const firstMarked = sanitizeProxyConfig({
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://a:8080', primary: true },
+          { id: 'b', name: 'beta', url: 'http://b:8080', primary: true },
+        ],
+      }).endpoints!;
+      expect(firstMarked.filter((e) => e.primary).map((e) => e.name)).toEqual(['alpha']);
+
+      const noneMarked = sanitizeProxyConfig({
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://a:8080' },
+          { id: 'b', name: 'beta', url: 'http://b:8080' },
+        ],
+      }).endpoints!;
+      expect(noneMarked.filter((e) => e.primary).map((e) => e.name)).toEqual(['alpha']);
+    });
+  });
+
+  describe('model rule conversion', () => {
+    test('drops invalid routes and preserves effective route order', () => {
+      expect(sanitizeProxyConfig({ routes: [] }).modelRules).toEqual([]);
+      const out = sanitizeProxyConfig({
+        routes: [
+          { pattern: 'anthropic/*', endpoint: 'alpha' },
+          { pattern: '', endpoint: 'beta' },
+          { pattern: 'openai/*', endpoint: '' },
+          { pattern: 'anthropic/*', endpoint: 'alpha' }, // dup → drop
+          { pattern: 'anthropic/*', endpoint: 'beta' },  // same pattern, diff endpoint → keep
+        ],
+      }).modelRules!;
+      expect(out).toEqual([
+        { pattern: 'anthropic/*', egress: 'proxy', endpoint: 'alpha' },
+        { pattern: 'anthropic/*', egress: 'proxy', endpoint: 'beta' },
+      ]);
+    });
+  });
+
+  describe('resolveEgress with endpoints + routes', () => {
+    const endpoints = (cfg: ProxyConfig) => initProxyConfig(cfg);
+
+    test('a plain include resolves to the primary endpoint (endpoints supersede proxy.url)', () => {
+      endpoints({
+        enabled: true,
+        url: 'http://legacy:8080',
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://alpha:8080', primary: true },
+          { id: 'b', name: 'beta', url: 'http://beta:8080' },
+        ],
+        includes: ['anthropic/*'],
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.anthropic.com/v1/x', anthropic)).toEqual({
+        mode: 'proxy', url: 'http://alpha:8080', origin: 'http://alpha:8080', reason: 'include',
+      });
+    });
+
+    test('a route hit authorizes the proxy AND refines to the NAMED endpoint', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://alpha:8080', primary: true },
+          { id: 'b', name: 'beta', url: 'socks5://beta:1080' },
+        ],
+        routes: [{ pattern: 'openai/*', endpoint: 'beta' }],
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'proxy', url: 'socks5://beta:1080', origin: 'socks5://beta:1080', reason: 'include',
+      });
+    });
+
+    // Route-target matching is case-insensitive in url mode too, mirroring
+    // `mihomoGroupEndpoint`, so the same route token means the same thing in
+    // both modes (shared namespace, ADR-0022 amendment).
+    test('a route target matches its endpoint name case-INSENSITIVELY', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [
+          { id: 'a', name: 'Alpha', url: 'http://alpha:8080', primary: true },
+          { id: 'b', name: 'Beta-One', url: 'http://beta:8080' },
+        ],
+        routes: [{ pattern: 'openai/*', endpoint: 'BETA-ONE' }],
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'proxy', url: 'http://beta:8080', origin: 'http://beta:8080', reason: 'include',
+      });
+    });
+
+    test('a grandfathered CJK endpoint name still resolves at dial time', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [
+          { id: 'a', name: '东京出口', url: 'http://tokyo:8080', primary: true },
+        ],
+        routes: [{ pattern: 'openai/*', endpoint: '东京出口' }],
+      } as unknown as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'proxy', url: 'http://tokyo:8080', origin: 'http://tokyo:8080', reason: 'include',
+      });
+    });
+
+    test('a route hit counts as an include-match even when includes is empty', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [{ id: 'a', name: 'alpha', url: 'http://alpha:8080', primary: true }],
+        routes: [{ pattern: 'openai/*', endpoint: 'alpha' }],
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai).mode).toBe('proxy');
+      // a non-matching caller is unlisted (routes is the only list)
+      expect(resolveEgress('https://api.anthropic.com/v1/x', anthropic)).toEqual({ mode: 'direct', reason: 'unlisted' });
+    });
+
+    test('a route with a dangling endpoint name falls back to the primary', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [{ id: 'a', name: 'alpha', url: 'http://alpha:8080', primary: true }],
+        routes: [{ pattern: 'openai/*', endpoint: 'ghost' }], // no such endpoint
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'proxy', url: 'http://alpha:8080', origin: 'http://alpha:8080', reason: 'include',
+      });
+    });
+
+    test('excludes win over a route (route never overrides a force-direct)', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [{ id: 'a', name: 'alpha', url: 'http://alpha:8080', primary: true }],
+        routes: [{ pattern: 'openai/*', endpoint: 'alpha' }],
+        excludes: ['openai/*'],
+      } as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({ mode: 'direct', reason: 'exclude' });
+    });
+
+    test('per-endpoint credentials survive into the verdict url, origin stays clean', () => {
+      endpoints({
+        enabled: true,
+        endpoints: [
+          { id: 'a', name: 'alpha', url: 'http://alice:pw-a@alpha:8080', primary: true },
+          { id: 'b', name: 'beta', url: 'socks5://bob:pw-b@beta:1080' },
+        ],
+        includes: ['anthropic/*'],
+        routes: [{ pattern: 'openai/*', endpoint: 'beta' }],
+      } as ProxyConfig);
+      const v = resolveEgress('https://api.openai.com/v1/x', openai);
+      expect(v.mode).toBe('proxy');
+      if (v.mode !== 'proxy') throw new Error('unreachable');
+      expect(v.url).toBe('socks5://bob:pw-b@beta:1080'); // credential reaches the dialer
+      expect(v.origin).toBe('socks5://beta:1080');         // display form strips userinfo
+      // primary endpoint keeps its OWN credential distinct
+      const p = resolveEgress('https://api.anthropic.com/v1/x', anthropic);
+      if (p.mode !== 'proxy') throw new Error('unreachable');
+      expect(p.url).toBe('http://alice:pw-a@alpha:8080');
+    });
+  });
+
+  describe('mihomo-mode route targets ride the mixed port with per-group credentials', () => {
+    const secret = 'controller-secret-value';
+    const mihomo = {
+      enabled: true,
+      mixedPort: 7890,
+      controllerPort: 9090,
+      controllerSecret: secret,
+      selectedGroup: 'MAIN',
+      // A renderable group: the renderer prunes an empty group, and the route
+      // resolver follows the rendered set (shared `resolveRenderableGroups`).
+      groups: [{ name: 'Asia', type: 'select', proxies: ['DIRECT'] }],
+    };
+    const mihomoCfg = {
+      enabled: true,
+      mode: 'mihomo',
+      mihomo,
+      routes: [
+        { pattern: 'openai/*', endpoint: 'asia' },
+        { pattern: 'anthropic/*', endpoint: 'PROXY' },
+      ],
+    } as unknown as ProxyConfig;
+
+    test('a custom group name resolves case-insensitively to the per-group route credential', () => {
+      initProxyConfig(mihomoCfg);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'proxy',
+        url: mihomoRouteProxyEndpoint(7890, secret, 'Asia').url,
+        origin: 'http://127.0.0.1:7890',
+        reason: 'include',
+      });
+    });
+
+    test('the same Unicode route target resolves in both modes', () => {
+      const name = '🇯🇵 东京 / Japan #1';
+      const routes = [{ pattern: 'openai/*', endpoint: name }];
+      initProxyConfig({ enabled: true, mode: 'url', endpoints: [
+        { id: 'tokyo', name, url: 'http://127.0.0.1:8080', primary: true },
+      ], routes } as ProxyConfig);
+      const urlMode = resolveEgress('https://api.openai.com/v1/x', openai);
+      expect(urlMode.mode === 'proxy' && urlMode.url).toBe('http://127.0.0.1:8080');
+      initProxyConfig({ ...mihomoCfg, mihomo: { ...mihomo, groups: [{ name, type: 'select', proxies: ['DIRECT'] }] }, routes } as unknown as ProxyConfig);
+      const coreMode = resolveEgress('https://api.openai.com/v1/x', openai);
+      expect(coreMode.mode === 'proxy' && coreMode.url).toBe(mihomoRouteProxyEndpoint(7890, secret, name).url);
+    });
+
+    test('symbolic PROXY and the main group name both ride the main-group route user', () => {
+      const expected = `http://${mihomoRouteAuthEntry(secret, 'MAIN')}@127.0.0.1:7890`;
+      initProxyConfig(mihomoCfg);
+      const symbolic = resolveEgress('https://api.anthropic.com/v1/x', anthropic);
+      expect(symbolic.mode === 'proxy' && symbolic.url).toBe(expected);
+      initProxyConfig({ ...mihomoCfg, routes: [{ pattern: 'anthropic/*', endpoint: 'main' }] } as unknown as ProxyConfig);
+      const byName = resolveEgress('https://api.anthropic.com/v1/x', anthropic);
+      expect(byName.mode === 'proxy' && byName.url).toBe(expected);
+    });
+
+    test('a plain include keeps the base mixed credential; a dangling group falls back to it too', () => {
+      initProxyConfig({
+        ...mihomoCfg,
+        includes: ['anthropic/*'],
+        routes: [{ pattern: 'openai/*', endpoint: 'GONE' }],
+      } as unknown as ProxyConfig);
+      const base = `http://${mihomoMixedAuthEntry(secret)}@127.0.0.1:7890`;
+      const plain = resolveEgress('https://api.anthropic.com/v1/x', anthropic);
+      expect(plain.mode === 'proxy' && plain.url).toBe(base);
+      const dangling = resolveEgress('https://api.openai.com/v1/x', openai);
+      expect(dangling.mode === 'proxy' && dangling.url).toBe(base);
+    });
+
+    test('renderer and resolver derive the same credential from the same secret + group', () => {
+      // Credential parity: the verdict's userinfo must be an authentication
+      // entry the generated core config actually declares for that group.
+      const rendered = renderMihomoConfig({
+        mixedPort: 7890,
+        controllerPort: 9090,
+        secret,
+        group: 'MAIN',
+        manualNodes: [{ id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' }],
+        groups: [{ name: 'Asia', type: 'select', proxies: ['HK'] }],
+        routeGroups: ['asia', 'PROXY'],
+      });
+      const doc = parse(rendered.yaml) as { authentication: string[]; rules: string[] };
+      initProxyConfig(mihomoCfg);
+      for (const [target, caller] of [['Asia', openai], ['MAIN', anthropic]] as const) {
+        const v = resolveEgress(`https://api.${caller.provider}.com/v1/x`, caller);
+        if (v.mode !== 'proxy') throw new Error('expected a proxy verdict');
+        const cred = v.url.slice('http://'.length, v.url.lastIndexOf('@'));
+        expect(doc.authentication).toContain(cred);
+        expect(doc.rules).toContain(`IN-USER,${cred.split(':')[0]},${target}`);
+      }
+    });
+
+    test('an unusable mixed port refuses the dial instead of silently going direct', () => {
+      initProxyConfig({ ...mihomoCfg, mihomo: { ...mihomo, mixedPort: 9090 } } as unknown as ProxyConfig);
+      expect(resolveEgress('https://api.openai.com/v1/x', openai)).toEqual({
+        mode: 'direct', reason: 'no-endpoint', wantsProxy: true,
+      });
+    });
   });
 });

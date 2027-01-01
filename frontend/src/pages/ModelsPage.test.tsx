@@ -112,3 +112,52 @@ describe('ModelsPage capability filter', () => {
     expect(screen.getByText('m-a')).toBeTruthy();
   });
 });
+
+describe('ModelsPage price labels', () => {
+  it('renders the backend-matched label using the saved label table name', async () => {
+    listModels.mockResolvedValueOnce({
+      status: 'ok',
+      source: 'ocr-catalog',
+      total: 1,
+      models: [{ ...undeclaredModel('m-a'), priceLabel: 'budget' }],
+      priceLabels: [{ id: 'budget', name: 'Budget', maxInput: 0.5 }],
+    });
+    renderPage();
+    const badge = await screen.findByTestId('model-price-label');
+    expect(badge.textContent).toBe('Budget');
+    // The label classifies the prices, so it lives in the output cell (5th column), not on the name line.
+    expect(badge.closest('tr')!.querySelectorAll('td')[4]!.contains(badge)).toBe(true);
+  });
+
+  it('keeps the label out of the card title, next to the output price', async () => {
+    localStorage.setItem('models.view.v1', 'card');
+    listModels.mockResolvedValueOnce({
+      status: 'ok',
+      source: 'ocr-catalog',
+      total: 1,
+      models: [{ ...undeclaredModel('m-a'), priceLabel: 'budget' }],
+      priceLabels: [{ id: 'budget', name: 'Budget', maxInput: 0.5 }],
+    });
+    renderPage();
+    const badge = await screen.findByTestId('model-price-label');
+    // Third metric cell (context / input / output). In the title a long name pushed
+    // the label onto a line of its own.
+    expect(badge.closest('.model-card-metrics')!.children[2]!.contains(badge)).toBe(true);
+  });
+
+  it('filters by price label from the URL', async () => {
+    listModels.mockResolvedValueOnce({
+      status: 'ok',
+      source: 'ocr-catalog',
+      total: 2,
+      models: [
+        { ...undeclaredModel('m-a'), priceLabel: 'budget' },
+        { ...undeclaredModel('m-b'), priceLabel: 'unknown' },
+      ],
+      priceLabels: [{ id: 'budget', name: 'Budget', maxInput: 0.5 }],
+    });
+    renderPage('?priceLabel=unknown');
+    await waitFor(() => expect(screen.getByText('m-b')).toBeTruthy());
+    expect(screen.queryByText('m-a')).toBeNull();
+  });
+});

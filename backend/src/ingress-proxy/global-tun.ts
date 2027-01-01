@@ -19,7 +19,7 @@ import { renameWithRetry } from '../utils/atomic-write.js';
 import { resolveMihomoBinary } from '../egress-proxy/mihomo-binary.js';
 import { canRequestElevation } from '../egress-proxy/core-elevation.js';
 import { findWintunDll } from '../egress-proxy/wintun-driver.js';
-import { mihomoDirectProxyEndpoint, mihomoDirectSocksEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { mihomoDirectProxyEndpoint, mihomoDirectSocksEndpoint, mihomoTunUpstreamEndpoint } from '../egress-proxy/mihomo-auth.js';
 import { MihomoClient } from '../egress-proxy/mihomo-client.js';
 import { ingressProxyDataPath } from './data-dir.js';
 import { osCommandEnv } from '../utils/run-command.js';
@@ -777,30 +777,49 @@ export function activeTunDirectUdpProxyUrl(): string | undefined {
  *  proxy. mihomo, not this process, then dials the remote proxy endpoint. */
 export function activeTunUpstreamProxyUrl(): string | undefined {
   if (upstreamProxyUrlOverride !== undefined) return upstreamProxyUrlOverride ?? undefined;
-  const state = readTunCaptureState();
-  if (!state?.upstreamPort) return undefined;
-  const secret = activeMihomoSecret();
-  if (!secret) return undefined;
-  return mihomoDirectProxyEndpoint(state.upstreamPort, secret).url;
+  const proxy = getRuntimeConfigRef()?.proxy;
+  const endpoints = proxy?.endpoints;
+  const primary = endpoints?.length ? (endpoints.find(item => item.primary) ?? endpoints[0]).url : proxy?.url;
+  return primary ? tunUpstreamEndpointFor(primary, false) : undefined;
 }
 
 export function activeTunUpstreamUdpProxyUrl(): string | undefined {
   if (upstreamUdpProxyUrlOverride !== undefined) return upstreamUdpProxyUrlOverride ?? undefined;
-  const state = readTunCaptureState();
-  if (!state?.upstreamPort) return undefined;
-  const secret = activeMihomoSecret();
-  if (!secret) return undefined;
-  return mihomoDirectSocksEndpoint(state.upstreamPort, secret).url;
+  const proxy = getRuntimeConfigRef()?.proxy;
+  const endpoints = proxy?.endpoints;
+  const primary = endpoints?.length ? (endpoints.find(item => item.primary) ?? endpoints[0]).url : proxy?.url;
+  return primary ? tunUpstreamEndpointFor(primary, true) : undefined;
 }
 
 function upstreamServesProxy(proxyUrl: string): boolean {
   // An explicit test override models a listener for the endpoint under test.
-  // Live state is stricter: the single rendered OCR-UPSTREAM outbound belongs
-  // only to the currently configured manual URL, never an arbitrary proxy.
+  // Live state is stricter: the rendered outbounds belong only to URLs
+  // configured for this core, never an arbitrary endpoint.
   if (upstreamProxyUrlOverride !== undefined) return true;
   const proxy = getRuntimeConfigRef()?.proxy;
   if (proxy?.enabled !== true || proxy.mode === 'mihomo') return false;
-  return (proxy.url || '').trim() === proxyUrl.trim();
+  const target = proxyUrl.trim();
+  return proxy.endpoints?.length
+    ? proxy.endpoints.some(endpoint => endpoint.url.trim() === target)
+    : (proxy.url || '').trim() === target;
+}
+
+function tunUpstreamEndpointFor(proxyUrl: string, udp: boolean): string | undefined {
+  const override = udp ? upstreamUdpProxyUrlOverride : upstreamProxyUrlOverride;
+  if (override !== undefined) return override ?? undefined;
+  const port = readTunCaptureState()?.upstreamPort;
+  const secret = activeMihomoSecret();
+  if (!port || !secret || !upstreamServesProxy(proxyUrl)) return undefined;
+  // Mihomo does not retain the authenticated username on UDP datagrams.
+  // UDP ingress uses the primary endpoint; a separate primary-bound user makes
+  // a change of primary fail authentication until the new config is loaded.
+  if (udp) {
+    const proxy = getRuntimeConfigRef()?.proxy;
+    const endpoints = proxy?.endpoints;
+    const primary = endpoints?.length ? (endpoints.find(item => item.primary) ?? endpoints[0]).url : proxy?.url;
+    if (primary?.trim() !== proxyUrl.trim()) return undefined;
+  }
+  return mihomoTunUpstreamEndpoint(port, secret, proxyUrl, udp);
 }
 
 export type TunProxyEndpoint =
@@ -812,7 +831,7 @@ export type TunProxyEndpoint =
  *  is a refusal, never permission to dial the remote proxy directly. */
 export function resolveTunProxyEndpoint(proxyUrl: string): TunProxyEndpoint {
   if (loopbackProxyUrl(proxyUrl)) return { mode: 'endpoint', url: proxyUrl };
-  const upstream = activeTunUpstreamProxyUrl();
+  const upstream = tunUpstreamEndpointFor(proxyUrl, false);
   if (upstream && upstreamServesProxy(proxyUrl)) return { mode: 'endpoint', url: upstream };
   if (tunCaptureRequiresDirectBypass()) return { mode: 'blocked', reason: 'tun-upstream-unavailable' };
   return { mode: 'endpoint', url: proxyUrl };
@@ -820,7 +839,7 @@ export function resolveTunProxyEndpoint(proxyUrl: string): TunProxyEndpoint {
 
 export function resolveTunUdpProxyEndpoint(proxyUrl: string): TunProxyEndpoint {
   if (loopbackProxyUrl(proxyUrl)) return { mode: 'endpoint', url: proxyUrl };
-  const upstream = activeTunUpstreamUdpProxyUrl();
+  const upstream = tunUpstreamEndpointFor(proxyUrl, true);
   if (upstream && upstreamServesProxy(proxyUrl)) return { mode: 'endpoint', url: upstream };
   if (tunCaptureRequiresDirectBypass()) return { mode: 'blocked', reason: 'tun-upstream-unavailable' };
   return { mode: 'endpoint', url: proxyUrl };

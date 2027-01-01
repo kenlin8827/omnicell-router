@@ -12,6 +12,7 @@
  * routing judge (internal). Keeping one executor means the vendor-error effort
  * calibration below — the subtle part — is tuned once and benefits both.
  */
+import { randomUUID } from 'node:crypto';
 import { ProviderRegistry } from '../../providers/registry.js';
 import type { UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
@@ -168,8 +169,9 @@ function admitDecision(
   registry: ProviderRegistry,
   model: ModelRegistration,
   onAdmitted?: (keyHashPrefix: string | undefined) => void,
+  seed?: string,
 ): string | undefined {
-  const admitted = registry.admitExecution(model, 'judge');
+  const admitted = registry.admitExecution(model, seed ?? randomUUID());
   const credentialPrefix = admitted.keyHashPrefix;
   onAdmitted?.(credentialPrefix);
   return credentialPrefix;
@@ -311,6 +313,7 @@ async function convertViaChatModel(
   signal?: AbortSignal,
   upstreamEventContext?: UpstreamEventContext,
   onAdmitted?: (keyHashPrefix: string | undefined) => void,
+  seed?: string,
 ): Promise<{ response: SystemoneResponse; credentialKeyHashPrefix: string | undefined }> {
   const build = (repair?: { previousOutput: string; reason: string }): CanonicalRequest => {
     const request = buildDecisionRequest(body, model.id, repair);
@@ -329,7 +332,7 @@ async function convertViaChatModel(
   // admission just consumed) and every wire call is one logical attempt. The
   // caller's admission observer fires once, right after the gate admits.
   if (signal?.aborted) throw new ClientAbortedError();
-  const credentialPrefix = admitDecision(registry, model, onAdmitted);
+  const credentialPrefix = admitDecision(registry, model, onAdmitted, seed);
   let response: CanonicalResponse;
   let synth: SystemoneSynthesis;
   try {
@@ -386,6 +389,8 @@ export interface SystemoneDecisionOptions {
    * this subject — never a chain-head guess.
    */
   onAdmitted?: (keyHashPrefix: string | undefined) => void;
+  /** Per-call credential spread seed; defaults to a fresh UUID so multi-credential chains spread evenly. */
+  seed?: string;
 }
 
 /**
@@ -404,7 +409,7 @@ export async function runSystemoneDecision(
   if (primaryWireOf(model) === 'systemone') {
     // Unified admission: central credential selection + ONE consuming breaker
     // gate, then ONE success/failure accounting record for the logical call.
-    const admitted = registry.admitExecution(model, 'judge');
+    const admitted = registry.admitExecution(model, options?.seed ?? randomUUID());
     const credentialPrefix = admitted.keyHashPrefix;
     options?.onAdmitted?.(credentialPrefix);
     try {
@@ -452,7 +457,8 @@ export async function runSystemoneDecision(
     model,
     options?.signal,
     options?.upstreamEventContext,
-    options?.onAdmitted
+    options?.onAdmitted,
+    options?.seed
   );
   return {
     response: converted.response,

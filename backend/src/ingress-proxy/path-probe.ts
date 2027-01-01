@@ -99,7 +99,7 @@ export type PathProbeDns =
   | { state: 'core-error'; code: 'not-running' | 'dns-timeout' | 'dns-disabled' | 'dns-failed' };
 
 export type PathProbeEgress =
-  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'manual' }
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url' }
   | { via: 'direct'; tunBypass: boolean }
   | {
       via: 'blocked';
@@ -205,7 +205,7 @@ function buildEgress(
     return {
       via: 'proxy',
       proxy: sanitizeProxyAddress(dial.url),
-      proxyMode: proxyMode === 'mihomo' ? 'mihomo' : 'manual',
+      proxyMode: proxyMode === 'mihomo' ? 'mihomo' : 'url',
     };
   }
   if (dial.via === 'direct') return { via: 'direct', tunBypass: Boolean(dial.bypassUrl) };

@@ -61,7 +61,8 @@ import { migrationV22ToV23, SECTION_MOVES_V23 } from './migrations/v22-to-v23.js
 import { migrationV23ToV24, SECTION_MOVES_V24 } from './migrations/v23-to-v24.js';
 import { migrationV24ToV25, SECTION_MOVES_V25 } from './migrations/v24-to-v25.js';
 import { migrationV25ToV26, SECTION_MOVES_V26 } from './migrations/v25-to-v26.js';
-import { migrationV26ToV27, SECTION_MOVES_V27, type DiskConfigV27 } from './migrations/v26-to-v27.js';
+import { migrationV26ToV27, SECTION_MOVES_V27 } from './migrations/v26-to-v27.js';
+import { migrationV27ToV28, SECTION_MOVES_V28, type DiskConfigV28 } from './migrations/v27-to-v28.js';
 import {
   getPath,
   setPath,
@@ -72,16 +73,16 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV27;
+export type DiskConfig = DiskConfigV28;
 
 /**
  * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
  * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V27;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V28;
 
 /**
  * Per-version layout tables, indexed by the version they describe (v0 has
@@ -122,7 +123,42 @@ const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> =
   SECTION_MOVES_V25,
   SECTION_MOVES_V26,
   SECTION_MOVES_V27,
+  SECTION_MOVES_V28,
 ];
+
+/**
+ * True when every value a v28 mihomo section carries is expressible in the
+ * v27 reader (ADR-0016 amendment 2026-12-29). A v27 build drops `groups`,
+ * `mainGroupGroups`, `ruleProviders` and `matchTarget`, collapses
+ * `groupType: 'load-balance'` to `select`, drops `RULE-SET` rules, rewrites an
+ * unknown rule target to `PROXY`, and ignores DNS `splitMode` / `directCountry`
+ * — each of those silently changes the egress, so such a config gets no v27
+ * shadow.
+ */
+function mihomoExpressibleInV27(mihomo: Record<string, unknown>): boolean {
+  const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
+  if (nonempty(mihomo.groups) || nonempty(mihomo.mainGroupGroups) || nonempty(mihomo.ruleProviders)) return false;
+  if (mihomo.groupType === 'load-balance') return false;
+  if (typeof mihomo.matchTarget === 'string' && mihomo.matchTarget.trim() && mihomo.matchTarget.trim() !== 'PROXY') return false;
+  const rules = Array.isArray(mihomo.rules) ? mihomo.rules : [];
+  for (const rule of rules) {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) continue;
+    const row = rule as Record<string, unknown>;
+    const type = typeof row.type === 'string' ? row.type.trim().toUpperCase() : '';
+    if (type === 'RULE-SET') return false;
+    const target = typeof row.target === 'string' ? row.target.trim() : '';
+    if (target && target !== 'PROXY' && target !== 'DIRECT' && target !== 'REJECT') return false;
+  }
+  const dns = mihomo.dns;
+  if (dns && typeof dns === 'object' && !Array.isArray(dns)) {
+    const d = dns as Record<string, unknown>;
+    const splitMode = typeof d.splitMode === 'string' ? d.splitMode.trim() : '';
+    if (splitMode && splitMode !== 'off') return false;
+    const directCountry = typeof d.directCountry === 'string' ? d.directCountry.trim() : '';
+    if (directCountry) return false;
+  }
+  return true;
+}
 
 export interface PreviousVersionProjection {
   version: number;
@@ -144,6 +180,24 @@ export function projectDiskToPreviousVersion(disk: Record<string, unknown>): Pre
   const version = SCHEMA_VERSION - 1;
   const moves = LAYOUT_BY_VERSION[version];
   if (!moves) return null;
+  // v27 cannot express modelRules or named endpoints. Labeling these v27
+  // would make an old build silently pick a different egress.
+  // Keep the real v27 snapshot instead of inventing an inverse migration.
+  const proxy = getPath(disk, 'upstream.proxy');
+  if (version === 27 && proxy && typeof proxy === 'object' && !Array.isArray(proxy)) {
+    const row = proxy as Record<string, unknown>;
+    const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
+    if (nonempty(row.modelRules) || nonempty(row.endpoints) || nonempty(row.routes)) return null;
+    // A current table explicitly overrides old list fields, even if it is
+    // empty. A v27 reader would instead apply those fields.
+    if ('modelRules' in row && (nonempty(row.includes) || nonempty(row.excludes))) return null;
+    const mihomo = row.mihomo;
+    if (mihomo && typeof mihomo === 'object' && !Array.isArray(mihomo)) {
+      const section = mihomo as Record<string, unknown>;
+      if (row.mode === 'url' && section.enabled === true) return null;
+      if (!mihomoExpressibleInV27(section)) return null;
+    }
+  }
   const flat = toRuntimeConfigWith(LATEST_LAYOUT, disk);
   const projected = toDiskConfigWith(moves, flat);
   const projectedDisk: Record<string, unknown> = { schemaVersion: version, ...projected };
@@ -234,6 +288,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV24ToV25,
   migrationV25ToV26,
   migrationV26ToV27,
+  migrationV27ToV28,
 ];
 
 /** Runtime flat config → current-version disk shape. */

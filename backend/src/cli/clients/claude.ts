@@ -92,7 +92,7 @@ export class ClaudeClientAdapter implements ClientAdapter {
       backupExists,
       details,
       modelSlots: [
-        { key: 'main', value: envVal('ANTHROPIC_MODEL'), default: 'auto', description: 'Claude Code startup default — the model every conversation opens with' },
+        { key: 'main', value: envVal('ANTHROPIC_MODEL'), default: 'plus', description: 'Claude Code startup default — the model every conversation opens with' },
         { key: 'haiku', value: envVal('ANTHROPIC_DEFAULT_HAIKU_MODEL'), default: 'lite', description: 'Haiku role — fast, cheap background work (titles, summaries, lookups)' },
         { key: 'sonnet', value: envVal('ANTHROPIC_DEFAULT_SONNET_MODEL'), default: 'plus', description: 'Sonnet role — the balanced everyday workhorse' },
         { key: 'opus', value: envVal('ANTHROPIC_DEFAULT_OPUS_MODEL'), default: 'pro', description: 'Opus role — the deep-reasoning tier for hard tasks' },
@@ -140,7 +140,10 @@ export class ClaudeClientAdapter implements ClientAdapter {
     // ANTHROPIC_DEFAULT_<ROLE>_MODEL (what /model switching sends).
     // The companion *_NAME vars keep the /model menu showing the stock role
     // label ("Opus") instead of the raw pinned model id.
-    // Concrete id → pin via env; 'auto' → clear (the auto policy decides).
+    // Concrete id → pin via env. 'auto' on main is written verbatim: clearing
+    // ANTHROPIC_MODEL hands the startup model to Claude Code's own default
+    // (the Opus alias), not to the gateway's auto router. On role slots 'auto'
+    // still clears (unsets the role override).
     // Slots absent from the record are left untouched (plain `ocr setup` passes none).
     const pinned: string[] = [];
     let hasAutoSlot = false;
@@ -148,7 +151,8 @@ export class ClaudeClientAdapter implements ClientAdapter {
     for (const [slot, { model, name, label }] of Object.entries(slotEnv)) {
       const v = options?.models?.[slot]?.trim();
       if (v === undefined) continue;
-      if (v && v !== 'auto') {
+      if (v === 'auto') hasAutoSlot = true;
+      if (v && (v !== 'auto' || slot === 'main')) {
         data.env[model] = v;
         if (name) data.env[name] = label;
         pinned.push(`${slot}=${v}`);

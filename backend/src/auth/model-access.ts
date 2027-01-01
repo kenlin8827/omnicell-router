@@ -124,12 +124,12 @@ export function isModelAllowedInTiers(
 export function checkRequestedModel(
   requestedModel: string,
   policy: ModelAccessConfig | undefined,
-  comboMembers: (comboId: string) => { id: string; tier?: string }[],
-  variantBase?: (id: string) => { id: string; tier?: string } | undefined,
-  modelTier?: (id: string) => string | undefined
+  comboMembers: (comboId: string) => { id: string; tier?: string; tiers?: readonly (string | undefined)[] }[],
+  variantBase?: (id: string) => { id: string; tier?: string; tiers?: readonly (string | undefined)[] } | undefined,
+  modelTier?: (id: string) => string | readonly (string | undefined)[] | undefined
 ): { ok: true } | { ok: false; denied: string[] } {
   if (!policy) return { ok: true };
-  const requested = requestedModel;
+  const requested = requestedModel.trim();
   if (!requested) return { ok: true };
 
   if (requested === 'auto' || tierFromVirtualEntry(requested) !== '') {
@@ -144,19 +144,30 @@ export function checkRequestedModel(
     return isModelAllowed(requested, policy) ? { ok: true } : { ok: false, denied: [requested] };
   }
 
-  // Variant syntax first — the base id is the physical model that serves.
-  const resolved = variantBase?.(requestedModel);
-  const candidate = resolved ?? { id: requestedModel, tier: modelTier?.(requestedModel) };
+  const allowedEntry = (
+    id: string,
+    tier?: string,
+    tiers?: readonly (string | undefined)[]
+  ): boolean => (tiers && tiers.length > 0 ? isModelAllowedInTiers(id, policy, tiers) : isModelAllowed(id, policy, tier));
 
-  const members = comboMembers(requestedModel);
+  // Variant syntax first — the base id is the physical model that serves.
+  const resolved = variantBase?.(requested);
+  const directTierOrTiers = resolved ? undefined : modelTier?.(requested);
+  const candidate: { id: string; tier?: string; tiers?: readonly (string | undefined)[] } = resolved ?? (
+    Array.isArray(directTierOrTiers)
+      ? { id: requested, tiers: directTierOrTiers }
+      : { id: requested, tier: directTierOrTiers as string | undefined }
+  );
+
+  const members = comboMembers(requested);
   if (members.length > 0) {
-    // Tier-aware: combo members are decided with their tier so that virtual
-    // tier entries in the policy apply to them identically to the pool.
-    const denied = members.filter((m) => !isModelAllowed(m.id, policy, m.tier));
+    // Tier-aware: combo members are decided with their membership set so that
+    // virtual tier entries in the policy apply identically to the pool.
+    const denied = members.filter((m) => !allowedEntry(m.id, m.tier, m.tiers));
     return denied.length === 0 ? { ok: true } : { ok: false, denied: denied.map((m) => m.id) };
   }
 
-  return isModelAllowed(candidate.id, policy, candidate.tier)
+  return allowedEntry(candidate.id, candidate.tier, candidate.tiers)
     ? { ok: true }
     : { ok: false, denied: [candidate.id] };
 }
@@ -191,9 +202,11 @@ export function isAutoEntryUsable(
 
 /** Registry surface the access check resolves indirection through. */
 export interface ModelAccessRegistry {
-  getModel: (id: string) => { tier?: string } | undefined;
+  getModel: (id: string) => { id?: string; tier?: string } | undefined;
   resolveCombo: (comboId: string) => { id: string; tier?: string }[];
   resolveVariantRef: (modelId: string) => { base: { id: string; tier?: string } } | null;
+  tiersOf?: (model: any) => readonly string[];
+  getModelsByUpstreamName?: (bareName: string) => { id: string; tier?: string }[];
 }
 
 /**
@@ -207,15 +220,50 @@ export function checkModelAccess(
   requestedModel: string
 ): { ok: true } | { ok: false; message: string } {
   const policy = getModelAccessPolicy(keyConfig);
+  const trimmed = requestedModel.trim();
+  const tiersFor = (model: { tier?: string }): readonly string[] | undefined => {
+    const tiers = registry.tiersOf?.(model);
+    return tiers && tiers.length > 0 ? tiers : undefined;
+  };
+  let effectiveModel = trimmed;
+  if (
+    policy &&
+    trimmed &&
+    trimmed !== 'auto' &&
+    tierFromVirtualEntry(trimmed) === '' &&
+    !trimmed.includes('/') &&
+    !registry.getModel(trimmed) &&
+    !registry.resolveVariantRef(trimmed) &&
+    registry.resolveCombo(trimmed).length === 0 &&
+    registry.getModelsByUpstreamName
+  ) {
+    const hits = registry.getModelsByUpstreamName(trimmed);
+    if (hits.length > 0) {
+      const allowedHit = hits.find((hit) => {
+        const tiers = tiersFor(hit);
+        return tiers ? isModelAllowedInTiers(hit.id, policy, tiers) : isModelAllowed(hit.id, policy, hit.tier);
+      });
+      effectiveModel = (allowedHit ?? hits[0]!).id;
+    }
+  }
   const verdict = checkRequestedModel(
-    requestedModel,
+    effectiveModel,
     policy,
-    (comboId) => registry.resolveCombo(comboId),
+    (comboId) =>
+      registry.resolveCombo(comboId).map((mem) => ({
+        id: mem.id,
+        tier: mem.tier,
+        tiers: tiersFor(mem),
+      })),
     (id) => {
       const ref = registry.resolveVariantRef(id);
-      return ref ? { id: ref.base.id, tier: ref.base.tier } : undefined;
+      return ref ? { id: ref.base.id, tier: ref.base.tier, tiers: tiersFor(ref.base) } : undefined;
     },
-    (id) => registry.getModel(id)?.tier
+    (id) => {
+      const model = registry.getModel(id);
+      if (!model) return undefined;
+      return tiersFor(model) ?? model.tier;
+    }
   );
   if (verdict.ok) return { ok: true };
   return {

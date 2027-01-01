@@ -33,13 +33,8 @@ export function isBoardTier(value: string | undefined | null): value is BoardTie
 
 export interface PoolLike {
   pool: { id: string }[];
-}
-
-export interface MatrixRow {
-  id: string;
-  /** 1-based chain position in that rung's live pool; absent = not a member. */
-  ranks: Partial<Record<BoardTier, number>>;
-  tiers: BoardTier[];
+  /** Claimed by a rule but kept out of the pool (global denylist). */
+  excluded?: { id: string }[];
 }
 
 export interface AdjacentDiff {
@@ -71,28 +66,28 @@ export function membershipOf(id: string, pools: Partial<Record<BoardTier, PoolLi
   return BOARD_TIERS.filter((tier) => rankInPool(pools[tier], id) !== undefined);
 }
 
-export function matrixRows(
-  modelIds: string[],
-  pools: Partial<Record<BoardTier, PoolLike>>,
-): MatrixRow[] {
-  const seen = new Set<string>();
-  const rows: MatrixRow[] = [];
-  for (const id of modelIds) {
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const ranks: Partial<Record<BoardTier, number>> = {};
-    const tiers: BoardTier[] = [];
-    for (const tier of BOARD_TIERS) {
-      const rank = rankInPool(pools[tier], id);
-      if (rank !== undefined) {
-        ranks[tier] = rank;
-        tiers.push(tier);
-      }
-    }
-    rows.push({ id, ranks, tiers });
-  }
-  rows.sort((a, b) => a.id.localeCompare(b.id));
-  return rows;
+/** How a model's rung membership came to be:
+ *  - `manual` — a `tiers.overrides` entry pins its auto rungs by hand, or it
+ *    only sits in manual rungs' member lists;
+ *  - `auto` — the declared policy put it in at least one auto rung;
+ *  - `unassigned` — no pool claims it. */
+export type AssignmentStatus = 'auto' | 'manual' | 'unassigned';
+
+export function assignmentStatus(
+  memberTiers: readonly BoardTier[],
+  autoTiers: readonly BoardTier[],
+  overridden: boolean,
+): AssignmentStatus {
+  if (overridden) return 'manual';
+  if (memberTiers.some((tier) => autoTiers.includes(tier))) return 'auto';
+  return memberTiers.length > 0 ? 'manual' : 'unassigned';
+}
+
+/** `tiers.overrides` key for a model — ids match case-insensitively (as the
+ *  backend resolves them), so an entry is never silently duplicated or missed. */
+export function overrideKeyOf(overrides: Record<string, unknown>, id: string): string | undefined {
+  const lower = id.toLowerCase();
+  return Object.keys(overrides).find((key) => key.toLowerCase() === lower);
 }
 
 export function adjacentDiff(
@@ -107,25 +102,19 @@ export function adjacentDiff(
   };
 }
 
-export function unpooledIds(
-  modelIds: string[],
-  pools: Partial<Record<BoardTier, PoolLike>>,
-  excludedIds: Iterable<string> = [],
-): string[] {
-  const excluded = new Set(excludedIds);
-  return matrixRows(modelIds, pools)
-    .filter((row) => row.tiers.length === 0 && !excluded.has(row.id))
-    .map((row) => row.id);
-}
-
-export function physicalModelIds(
-  models: { id: string; kind?: string; owned_by?: string }[],
-): string[] {
-  return models
-    .filter((m) => {
-      if (m.kind === 'model') return true;
-      if (m.kind) return false;
-      return Boolean(m.id) && m.owned_by !== 'omnicell-router' && m.id.includes('/');
-    })
-    .map((m) => m.id);
+/** `tiers.overrides` after ticking (`next: true`) or unticking one rung for a
+ *  model on an AUTO rung. `tickedAuto` is every AUTO rung whose live pool
+ *  holds the model right now; the entry becomes exactly those rungs with
+ *  `tier` added or removed, in `BOARD_TIERS` order, keeping an existing key's
+ *  spelling. `[]` is the legal "in no auto rung" pin. */
+export function overridesAfterTick(
+  overrides: Record<string, BoardTier[]>,
+  modelId: string,
+  tier: BoardTier,
+  next: boolean,
+  tickedAuto: readonly BoardTier[],
+): Record<string, BoardTier[]> {
+  const key = overrideKeyOf(overrides, modelId) ?? modelId;
+  const ticked = next ? [...tickedAuto, tier] : tickedAuto.filter((x) => x !== tier);
+  return { ...overrides, [key]: BOARD_TIERS.filter((x) => ticked.includes(x)) };
 }

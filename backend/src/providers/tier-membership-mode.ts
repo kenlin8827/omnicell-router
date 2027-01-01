@@ -4,8 +4,11 @@
  * `manual` keeps the historical contract: `tiers.<tier>.members` is the ONLY
  * pool source for that rung, and a new model does not join until a rule claims
  * it. `auto` ignores that rung's list at routing time and projects a declared,
- * inspectable policy. Disk `members` stay untouched while auto is on;
- * switching a rung back to manual freezes THAT rung's current snapshot.
+ * inspectable policy. Disk `members` stay untouched while auto is on — that
+ * dormant list IS the manual list. Switching a rung back to manual never
+ * writes members: a dormant list on disk (globs, weights, effortMap, combo
+ * refs intact) becomes that rung's manual list verbatim, and a rung with no
+ * saved list stays empty until the membership map ticks models into it.
  *
  * An explicit `tiers: {}` is the operator's "no pools" choice and resolves
  * to manual even when the mode keys are absent. A leftover global
@@ -153,16 +156,28 @@ export function completeTiersForWrite(
   if (isExplicitEmptyTiers(incoming)) return {};
   const next: TiersConfig = { ...materializeTiersForMutation(current) };
   delete next.membershipMode;
+  // Price-label fields (ADR-0003 §2): omitted = keep what is on disk (already
+  // carried by the spread above); explicit null = reset to the factory preset.
+  const rawIncoming = incoming as unknown as Record<string, unknown>;
+  if (rawIncoming.priceLabels === null) delete next.priceLabels;
+  else if (incoming.priceLabels !== undefined) next.priceLabels = incoming.priceLabels;
+  // Same rule for per-model overrides: omitted = keep disk, explicit null = clear.
+  if (rawIncoming.overrides === null) delete next.overrides;
+  else if (incoming.overrides !== undefined) next.overrides = incoming.overrides;
   for (const tier of MEMBER_TIER_ORDER) {
     if (incoming[tier] === undefined) continue;
-    const rung = { ...incoming[tier] };
+    const rung = { ...incoming[tier] } as Record<string, unknown>;
     // A rung patch that omits the mode keeps the mode already on file.
     // Resolving the omission against the other rungs would flip auto/manual
     // just because a sibling still has a member list.
     if (rung.membershipMode === undefined && next[tier]?.membershipMode) {
       rung.membershipMode = next[tier]?.membershipMode;
     }
-    next[tier] = rung;
+    if (rung.autoPriceLabels === null) delete rung.autoPriceLabels;
+    else if (rung.autoPriceLabels === undefined && next[tier]?.autoPriceLabels !== undefined) {
+      rung.autoPriceLabels = next[tier]?.autoPriceLabels;
+    }
+    next[tier] = rung as NonNullable<TiersConfig[TierLevel]>;
   }
   if (incoming.exclude !== undefined) next.exclude = incoming.exclude;
   else delete next.exclude;

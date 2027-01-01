@@ -62,8 +62,9 @@ surface, not a partial sweep:
 | `ForwardProxy*` types / `DEFAULT_FORWARD_PROXY_*` / `FORWARD_PROXY_*` | `IngressProxy*` / `DEFAULT_INGRESS_PROXY_*` / `INGRESS_PROXY_*` |
 | `liveForwardProxy` / `setLiveForwardProxy` | `liveIngressProxy` / `setLiveIngressProxy` |
 | `/api/admin/forward-proxy/*`, `/api/admin/system-proxy/*`, `/api/admin/ingress-proxy-log/*` | `/api/admin/proxy/ingress/*`, `/api/admin/proxy/global/*`, `/api/admin/proxy/ingress/log/*` |
-| pages `/proxy-access`, `/proxy-log`, `/proxy-upstream`, `/proxy-patterns`, `/proxy-mihomo` | `/proxy/ingress`, `/proxy/ingress/log`, `/proxy/egress`, `/proxy/egress-patterns`, `/proxy/egress` (old paths redirect) |
-| components `ProxyAccessPage`, `ProxyLogPage`, `ProxyPatternsPage`, `ProxyPage`, `MihomoPage`, `SystemProxyPage` | `pages/proxy/{GlobalProxyPage, IngressPage, IngressLogPage, EgressPatternsPage, EgressPage}` plus the embedded `pages/proxy/MihomoPanel.tsx` (mounted by `EgressPage` when mode is `mihomo`) |
+| pages `/proxy-access`, `/proxy-log`, `/proxy-upstream`, `/proxy-patterns`, `/proxy-mihomo` | `/proxy/ingress`, `/proxy/ingress/log`, `/proxy/egress`, `/proxy/model-egress-rules`, `/proxy/egress` (old paths redirect) |
+| components `ProxyAccessPage`, `ProxyLogPage`, `ProxyPatternsPage`, `ProxyPage`, `MihomoPage`, `SystemProxyPage` | `pages/proxy/{GlobalProxyPage, IngressPage, IngressLogPage, ModelEgressRulesPage, EgressPage}` plus the embedded `pages/proxy/MihomoPanel.tsx` (mounted by `EgressPage` when mode is `mihomo`) |
+| the rules page's intermediate spellings: `/proxy/egress-patterns`, `EgressPatternsPage`, CSS block `egress-patterns`, i18n namespace `proxyPatterns.*` | `/proxy/model-egress-rules`, `ModelEgressRulesPage`, `model-egress-rules`, `modelEgressRules.*` (the old URL keeps its `<Navigate replace />` row) |
 | i18n namespace `forwardProxy.*` | `ingressProxy.*` |
 | plugin reason codes `forwardProxyDisabled` / `forwardProxyCaMissing` | `ingressProxyDisabled` / `ingressProxyCaMissing` |
 
@@ -145,11 +146,11 @@ named after that parent, and then the component drops the parent from its own
 name** — the directory carries it:
 
 ```
-/proxy/ingress           pages/proxy/IngressPage.tsx           IngressPage
-/proxy/ingress/log       pages/proxy/IngressLogPage.tsx        IngressLogPage
-/proxy/egress            pages/proxy/EgressPage.tsx            EgressPage
-/proxy/egress-patterns   pages/proxy/EgressPatternsPage.tsx    EgressPatternsPage
-/proxy/global            pages/proxy/GlobalProxyPage.tsx      GlobalProxyPage
+/proxy/ingress             pages/proxy/IngressPage.tsx           IngressPage
+/proxy/ingress/log         pages/proxy/IngressLogPage.tsx        IngressLogPage
+/proxy/egress              pages/proxy/EgressPage.tsx            EgressPage
+/proxy/model-egress-rules  pages/proxy/ModelEgressRulesPage.tsx  ModelEgressRulesPage
+/proxy/global              pages/proxy/GlobalProxyPage.tsx       GlobalProxyPage
 ```
 
 `/proxy/clash` is retired: it redirects to `/proxy/egress/mihomo/dashboard`, where

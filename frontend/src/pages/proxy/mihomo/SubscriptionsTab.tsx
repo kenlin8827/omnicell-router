@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Loader2, Plus, RefreshCw } from 'lucide-react';
 import { Combobox } from '../../../components/Combobox';
 import { Dialog } from '../../../components/Dialog';
 import { Switch } from '../../../components/Switch';
@@ -49,7 +49,7 @@ export const SubscriptionsTab: React.FC = () => {
                 <label style={fieldLabel}>{t('proxy.subInterval')}</label>
                 <input className="input" type="number" value={newSub.interval} onChange={e => setNewSub({ ...newSub, interval: e.target.value })} />
               </div>
-              <button className="btn btn-primary" disabled={busy === 'sub' || !newSub.name.trim() || !newSub.url.trim()} onClick={() => void addSub()}>
+              <button className="btn btn-primary" disabled={busy !== null || !newSub.name.trim() || !newSub.url.trim()} onClick={() => void addSub()}>
                 <Plus size={ICON_SIZE['sm']} />
                 <span>{t('proxy.subAdd')}</span>
               </button>
@@ -91,15 +91,19 @@ export const SubscriptionsTab: React.FC = () => {
                             itself, not something you open the edit form for.
                             Default `md` (30px) keeps it level with the row's
                             `.btn-sm` actions; `sm` is the micro inline switch. */}
-                        <Switch checked={enabled} ariaLabel={t('proxy.subEnabled')} disabled={busy === `toggle:${sub.id}`} onChange={v => void toggleSub(sub, v)} />
+                        <Switch checked={enabled} ariaLabel={t('proxy.subEnabled')} disabled={busy !== null} onChange={v => void toggleSub(sub, v)} />
                         <button
                           className="btn btn-sm"
+                          disabled={busy !== null}
                           onClick={() => setEditSub({ id: sub.id, name: sub.name, url: sub.url, interval: String(sub.interval ?? DEFAULT_MIHOMO_SUB_INTERVAL_SEC), proxy: sub.proxy ?? '', enabled })}
                         >
                           {t('proxy.subEdit')}
                         </button>
                         <button className="btn btn-sm" disabled={busy !== null} onClick={() => void refreshOne(sub.id)}>{t('proxy.subRefresh')}</button>
-                        <button className="btn btn-sm" onClick={() => void removeSub(sub)}>{t('proxy.subDelete')}</button>
+                        <button className="btn btn-sm" disabled={busy !== null} aria-busy={busy === `delete:${sub.id}`} onClick={() => void removeSub(sub)}>
+                          {busy === `delete:${sub.id}` && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
+                          <span>{t('proxy.subDelete')}</span>
+                        </button>
                       </div>
                     </div>
                   );

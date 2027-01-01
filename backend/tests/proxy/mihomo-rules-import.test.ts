@@ -53,7 +53,8 @@ describe('subscription rule import', () => {
     expect(byReason.GEOIP).toBeUndefined();
     expect(byReason.GEOSITE).toBeUndefined();
     expect(byReason['RULE-SET']).toBe(1);
-    expect(byReason.LOGICAL).toBe(1);
+    expect(byReason.LOGICAL).toBeUndefined();
+    expect(result.matchTarget).toBe('PROXY');
     // `DOMAIN,bad,payload,DIRECT` carries a separator inside the payload.
     expect(byReason.DOMAIN).toBe(1);
     // The duplicate collapsed instead of being counted as a skip.
@@ -116,5 +117,33 @@ rules:
     expect(result.rules).toEqual([{ type: 'DOMAIN-SUFFIX', payload: 'a.com', target: 'PROXY' }]);
     expect(result.mappedToProxy).toBe(1);
     expect(result.total).toBe(1);
+  });
+
+  test('imports RULE-SET rows only when the provider id is known', () => {
+    const text = `
+rules:
+  - RULE-SET,geosite-cn,DIRECT
+  - RULE-SET,unknown-set,PROXY
+  - MATCH,DIRECT
+`;
+    const result = importRulesFromYaml(text, { knownRuleProviders: new Set(['geosite-cn']) });
+    expect(result.rules).toEqual([{ type: 'RULE-SET', payload: 'geosite-cn', target: 'DIRECT' }]);
+    expect(result.matchTarget).toBe('DIRECT');
+    expect(Object.fromEntries(result.skipped.map(s => [s.reason, s.count]))).toEqual({
+      'RULE-SET': 1,
+    });
+  });
+
+  test('counts empty MATCH rows and nested logical rules separately', () => {
+    const result = importRulesFromYaml(`
+rules:
+  - MATCH,
+  - AND,((DOMAIN,a.com),(NETWORK,UDP)),REJECT
+`);
+    expect(result.matchTarget).toBeUndefined();
+    expect(Object.fromEntries(result.skipped.map(s => [s.reason, s.count]))).toEqual({
+      MATCH: 1,
+      LOGICAL: 1,
+    });
   });
 });

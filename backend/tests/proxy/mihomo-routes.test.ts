@@ -8,11 +8,18 @@ import { parse } from 'yaml';
 import { loadConfig, saveConfig } from '../../src/config/index.js';
 import { MIHOMO_CN_DIRECT_RULES, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { registerMihomoRoutes, setUrlProbeOsProxyReaderForTests } from '../../src/routes/mihomo.js';
+import { registerConsoleRoutes } from '../../src/routes/console.js';
+import { ProviderRegistry } from '../../src/providers/registry.js';
+import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { setMihomoDownloadFetchForTests } from '../../src/egress-proxy/mihomo-binary.js';
 import { lookupIpGeo, setIpGeoFetchForTests } from '../../src/egress-proxy/ip-geo.js';
 import { IpPurityError, setIpPurityQueryForTests } from '../../src/egress-proxy/ip-purity.js';
 import { appendMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from '../../src/egress-proxy/mihomo-logs.js';
 import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
+import { setMihomoRuleSetFetchForTests } from '../../src/egress-proxy/mihomo-rulesets.js';
+import { resetRuleSetContentCacheForTests, setRuleSetPreviewFetchForTests } from '../../src/egress-proxy/mihomo-ruleset-content.js';
+import { resetRuleSetCatalogStateForTests, setRuleSetCatalogFetchForTests } from '../../src/egress-proxy/mihomo-ruleset-catalog.js';
 import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -25,6 +32,7 @@ describe('mihomo admin routes', () => {
   let controller: http.Server;
   let port = 0;
   let selected = 'node-a';
+  const selectedByGroup: Record<string, string> = {};
   let liveMode = 'rule';
   let logLevel = 'warning';
   let dnsQueryUrl = '';
@@ -35,6 +43,8 @@ describe('mihomo admin routes', () => {
     // settings are not the fixture. Tests that exercise the proxied path
     // override this reader for their duration.
     setUrlProbeOsProxyReaderForTests(async () => undefined);
+    resetRuleSetCatalogStateForTests();
+    setRuleSetCatalogFetchForTests((async () => new Response(JSON.stringify({ truncated: false, tree: [] }), { status: 200 })) as typeof fetch);
     setMihomoSidecarDepsForTests({
       persistSecret: () => {},
       binaryResolver: () => ({ path: null, source: null }),
@@ -64,7 +74,9 @@ describe('mihomo admin routes', () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             proxies: {
-              PROXY: { name: 'PROXY', type: 'Selector', now: selected, all: ['node-a', 'DIRECT'] },
+              PROXY: { name: 'PROXY', type: 'Selector', now: selectedByGroup.PROXY ?? selected, all: ['node-a', 'DIRECT'] },
+              // A custom group the console may browse and select in.
+              Asia: { name: 'Asia', type: 'Selector', now: selectedByGroup.Asia ?? 'node-b', all: ['node-b', 'node-c'] },
               // A second group whose members are NOT in PROXY's list: asking for
               // it must resolve type/delay from the snapshot, never from the
               // other group's rows (that mismatch rendered "Unknown").
@@ -76,8 +88,11 @@ describe('mihomo admin routes', () => {
               PROVIDERS: { name: 'PROVIDERS', type: 'Selector', now: 'node-b', all: ['node-b'] },
               // An automatic group: mihomo owns the pick, the console must not.
               AUTO: { name: 'AUTO', type: 'URLTest', now: 'node-a', all: ['node-a', 'node-b'] },
+              LB: { name: 'LB', type: 'LoadBalance', now: 'node-a', all: ['node-a', 'node-b'] },
+              NESTED: { name: 'NESTED', type: 'Selector', now: 'AUTO', all: ['AUTO', 'DIRECT'] },
               'node-a': { name: 'node-a', type: 'Vmess', history: [{ delay: 30 }] },
               'node-b': { name: 'node-b', type: 'Trojan', history: [{ delay: 88 }] },
+              'node-c': { name: 'node-c', type: 'Trojan', history: [{ delay: 42 }] },
               DIRECT: { name: 'DIRECT', type: 'Direct' },
               'manual-1': { name: 'manual-1', type: 'Vless', history: [{ delay: 12 }] },
               // Current mihomo renders its delay timeout as 504 + "Timeout".
@@ -86,8 +101,11 @@ describe('mihomo admin routes', () => {
           }));
           return;
         }
-        if (req.method === 'PUT' && url === '/proxies/PROXY') {
-          selected = JSON.parse(Buffer.concat(chunks).toString('utf8')).name;
+        if (req.method === 'PUT' && url.startsWith('/proxies/')) {
+          const group = decodeURIComponent(url.slice('/proxies/'.length));
+          const name = JSON.parse(Buffer.concat(chunks).toString('utf8')).name;
+          selectedByGroup[group] = name;
+          if (group === 'PROXY') selected = name;
           res.writeHead(204);
           res.end();
           return;
@@ -268,6 +286,9 @@ describe('mihomo admin routes', () => {
   afterAll(async () => {
     setMihomoSidecarDepsForTests(null);
     setMihomoDownloadFetchForTests(undefined);
+    setMihomoRuleSetFetchForTests(undefined);
+    setRuleSetCatalogFetchForTests(undefined);
+    resetRuleSetCatalogStateForTests();
     await app.close();
     await new Promise<void>((resolve, reject) => controller.close((err) => err ? reject(err) : resolve()));
   });
@@ -313,6 +334,20 @@ describe('mihomo admin routes', () => {
     const auto = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=AUTO' });
     expect(auto.statusCode).toBe(200);
     expect((auto.json() as any).groupType).toBe('url-test');
+
+    const lb = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=LB' });
+    expect(lb.statusCode).toBe(200);
+    expect((lb.json() as any).groupType).toBe('load-balance');
+
+    const nested = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=NESTED' });
+    expect(nested.statusCode).toBe(200);
+    expect((nested.json() as any).nodes[0]).toMatchObject({
+      name: 'AUTO',
+      type: 'URLTest',
+      source: { kind: 'group', id: null },
+      now: 'node-a',
+      selected: true,
+    });
 
     const sub = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=SUB' });
     expect(sub.statusCode).toBe(200);
@@ -376,6 +411,49 @@ describe('mihomo admin routes', () => {
       download: 2048,
     });
     expect(typeof dash.at).toBe('number');
+  });
+
+  test('selecting a node in a custom group leaves the main MATCH group alone', async () => {
+    saveConfig({
+      proxy: {
+        mihomo: {
+          selectedGroup: 'PROXY',
+          subscriptions: [{ id: 'subB', name: 'Sub B', url: 'https://sub.example/b' }],
+          groups: [{ name: 'Asia', type: 'select', subscriptionNodes: { subB: ['node-b'] } }],
+          selectedNodes: {},
+        },
+      },
+    });
+    const select = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/proxies/select',
+      payload: { group: 'Asia', name: 'node-c' },
+    });
+    expect(select.statusCode).toBe(200);
+    expect(select.json()).toMatchObject({ status: 'ok', group: 'Asia', name: 'node-c' });
+    const saved = loadConfig().proxy?.mihomo;
+    expect(saved?.selectedGroup).toBe('PROXY');
+    expect(saved?.selectedNodes).toEqual({ Asia: 'node-c' });
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=Asia' });
+    expect(listed.statusCode).toBe(200);
+    const body = listed.json() as any;
+    expect(body.group).toBe('Asia');
+    expect(body.now).toBe('node-c');
+    expect(body.nodes.map((node: any) => node.name)).toEqual(['node-b', 'node-c']);
+    expect(body.nodes.find((node: any) => node.name === 'node-c').selected).toBe(true);
+
+    // A manual node may not shadow any generated group, custom ones included.
+    const conflict = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/nodes',
+      payload: { name: 'asia', type: 'trojan', server: 't.example', port: 443, password: 'p' },
+    });
+    expect(conflict.statusCode).toBe(400);
+    expect(conflict.json().message).toContain('reserved');
+
+    // Restore the shared fixture for later tests.
+    saveConfig({ proxy: { mihomo: { groups: [], selectedNodes: {} } } });
   });
 
   test('a group batch test reports per-member delays or one stable timeout code', async () => {
@@ -760,6 +838,59 @@ describe('mihomo admin routes', () => {
     expect(removed.statusCode).toBe(200);
     expect(loadConfig().proxy?.mihomo?.manualNodes).toEqual([]);
     expect(loadConfig().proxy?.mihomo?.selectedNodes).toEqual({ OTHER: 'keep-me' });
+  });
+
+  test('renaming or deleting a manual node keeps group membership, remembered picks and subscription routes in step', async () => {
+    const previous = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            subscriptions: [
+              { id: 'sub-a', name: 'Alpha', url: 'https://sub.example/a', proxy: 'HK' },
+              { id: 'sub-b', name: 'Beta', url: 'https://sub.example/b', proxy: 'SS' },
+            ],
+            manualNodes: [
+              { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+              { id: 'n2', name: 'SS', type: 'ss', server: 's.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+            ],
+            groups: [{ name: 'Asia', type: 'select', proxies: ['HK', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }],
+            selectedNodes: { PROXY: 'HK', Asia: 'SS' },
+          },
+        },
+      });
+      const renamed = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/nodes/n1',
+        payload: { name: 'HK-2', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+      });
+      expect(renamed.statusCode).toBe(200);
+      expect(renamed.json().node).toMatchObject({ id: 'n1', name: 'HK-2' });
+      expect(renamed.json().groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(renamed.json().selectedNodes).toEqual({ PROXY: 'HK-2', Asia: 'SS' });
+      expect(renamed.json().subscriptions[0].proxy).toBe('HK-2');
+      expect(renamed.json().subscriptions[1].proxy).toBe('SS');
+      const saved = loadConfig().proxy?.mihomo;
+      expect(saved?.groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(saved?.selectedNodes).toEqual({ PROXY: 'HK-2', Asia: 'SS' });
+      expect(saved?.subscriptions?.[0].proxy).toBe('HK-2');
+
+      // Deleting a member rewrites the same references (group membership,
+      // remembered picks and subscription download routes); the console adopts
+      // the returned lists so its draft cannot resurrect the removed name.
+      const removed = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/nodes/n2' });
+      expect(removed.statusCode).toBe(200);
+      expect(removed.json().groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(removed.json().selectedNodes).toEqual({ PROXY: 'HK-2' });
+      expect(removed.json().subscriptions).toHaveLength(2);
+      expect(removed.json().subscriptions[0].proxy).toBe('HK-2');
+      expect(removed.json().subscriptions[1].proxy).toBeUndefined();
+      const afterDelete = loadConfig().proxy?.mihomo;
+      expect(afterDelete?.subscriptions?.[0].proxy).toBe('HK-2');
+      expect(afterDelete?.subscriptions?.[1].proxy).toBeUndefined();
+    } finally {
+      if (previous) saveConfig({ proxy: previous });
+    }
   });
 
   test('a pasted YAML batch is stored canonically and is editable as YAML', async () => {
@@ -1204,6 +1335,58 @@ describe('mihomo admin routes', () => {
     expect(failed.json().code).toBe('import-failed');
   });
 
+  test('subscription node catalogue reads cached provider nodes without fetching', async () => {
+    const previous = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            subscriptions: [
+              { id: 'sub-a', name: 'Alpha', url: 'https://127.0.0.1:9/a.yaml', enabled: true },
+              { id: 'sub-off', name: 'Off', url: 'https://127.0.0.1:9/off.yaml', enabled: false },
+              { id: 'sub-empty', name: 'Empty', url: 'https://127.0.0.1:9/empty.yaml', enabled: true },
+            ],
+          },
+        },
+      });
+      const providers = path.join(mihomoWorkDir(), 'providers');
+      await fs.mkdir(providers, { recursive: true });
+      await fs.writeFile(
+        path.join(providers, 'sub-a.yaml'),
+        [
+          'proxies:',
+          '  - { name: "HK [1]", type: trojan }',
+          '  - { name: US, type: ss }',
+          '  - { name: US, type: vmess }',
+          '  - { name: "", type: ss }',
+          '  - { type: ss }',
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(providers, 'sub-off.yaml'),
+        'proxies:\n  - { name: SG, type: trojan }\n',
+        'utf8',
+      );
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/subscription-nodes' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        status: string;
+        subscriptions: Array<{ id: string; name: string; enabled: boolean; nodes: Array<{ name: string; type?: string }> }>;
+      };
+      expect(body.status).toBe('ok');
+      expect(body.subscriptions).toEqual([
+        { id: 'sub-a', name: 'Alpha', enabled: true, nodes: [{ name: 'HK [1]', type: 'trojan' }, { name: 'US', type: 'ss' }] },
+        { id: 'sub-off', name: 'Off', enabled: false, nodes: [{ name: 'SG', type: 'trojan' }] },
+        { id: 'sub-empty', name: 'Empty', enabled: true, nodes: [] },
+      ]);
+    } finally {
+      await fs.rm(path.join(mihomoWorkDir(), 'providers', 'sub-a.yaml'), { force: true });
+      await fs.rm(path.join(mihomoWorkDir(), 'providers', 'sub-off.yaml'), { force: true });
+      if (previous) saveConfig({ proxy: previous });
+    }
+  });
+
   test('custom rules are persisted as one ordered list', async () => {
     const res = await app.inject({
       method: 'PUT',
@@ -1629,6 +1812,904 @@ describe('mihomo admin routes', () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: 'invalid-node-field', field: 'uuid' });
-});
+  });
+
+  test('presets include global regional direct rules plus optional CN presets', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/rules/presets?country=JP' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as any;
+    expect(body.blacklist.matchTarget).toBe('PROXY');
+    expect(body.blacklist.recommendedDnsSplitMode).toBe('rules');
+    expect(body.blacklist.recommendedDirectCountry).toBe('CN');
+    expect(body.whitelist.matchTarget).toBe('DIRECT');
+    expect(body.whitelist.rules.some((r: any) => r.type === 'GEOSITE' && r.payload === 'geolocation-!cn' && r.target === 'PROXY')).toBe(true);
+    expect(body.region.country).toBe('JP');
+    expect(body.region.rules.some((r: any) => r.type === 'GEOIP' && r.payload === 'JP' && r.target === 'DIRECT')).toBe(true);
+    expect(body.region.rules.some((r: any) => r.type === 'GEOSITE' && r.payload === 'cn')).toBe(false);
+  });
+
+  test('rule-providers CRUD validates mrs+classical, enforces ruleset-in-use and force delete', async () => {
+    const prevProxy = loadConfig().proxy;
+    const rulesetDir = path.join(mihomoWorkDir(), 'rulesets');
+    const localFile = path.join(rulesetDir, 'test-cn.mrs');
+    try {
+      const bad = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'bad-set', name: 'Bad', behavior: 'classical', format: 'mrs', url: 'https://example.com/bad.mrs' },
+      });
+      expect(bad.statusCode).toBe(400);
+
+      const added = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'test-cn', name: 'Test CN', behavior: 'domain', format: 'mrs', url: 'https://example.com/cn.mrs' },
+      });
+      expect(added.statusCode).toBe(200);
+
+      // Saving a RULE-SET rule before its local file exists must fail.
+      const refused = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [{ type: 'RULE-SET', payload: 'test-cn', target: 'DIRECT' }], matchTarget: 'DIRECT' },
+      });
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toMatchObject({ code: 'ruleset-missing', missing: ['test-cn'] });
+
+      // Place the local file so saving the rule succeeds.
+      await fs.mkdir(rulesetDir, { recursive: true });
+      await fs.writeFile(localFile, Buffer.from('mrs-data'));
+
+      const saved = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [{ type: 'RULE-SET', payload: 'test-cn', target: 'DIRECT' }], matchTarget: 'DIRECT' },
+      });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json()).toMatchObject({ status: 'ok', matchTarget: 'DIRECT' });
+
+      const inUse = await app.inject({
+        method: 'DELETE',
+        url: '/api/admin/proxy/mihomo/rule-providers/test-cn',
+      });
+      expect(inUse.statusCode).toBe(409);
+      expect(inUse.json()).toMatchObject({ code: 'ruleset-in-use' });
+
+      const disableInUse = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/test-cn',
+        payload: { enabled: false },
+      });
+      expect(disableInUse.statusCode).toBe(409);
+      expect(disableInUse.json()).toMatchObject({ code: 'ruleset-in-use' });
+
+      const forced = await app.inject({
+        method: 'DELETE',
+        url: '/api/admin/proxy/mihomo/rule-providers/test-cn?force=true',
+      });
+      expect(forced.statusCode).toBe(200);
+      expect(forced.json().rules).toEqual([]);
+    } finally {
+      await fs.rm(localFile, { force: true });
+      saveConfig({ proxy: prevProxy });
+    }
+  });
+
+  test('rule-providers sync downloads NDJSON via the rule-set fetch seam', async () => {
+    setMihomoRuleSetFetchForTests((async () => new Response('payload:\n  - +.example.com\n', { status: 200 })) as unknown as typeof fetch);
+    try {
+      const addRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: {
+          id: 'sync-test',
+          name: 'Sync Test',
+          behavior: 'domain',
+          format: 'yaml',
+          url: 'https://example.com/rules.yaml',
+        },
+      });
+      expect(addRes.statusCode).toBe(200);
+
+      const syncRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers/sync',
+        payload: { id: 'sync-test', route: 'machine', refresh: true },
+      });
+      expect(syncRes.statusCode).toBe(200);
+      const events = syncRes.body.trim().split('\n').map((line) => JSON.parse(line));
+      const finalEvent = events.at(-1);
+      expect(finalEvent).toMatchObject({ type: 'result', status: 'ok', ok: true });
+      const synced = finalEvent.providers.find((item: any) => item.id === 'sync-test');
+      expect(synced.exists).toBe(true);
+
+      const contentRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/proxy/mihomo/rule-providers/sync-test/content?q=example',
+      });
+      expect(contentRes.statusCode).toBe(200);
+      expect(contentRes.json()).toMatchObject({
+        status: 'ok',
+        id: 'sync-test',
+        total: 1,
+        filtered: 1,
+        entries: ['+.example.com'],
+        truncated: false,
+      });
+    } finally {
+      setMihomoRuleSetFetchForTests(undefined);
+      await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/rule-providers/sync-test?force=true' });
+    }
+  });
+
+  test('GET /rule-providers/:id/content answers 404 ruleset-missing before download', async () => {
+    try {
+      const addRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: {
+          id: 'missing-content-test',
+          name: 'Missing Content',
+          behavior: 'domain',
+          format: 'text',
+          url: 'https://example.com/missing.list',
+        },
+      });
+      expect(addRes.statusCode).toBe(200);
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/admin/proxy/mihomo/rule-providers/missing-content-test/content',
+      });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ status: 'error', code: 'ruleset-missing' });
+    } finally {
+      await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/rule-providers/missing-content-test?force=true' });
+    }
+  });
+
+  test('GET /rule-providers/catalog/:id/content rejects unknown IDs and previews known catalog entries', async () => {
+    resetRuleSetContentCacheForTests();
+    const unknown = await app.inject({
+      method: 'GET',
+      url: '/api/admin/proxy/mihomo/rule-providers/catalog/does-not-exist/content',
+    });
+    expect(unknown.statusCode).toBe(404);
+
+    // Verify remote preview on a catalog entry when absent locally, then verify
+    // local-first zero-fetch preview once a real local file exists.
+    const dir = mihomoWorkDir();
+    const rulesetDir = path.join(dir, 'rulesets');
+    const localFile = path.join(rulesetDir, 'geosite-anthropic.mrs');
+    const hadLocal = await fs.access(localFile).then(() => true).catch(() => false);
+    const bunRuntime = (globalThis as { Bun?: { zstdCompressSync?: (input: Uint8Array) => Uint8Array } }).Bun;
+    // Build minimal valid MRS v1 domain binary for `claude.ai`.
+    const makeSingleDomainMrs = (domain: string): Buffer => {
+      const rev = Buffer.from(domain, 'utf8').reverse();
+      const labelBits = new Array<number>(rev.length * 2 + 1);
+      for (let i = 0; i < rev.length; i += 1) { labelBits[i * 2] = 0; labelBits[i * 2 + 1] = 1; }
+      labelBits[rev.length * 2] = 1;
+      const pack = (bits: number[]) => {
+        const w = new Array<bigint>(Math.ceil(bits.length / 64)).fill(0n);
+        bits.forEach((b, i) => { if (b) w[i >> 6] |= 1n << BigInt(i & 63); });
+        return w;
+      };
+      const leaves = pack([...new Array(rev.length).fill(0), 1]);
+      const lb = pack(labelBits);
+      const buf = Buffer.alloc(21 + 1 + 8 + leaves.length * 8 + 8 + lb.length * 8 + 8 + rev.length);
+      buf.write('MRS\x01', 0, 'ascii');
+      buf[4] = 0;
+      buf.writeBigInt64BE(1n, 5);
+      buf.writeBigInt64BE(0n, 13);
+      let p = 21;
+      buf[p++] = 1;
+      buf.writeBigInt64BE(BigInt(leaves.length), p); p += 8;
+      for (const w of leaves) { buf.writeBigUInt64BE(w, p); p += 8; }
+      buf.writeBigInt64BE(BigInt(lb.length), p); p += 8;
+      for (const w of lb) { buf.writeBigUInt64BE(w, p); p += 8; }
+      buf.writeBigInt64BE(BigInt(rev.length), p); p += 8;
+      rev.copy(buf, p);
+      return Buffer.from(bunRuntime!.zstdCompressSync!(buf));
+    };
+    try {
+      let fetched = false;
+      setRuleSetPreviewFetchForTests((async () => {
+        fetched = true;
+        return new Response(makeSingleDomainMrs('claude.ai'), { status: 200 });
+      }) as unknown as typeof fetch);
+      const preview = await app.inject({
+        method: 'GET',
+        url: '/api/admin/proxy/mihomo/rule-providers/catalog/geosite-anthropic/content?q=claude',
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(fetched).toBe(true);
+      expect(preview.json()).toMatchObject({
+        status: 'ok',
+        id: 'geosite-anthropic',
+        entries: ['claude.ai'],
+      });
+      expect(hadLocal).toBe(false);
+
+      // Now place the local file and verify zero-network local-first preview.
+      resetRuleSetContentCacheForTests();
+      fetched = false;
+      await fs.mkdir(rulesetDir, { recursive: true });
+      await fs.writeFile(localFile, makeSingleDomainMrs('claude.ai'));
+      const localPreview = await app.inject({
+        method: 'GET',
+        url: '/api/admin/proxy/mihomo/rule-providers/catalog/geosite-anthropic/content?q=claude',
+      });
+      expect(localPreview.statusCode).toBe(200);
+      expect(fetched).toBe(false);
+      expect(localPreview.json()).toMatchObject({
+        status: 'ok',
+        id: 'geosite-anthropic',
+        entries: ['claude.ai'],
+      });
+    } finally {
+      setRuleSetPreviewFetchForTests(undefined);
+      resetRuleSetContentCacheForTests();
+      if (!hadLocal) await fs.rm(localFile, { force: true });
+    }
+  });
+
+  test('PUT /rules allows region-neutral rules DNS split and refuses geo-based split without geo databases', async () => {
+    const dir = mihomoWorkDir();
+    const prevProxy = loadConfig().proxy;
+    await fs.rm(path.join(dir, 'geoip.metadb'), { force: true });
+    await fs.rm(path.join(dir, 'GeoSite.dat'), { force: true });
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'rules', directCountry: undefined },
+          },
+        },
+      });
+      const neutralRes = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [] },
+      });
+      expect(neutralRes.statusCode).toBe(200);
+
+      saveConfig({
+        proxy: {
+          mihomo: {
+            dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'rules', directCountry: 'CN' },
+          },
+        },
+      });
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [] },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'geo-missing' });
+    } finally {
+      saveConfig({ proxy: prevProxy });
+    }
+  });
+
+  test('rule-providers catalog supports SWR read and explicit refresh', async () => {
+    const catalogFile = path.join(mihomoWorkDir(), 'ruleset-catalog.json');
+    resetRuleSetCatalogStateForTests();
+    setRuleSetCatalogFetchForTests((async (input: string | URL | Request) => {
+      const url = String(input);
+      const tree = url.endsWith('/geosite')
+        ? [{ path: 'anthropic.mrs', type: 'blob', size: 356 }, { path: 'netflix.mrs', type: 'blob', size: 700 }]
+        : [{ path: 'cn.mrs', type: 'blob', size: 4096 }];
+      return new Response(JSON.stringify({ truncated: false, tree }), { status: 200 });
+    }) as typeof fetch);
+    try {
+      const refreshed = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers/catalog/refresh',
+        payload: { route: 'machine' },
+      });
+      expect(refreshed.statusCode).toBe(200);
+      const body = refreshed.json() as any;
+      expect(body.ok).toBe(true);
+      expect(body.catalogMeta.source).toBe('cache');
+      expect(body.catalog.find((item: any) => item.id === 'geosite-anthropic')?.size).toBe(356);
+      expect(body.catalog.some((item: any) => item.id === 'geosite-netflix')).toBe(true);
+
+      const swrRes = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/rule-providers/catalog' });
+      expect(swrRes.statusCode).toBe(200);
+      expect(swrRes.json().catalogMeta).toMatchObject({ source: 'cache', stale: false });
+    } finally {
+      await fs.rm(catalogFile, { force: true });
+      resetRuleSetCatalogStateForTests();
+      setRuleSetCatalogFetchForTests((async () => new Response(JSON.stringify({ truncated: false, tree: [] }), { status: 200 })) as typeof fetch);
+    }
+  });
+
+  test('PUT /rule-providers/:id keeps old format file until the new format syncs cleanly', async () => {
+    const dir = mihomoWorkDir();
+    const rulesetDir = path.join(dir, 'rulesets');
+    await fs.mkdir(rulesetDir, { recursive: true });
+    const oldFile = path.join(rulesetDir, 'fmt-change.yaml');
+    const newFile = path.join(rulesetDir, 'fmt-change.list');
+    try {
+      const added = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'fmt-change', name: 'Format Change', behavior: 'domain', format: 'yaml', url: 'https://example.com/a.yaml' },
+      });
+      expect(added.statusCode).toBe(200);
+      await fs.writeFile(oldFile, 'payload:\n  - example.com\n', 'utf8');
+
+      const updated = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/fmt-change',
+        payload: { name: 'Format Change', behavior: 'domain', format: 'text', url: 'https://example.com/a.list' },
+      });
+      expect(updated.statusCode).toBe(200);
+      // Old format remains on disk for lossless rollback if sync fails.
+      await expect(fs.access(oldFile)).resolves.toBeNull();
+
+      // Referenced format switch returns needsSync: true while old file stays on disk.
+      const prevProxy = loadConfig().proxy;
+      saveConfig({ proxy: { mihomo: { dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'off', directCountry: '' } } } });
+      const refRule = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/fmt-change',
+        payload: { name: 'Format Change', behavior: 'domain', format: 'yaml', url: 'https://example.com/a.yaml' },
+      });
+      expect(refRule.statusCode).toBe(200);
+      const setRuleRes = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [{ type: 'RULE-SET', payload: 'fmt-change', target: 'DIRECT' }] },
+      });
+      expect(setRuleRes.statusCode).toBe(200);
+      const refSwitch = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/fmt-change',
+        payload: { name: 'Format Change', behavior: 'domain', format: 'text', url: 'https://example.com/a.list' },
+      });
+      expect(refSwitch.statusCode).toBe(200);
+      expect(refSwitch.json().needsSync).toBe(true);
+      // Restore rules and dns before deleting/testing further.
+      saveConfig({ proxy: prevProxy });
+
+      // Failed sync leaves old file untouched.
+      setMihomoRuleSetFetchForTests((async () => new Response('offline', { status: 503 })) as unknown as typeof fetch);
+      const failSync = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers/sync',
+        payload: { id: 'fmt-change', route: 'machine', refresh: true },
+      });
+      expect(failSync.statusCode).toBe(200);
+      await expect(fs.access(oldFile)).resolves.toBeNull();
+
+      // Successful sync installs the new format and removes the old file.
+      setMihomoRuleSetFetchForTests((async () => new Response('+.example.com\n', { status: 200 })) as unknown as typeof fetch);
+      const okSync = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers/sync',
+        payload: { id: 'fmt-change', route: 'machine', refresh: true },
+      });
+      expect(okSync.statusCode).toBe(200);
+      await expect(fs.access(newFile)).resolves.toBeNull();
+      await expect(fs.access(oldFile)).rejects.toThrow();
+    } finally {
+      setMihomoRuleSetFetchForTests(undefined);
+      await fs.rm(oldFile, { force: true });
+      await fs.rm(newFile, { force: true });
+      await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/rule-providers/fmt-change?force=true' });
+    }
+  });
+
+  test('rule-providers refuses drafts the config sanitizer drops and flags behavior edits for sync', async () => {
+    const rulesetDir = path.join(mihomoWorkDir(), 'rulesets');
+    await fs.mkdir(rulesetDir, { recursive: true });
+    const keepFile = path.join(rulesetDir, 'keep-me.yaml');
+    const prevProxy = loadConfig().proxy;
+    try {
+      // A control character survives `new URL()` but not the config boundary
+      // sanitizer: refuse instead of echoing a provider that was never saved.
+      const control = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'bad-control', name: 'Bad', behavior: 'domain', format: 'yaml', url: 'https://example.com/a\u0001.yaml' },
+      });
+      expect(control.statusCode).toBe(400);
+      expect(loadConfig().proxy?.mihomo?.ruleProviders?.some((p) => p.id === 'bad-control')).toBe(false);
+
+      const tooLong = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'bad-long', name: 'Bad', behavior: 'domain', format: 'yaml', url: `https://example.com/${'a'.repeat(2050)}.yaml` },
+      });
+      expect(tooLong.statusCode).toBe(400);
+      expect(loadConfig().proxy?.mihomo?.ruleProviders?.some((p) => p.id === 'bad-long')).toBe(false);
+
+      const added = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers',
+        payload: { id: 'keep-me', name: 'Keep', behavior: 'domain', format: 'yaml', url: 'https://example.com/keep.yaml' },
+      });
+      expect(added.statusCode).toBe(200);
+
+      // A bad PUT must not silently delete the stored provider.
+      const badPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'domain', format: 'yaml', url: 'https://example.com/keep\u0001.yaml' },
+      });
+      expect(badPut.statusCode).toBe(400);
+      expect((loadConfig().proxy?.mihomo?.ruleProviders ?? []).some((p) => p.id === 'keep-me')).toBe(true);
+
+      // A behavior edit on a referenced provider changes the file contract even
+      // when the format stays the same: require a sync before the core loads it.
+      await fs.writeFile(keepFile, 'payload:\n  - example.com\n', 'utf8');
+      saveConfig({ proxy: { mihomo: { dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'off', directCountry: '' } } } });
+      const setRuleRes = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rules',
+        payload: { rules: [{ type: 'RULE-SET', payload: 'keep-me', target: 'DIRECT' }] },
+      });
+      expect(setRuleRes.statusCode).toBe(200);
+      const behaviorPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'classical', format: 'yaml', url: 'https://example.com/keep.yaml' },
+      });
+      expect(behaviorPut.statusCode).toBe(200);
+      expect(behaviorPut.json().needsSync).toBe(true);
+
+      // Editing only the URL of a referenced provider also invalidates the
+      // cached file even though format/behavior are unchanged.
+      const urlPut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/rule-providers/keep-me',
+        payload: { name: 'Keep', behavior: 'classical', format: 'yaml', url: 'https://example.com/keep-v2.yaml' },
+      });
+      expect(urlPut.statusCode).toBe(200);
+      expect(urlPut.json().needsSync).toBe(true);
+    } finally {
+      saveConfig({ proxy: prevProxy });
+      await fs.rm(keepFile, { force: true });
+      await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/rule-providers/keep-me?force=true' });
+    }
+  });
+
+  test('POST /api/admin/config rejects rules referencing missing RULE-SET files without overwriting config', async () => {
+    const adminApp = Fastify();
+    const registry = new ProviderRegistry(loadConfig(), true);
+    const orchestrator = new PipelineOrchestrator({} as never, registry, new FinOpsTracker());
+    registerConsoleRoutes(adminApp, registry, orchestrator);
+    const prevProxy = loadConfig().proxy;
+    try {
+      const res = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'off', directCountry: '' },
+              ruleProviders: [
+                { id: 'absent-set', name: 'Absent', behavior: 'domain', format: 'mrs', url: 'https://example.com/absent.mrs', enabled: true },
+              ],
+              rules: [{ type: 'RULE-SET', payload: 'absent-set', target: 'DIRECT' }],
+            },
+          },
+        },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ success: false, status: 'error', code: 'ruleset-missing', missing: ['absent-set'] });
+      expect((loadConfig().proxy?.mihomo?.rules ?? []).some((r) => r.type === 'RULE-SET' && r.payload === 'absent-set')).toBe(false);
+
+      const badDnsRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'geo-fallback', directCountry: '' },
+              rules: [],
+            },
+          },
+        },
+      });
+      expect(badDnsRes.statusCode).toBe(400);
+      expect(badDnsRes.json()).toMatchObject({ success: false, status: 'error', code: 'dns-country-required' });
+
+      const rawRuleSetRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config/raw',
+        payload: {
+          yaml: `
+schemaVersion: 24
+upstream:
+  proxy:
+    mode: mihomo
+    mihomo:
+      dns:
+        viaProxy: true
+        nameservers:
+          - https://1.1.1.1/dns-query
+        splitMode: off
+      ruleProviders:
+        - id: raw-absent
+          name: Raw Absent
+          behavior: domain
+          format: mrs
+          url: https://example.com/raw-absent.mrs
+          enabled: true
+      rules:
+        - type: RULE-SET
+          payload: raw-absent
+          target: DIRECT
+`,
+        },
+      });
+      expect(rawRuleSetRes.statusCode).toBe(400);
+      expect(rawRuleSetRes.json()).toMatchObject({ success: false, status: 'error', code: 'ruleset-missing', missing: ['raw-absent'] });
+
+      const rawDnsRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config/raw',
+        payload: {
+          yaml: `
+schemaVersion: 24
+upstream:
+  proxy:
+    mode: mihomo
+    mihomo:
+      dns:
+        viaProxy: true
+        nameservers:
+          - https://1.1.1.1/dns-query
+        splitMode: geo-fallback
+      rules: []
+`,
+        },
+      });
+      expect(rawDnsRes.statusCode).toBe(400);
+      expect(rawDnsRes.json()).toMatchObject({ success: false, status: 'error', code: 'dns-country-required' });
+
+      // URL mode is not exempt: a raw save writing an invalid split is refused
+      // just like the JSON save path.
+      const rawUrlDnsRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config/raw',
+        payload: {
+          yaml: `
+schemaVersion: 24
+upstream:
+  proxy:
+    mode: url
+    mihomo:
+      dns:
+        viaProxy: true
+        nameservers:
+          - https://1.1.1.1/dns-query
+        splitMode: geo-fallback
+`,
+        },
+      });
+      expect(rawUrlDnsRes.statusCode).toBe(400);
+      expect(rawUrlDnsRes.json()).toMatchObject({ success: false, status: 'error', code: 'dns-country-required' });
+    } finally {
+      saveConfig({ proxy: prevProxy });
+      await adminApp.close();
+    }
+  });
+
+  test('POST /api/admin/config rejects empty, cyclic, and mixed-subscription proxy groups and returns authoritative proxy', async () => {
+    const prevProxy = loadConfig().proxy;
+    const adminApp = Fastify();
+    const registry = new ProviderRegistry(loadConfig(), true);
+    const orchestrator = new PipelineOrchestrator({} as never, registry, new FinOpsTracker());
+    registerConsoleRoutes(adminApp, registry, orchestrator);
+    await adminApp.ready();
+    try {
+      const emptyRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              groups: [{ name: 'Empty', type: 'url-test', proxies: ['DIRECT'] }],
+            },
+          },
+        },
+      });
+      expect(emptyRes.statusCode).toBe(400);
+      expect(emptyRes.json()).toMatchObject({ success: false, code: 'group-empty' });
+
+      const cycleRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              mainGroupGroups: ['Loop'],
+              groups: [{ name: 'Loop', type: 'select', proxies: ['PROXY'] }],
+            },
+          },
+        },
+      });
+      expect(cycleRes.statusCode).toBe(400);
+      expect(cycleRes.json()).toMatchObject({ success: false, code: 'group-cycle' });
+
+      const mixedRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              subscriptions: [
+                { id: 'sub-a', name: 'A', url: 'https://sub.example/a' },
+                { id: 'sub-b', name: 'B', url: 'https://sub.example/b' },
+              ],
+              groups: [{ name: 'Mixed', type: 'select', use: ['sub-a'], subscriptionNodes: { 'sub-b': ['US-1'] } }],
+            },
+          },
+        },
+      });
+      expect(mixedRes.statusCode).toBe(400);
+      expect(mixedRes.json()).toMatchObject({ success: false, code: 'group-mixed-subscription' });
+
+      const sameSubMixedRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              subscriptions: [{ id: 'sub-a', name: 'A', url: 'https://sub.example/a' }],
+              groups: [{ name: 'SameSub', type: 'select', use: ['sub-a'], subscriptionNodes: { 'sub-a': ['HK-01'] } }],
+            },
+          },
+        },
+      });
+      expect(sameSubMixedRes.statusCode).toBe(400);
+      expect(sameSubMixedRes.json()).toMatchObject({ success: false, code: 'group-mixed-subscription' });
+
+      const okRes = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          proxy: {
+            mode: 'mihomo',
+            mihomo: {
+              manualNodes: [{ id: 'n1', name: 'Tokyo', type: 'trojan', server: 't.example', port: 443, password: 'p' }],
+              mainGroupGroups: ['Pool'],
+              groups: [{ name: 'Pool', type: 'load-balance', strategy: 'round-robin', proxies: ['tokyo'] }],
+              rules: [],
+              dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'off', directCountry: '' },
+            },
+          },
+        },
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().proxy?.mihomo?.groups).toEqual([
+        { name: 'Pool', type: 'load-balance', strategy: 'round-robin', proxies: ['Tokyo'] },
+      ]);
+      expect(okRes.json().proxy?.mihomo?.mainGroupGroups).toEqual(['Pool']);
+    } finally {
+      saveConfig({ proxy: prevProxy });
+      await adminApp.close();
+    }
+  });
+
+  test('renaming or deleting a manual node cascades to rules and matchTarget', async () => {
+    const prevProxy = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            manualNodes: [
+              { id: 'n1', name: 'Tokyo', type: 'trojan', server: 't.example', port: 443, password: 'p' },
+              { id: 'n2', name: 'Osaka', type: 'ss', server: 'o.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+            ],
+            groups: [{ name: 'JP', type: 'select', proxies: ['Tokyo'] }],
+            mainGroupGroups: ['JP'],
+            rules: [{ type: 'DOMAIN-SUFFIX', payload: 'jp.example', target: 'Tokyo' }],
+            matchTarget: 'Tokyo',
+          },
+        },
+      });
+      const renamed = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/nodes/n1',
+        payload: { name: 'Tokyo-2', type: 'trojan', server: 't.example', port: 443, password: 'p' },
+      });
+      expect(renamed.statusCode).toBe(200);
+      expect(renamed.json().rules).toEqual([{ type: 'DOMAIN-SUFFIX', payload: 'jp.example', target: 'Tokyo-2' }]);
+      expect(renamed.json().matchTarget).toBe('Tokyo-2');
+      expect(renamed.json().mainGroupGroups).toEqual(['JP']);
+
+      const deleted = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/nodes/n1' });
+      expect(deleted.statusCode).toBe(200);
+      expect(deleted.json().groups).toEqual([]);
+      expect(deleted.json().mainGroupGroups).toEqual([]);
+      expect(deleted.json().rules).toEqual([{ type: 'DOMAIN-SUFFIX', payload: 'jp.example', target: 'PROXY' }]);
+      expect(deleted.json().matchTarget).toBe('PROXY');
+    } finally {
+      saveConfig({ proxy: prevProxy });
+    }
+  });
+
+  test('POST /rules/probe validates target, checks running state, and returns rule verdict', async () => {
+    const netMod = await import('node:net');
+    const prevProxy = loadConfig().proxy;
+    // 1. Invalid target -> 400
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/rules/probe',
+      payload: { target: 'ftp://invalid.example' },
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    // 2. Core not running (no controller secret) -> 409 not-running
+    const proxyServer = netMod.createServer((socket) => {
+      let buf = Buffer.alloc(0);
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.includes('\r\n\r\n')) {
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+    const mixedPort = (proxyServer.address() as AddressInfo).port;
+    try {
+      saveConfig({ proxy: { mihomo: { controllerSecret: '' } } });
+      const downRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rules/probe',
+        payload: { target: 'https://corp.internal/status' },
+      });
+      expect(downRes.statusCode).toBe(409);
+      expect(downRes.json().code).toBe('not-running');
+
+      // 3. Running core with loopback mixed port answering CONNECT 200
+      saveConfig({
+        proxy: {
+          ...prevProxy,
+          mihomo: {
+            ...prevProxy?.mihomo,
+            mixedPort,
+            controllerPort: port,
+            controllerSecret: SECRET,
+          },
+        },
+      });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rules/probe',
+        payload: { target: 'https://corp.internal/health' },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.status).toBe('ok');
+      expect(body.host).toBe('corp.internal');
+      expect(body.port).toBe(443);
+      expect(body.outcome).toBe('connected');
+      expect(body.reachable).toBe(true);
+      expect(typeof body.ms).toBe('number');
+      expect(res.payload).not.toContain(SECRET);
+    } finally {
+      saveConfig({ proxy: prevProxy });
+      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+    }
+  });
+
+  test('POST /api/admin/config allows leaving mihomo mode even when geo or RULE-SET assets are missing', async () => {
+    const adminApp = Fastify();
+    const registry = new ProviderRegistry(loadConfig(), true);
+    const orchestrator = new PipelineOrchestrator({} as never, registry, new FinOpsTracker());
+    registerConsoleRoutes(adminApp, registry, orchestrator);
+    const prevProxy = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          enabled: true,
+          mode: 'mihomo',
+          mihomo: {
+            ruleProviders: [
+              { id: 'gone-set', name: 'Gone', behavior: 'domain', format: 'mrs', url: 'https://example.com/gone.mrs', enabled: true },
+            ],
+            rules: [{ type: 'RULE-SET', payload: 'gone-set', target: 'DIRECT' }],
+          },
+        },
+      });
+      const res = await adminApp.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        // Legacy 'manual' spelling exercises the read-side alias: it saves as 'url'.
+        payload: { proxy: { mode: 'manual', enabled: false } },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(loadConfig().proxy?.mode).toBe('url');
+    } finally {
+      saveConfig({ proxy: prevProxy });
+    }
+  });
+
+  test('DELETE /nodes/:id clears dangling selectedNodes and subscription proxy refs pointing at pruned groups', async () => {
+    const prevProxy = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mode: 'mihomo',
+          mihomo: {
+            manualNodes: [
+              { id: 'solo-node', name: 'SoloJP', type: 'trojan', server: 'jp.example', port: 443, password: 'pw' },
+            ],
+            groups: [
+              { name: 'OnlyJP', type: 'select', proxies: ['SoloJP'] },
+            ],
+            mainGroupGroups: ['OnlyJP'],
+            subscriptions: [
+              { id: 'sub-a', name: 'Sub A', url: 'https://sub.example/a', interval: 3600, proxy: 'OnlyJP', enabled: true },
+            ],
+            selectedNodes: { PROXY: 'OnlyJP', OnlyJP: 'SoloJP' },
+            rules: [{ type: 'DOMAIN-SUFFIX', payload: 'jp.test', target: 'OnlyJP' }],
+          },
+        },
+      });
+      const res = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/nodes/solo-node' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as any;
+      expect(body.groups).toEqual([]);
+      expect(body.selectedNodes).toEqual({});
+      expect(body.subscriptions[0].proxy).toBeUndefined();
+      expect(body.rules[0].target).toBe('PROXY');
+    } finally {
+      saveConfig({ proxy: prevProxy });
+    }
+  });
+
+  test('POST /rule-providers/sync isolates partial batch failures and reports updatedIds + failures', async () => {
+    const prevProxy = loadConfig().proxy;
+    const dir = mihomoWorkDir();
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            ruleProviders: [
+              { id: 'batch-ok', name: 'OK', behavior: 'domain', format: 'text', url: 'https://example.com/ok.list', enabled: true },
+              { id: 'batch-fail', name: 'Fail', behavior: 'domain', format: 'text', url: 'https://example.com/fail.list', enabled: true },
+            ],
+            rules: [],
+          },
+        },
+      });
+      setMihomoRuleSetFetchForTests((async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('ok.list')) return new Response('+.ok.example\n', { status: 200 });
+        return new Response('unavailable', { status: 503 });
+      }) as unknown as typeof fetch);
+      const syncRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/rule-providers/sync',
+        payload: { route: 'machine', refresh: true },
+      });
+      expect(syncRes.statusCode).toBe(200);
+      const finalEvent = syncRes.body.trim().split('\n').map((line) => JSON.parse(line)).at(-1);
+      expect(finalEvent).toMatchObject({
+        type: 'result',
+        ok: false,
+        updatedIds: ['batch-ok'],
+      });
+      expect(finalEvent.failures).toHaveLength(1);
+      expect(finalEvent.failures[0].id).toBe('batch-fail');
+    } finally {
+      setMihomoRuleSetFetchForTests(undefined);
+      await fs.rm(path.join(dir, 'rulesets', 'batch-ok.list'), { force: true });
+      await fs.rm(path.join(dir, 'rulesets', 'batch-fail.list'), { force: true });
+      saveConfig({ proxy: prevProxy });
+    }
+  });
 });
 

@@ -149,7 +149,9 @@ describe('probeProxyPath', () => {
       answers: [{ name: 'api.example.com', type: 'A', ttl: 60, data: '1.2.3.4' }],
     });
     assert.deepEqual(r.targetIps, ['1.2.3.4']);
-    assert.deepEqual(r.egress, { via: 'proxy', proxy: '127.0.0.1:7890', proxyMode: 'manual' });
+    // The fixture keeps the legacy 'manual' spelling; the explainer reports
+    // the normalized mode name ('url', ADR-0022 amendment 2026-12-28).
+    assert.deepEqual(r.egress, { via: 'proxy', proxy: '127.0.0.1:7890', proxyMode: 'url' });
   });
 
   it('keeps the fake-ip first-layer DNS answer but resolves the real target through upstream resolvers', async () => {

@@ -10,18 +10,25 @@ vi.mock('../lib/api', () => ({ api: { getSessionTraces, getTracesByModel, getUsa
 import { UsagePage } from './UsagePage';
 import { I18nProvider } from '../i18n/testing';
 
+const stats = (requests: number) => ({
+  status: 'ok', groupBy: 'model', rows: [], keys: [],
+  totals: { requests, inputTokens: 0, outputTokens: 0, cachedTokens: 0, avgLatencyMs: 0,
+    costUsd: 0, unpricedRequests: 0, genOutputTokens: 0, genMsSum: 0, degradedRequests: 0 },
+});
+
 describe('usage refresh', () => {
   beforeEach(() => {
     localStorage.setItem('ocr_lang', 'en');
     getSessionTraces.mockReset().mockResolvedValue([]);
     getTracesByModel.mockReset().mockResolvedValue([]);
-    getUsageStats.mockReset().mockImplementation(() => new Promise(() => {}));
-    getUsageHeatmap.mockReset();
+    getUsageStats.mockReset().mockResolvedValue(stats(0));
+    getUsageHeatmap.mockReset().mockResolvedValue({ days: [] });
   });
 
   it('refreshes scoped session traces along with usage statistics', async () => {
     render(<I18nProvider><MemoryRouter initialEntries={['/usage?session=sess-1']}><UsagePage /></MemoryRouter></I18nProvider>);
     await waitFor(() => expect(getSessionTraces).toHaveBeenCalledWith('sess-1'));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(getSessionTraces).toHaveBeenCalledTimes(2));
     expect(getUsageStats).toHaveBeenCalledTimes(2);
@@ -36,17 +43,16 @@ describe('usage refresh', () => {
   });
 
   it('does not replace newer usage data with an older response', async () => {
-    const stats = (requests: number) => ({
-      status: 'ok', groupBy: 'model', rows: [], keys: [],
-      totals: { requests, inputTokens: 0, outputTokens: 0, cachedTokens: 0, avgLatencyMs: 0,
-        costUsd: 0, unpricedRequests: 0, genOutputTokens: 0, genMsSum: 0, degradedRequests: 0 },
-    });
     let finishOld!: (value: ReturnType<typeof stats>) => void;
     getUsageStats.mockReset().mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
       .mockResolvedValueOnce(stats(321));
-    render(<I18nProvider><MemoryRouter initialEntries={['/usage?session=sess-1']}><UsagePage /></MemoryRouter></I18nProvider>);
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    render(<I18nProvider><MemoryRouter initialEntries={['/usage']}><UsagePage /></MemoryRouter></I18nProvider>);
+    const button = screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.querySelector('svg')?.classList.contains('is-spinning')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '5h' }));
     expect(await screen.findByText('321')).toBeTruthy();
+    expect(button.disabled).toBe(false);
     await act(async () => finishOld(stats(123)));
     expect(screen.getByText('321')).toBeTruthy();
     expect(screen.queryByText('123')).toBeNull();

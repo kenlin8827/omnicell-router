@@ -58,7 +58,8 @@ import { resolveMihomoBinary } from './mihomo-binary.js';
 import { loopbackFetch, loopbackPortListening } from './loopback-http.js';
 import { MihomoClient } from './mihomo-client.js';
 import { mihomoConfigSummary, renderMihomoConfig } from './mihomo-config.js';
-import { geoAssetsPresent, rulesNeedGeo } from './mihomo-geo.js';
+import { geoAssetsPresent, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from './mihomo-geo.js';
+import { missingRuleSets } from './mihomo-rulesets.js';
 import { appendMihomoCoreLog, attachMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from './mihomo-logs.js';
 import { reapplyMihomoDnsCaptureLevel, resetMihomoDnsCaptureState } from './mihomo-dns-capture.js';
 import {
@@ -83,7 +84,9 @@ export type MihomoSidecarCode =
   | 'port-collision'
   | 'port-in-use'
   | 'binary-missing'
+  | 'dns-country-required'
   | 'geo-missing'
+  | 'ruleset-missing'
   | 'spawn-failed'
   | 'spawn-exited'
   | 'not-ready'
@@ -141,6 +144,8 @@ export interface MihomoSidecarDeps {
   supervisorTickMs?: number;
   /** How long a stop waits for the supervisor to confirm teardown. */
   supervisorStopWaitMs?: number;
+  /** Force a controller config reload even when the generated YAML bytes did not change (e.g. synced rule-set file update). */
+  forceReload?: boolean;
 }
 
 export interface MihomoStatus {
@@ -153,7 +158,7 @@ export interface MihomoStatus {
    *  child handle of this process. Implied by `managed`. */
   supervised: boolean;
   pid: number | null;
-  mode: 'manual' | 'mihomo';
+  mode: 'url' | 'mihomo';
   enabled: boolean;
   mixedPort: number;
   controllerPort: number;
@@ -626,17 +631,22 @@ function writeGeneratedConfig(
     ingressPort: number;
     socksPort: number;
     udpForward: 'reject' | 'proxy' | 'direct';
-    upstreamUrl?: string;
+    upstreamUrls?: string[];
   } | undefined;
   if (tun) {
     const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
     const livePorts = liveIngressListenPorts(fp);
-    const manualUrl = proxy.enabled === true && proxy.mode !== 'mihomo' ? (proxy.url || '').trim() : '';
+    const endpoints = proxy.endpoints ?? [];
+    const primary = endpoints.find(endpoint => endpoint.primary) ?? endpoints[0];
+    const upstreamUrls = proxy.enabled === true && proxy.mode !== 'mihomo'
+      ? (endpoints.length ? [primary.url, ...endpoints.map(endpoint => endpoint.url)] : [proxy.url ?? ''])
+        .map(url => url.trim()).filter(Boolean)
+      : [];
     tunExtra = {
       ingressPort: livePorts.port,
       socksPort: livePorts.socksPort,
       udpForward: fp?.forward?.udp ?? 'reject',
-      ...(manualUrl ? { upstreamUrl: manualUrl } : {}),
+      ...(upstreamUrls.length ? { upstreamUrls } : {}),
     };
   }
   const rendered = renderMihomoConfig({
@@ -646,13 +656,24 @@ function writeGeneratedConfig(
     group,
     routingMode: proxy.mihomo?.routingMode,
     groupType: proxy.mihomo?.groupType,
+    groupStrategy: proxy.mihomo?.groupStrategy,
+    mainGroupGroups: proxy.mihomo?.mainGroupGroups,
     groupInterval: proxy.mihomo?.groupInterval,
     groupTolerance: proxy.mihomo?.groupTolerance,
     testUrl: proxy.mihomo?.testUrl,
     dns: proxy.mihomo?.dns,
     rules: proxy.mihomo?.rules ?? [],
+    matchTarget: proxy.mihomo?.matchTarget,
+    ruleProviders: proxy.mihomo?.ruleProviders ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
+    groups: proxy.mihomo?.groups ?? [],
+    // Mihomo-mode model-split routes steer a model to a proxy group via a derived
+    // IN-USER rule (ADR-0022 amendment 2026-12-28). URL-mode routes never reach
+    // this file — manual endpoints stay in the gateway config domain.
+    ...(proxy.mode === 'mihomo' && proxy.modelRules?.length
+      ? { routeGroups: [...new Set(proxy.modelRules.filter(rule => rule.egress === 'proxy').map(rule => rule.endpoint).filter((endpoint): endpoint is string => !!endpoint))] }
+      : {}),
     ...(tun && tunExtra ? { tun: { ...tunRenderInputFor(tun), ...tunExtra } } : {}),
   });
   fs.mkdirSync(path.join(dir, 'providers'), { recursive: true });
@@ -715,12 +736,13 @@ async function trySelect(client: MihomoClient, group: string, node: string): Pro
 }
 
 /**
- * Re-apply the operator's remembered node UNDER A MANUAL GROUP. The first
- * attempt is awaited so an already-loaded group switches immediately (startup
- * goes through the saved node, no operator action); a provider that is still
- * downloading is retried in the BACKGROUND, because blocking boot on a slow
- * subscription buys nothing. Never throws: a missing node just leaves the
- * core's default in place.
+ * Re-apply the operator's remembered node under every MANUAL group (the main
+ * group and each custom `select` group). The first attempt is awaited so an
+ * already-loaded group switches immediately (startup goes through the saved
+ * node, no operator action); a provider that is still downloading is retried
+ * in the BACKGROUND, because blocking boot on a slow subscription buys
+ * nothing. Never throws: a missing node just leaves the core's default in
+ * place.
  *
  * `url-test` / `fallback` are skipped on purpose: their choice belongs to the
  * core, and `PUT /proxies/{group}` is `URLTest.Set` — a PIN. A pinned node wins
@@ -729,19 +751,37 @@ async function trySelect(client: MihomoClient, group: string, node: string): Pro
  * node died.
  */
 async function applySelection(proxy: ProxyConfig, port: number, secret: string, fetchImpl: typeof fetch): Promise<void> {
-  if ((proxy.mihomo?.groupType ?? 'select') !== 'select') return;
-  const group = proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
-  const node = proxy.mihomo?.selectedNodes?.[group];
-  if (!node) return;
+  const mihomo = proxy.mihomo ?? {};
+  const selectGroups: string[] = [];
+  if ((mihomo.groupType ?? 'select') === 'select') {
+    selectGroups.push(mihomo.selectedGroup || DEFAULT_MIHOMO_GROUP);
+  }
+  for (const custom of mihomo.groups ?? []) {
+    if ((custom.type ?? 'select') === 'select') selectGroups.push(custom.name);
+  }
+  const remembered = mihomo.selectedNodes ?? {};
+  const wanted = selectGroups
+    .map((group) => ({ group, node: remembered[group] }))
+    .filter((entry): entry is { group: string; node: string } => Boolean(entry.group && entry.node));
+  if (wanted.length === 0) return;
   const client = clientFor(port, secret, fetchImpl);
-  if (await trySelect(client, group, node)) return;
+  const pending: { group: string; node: string }[] = [];
+  for (const entry of wanted) {
+    if (!(await trySelect(client, entry.group, entry.node))) pending.push(entry);
+  }
+  if (pending.length === 0) return;
   void (async () => {
     const deadline = Date.now() + SELECTION_WAIT_MS;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, SELECTION_POLL_MS));
-      if (await trySelect(client, group, node)) return;
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        if (await trySelect(client, pending[i].group, pending[i].node)) pending.splice(i, 1);
+      }
+      if (pending.length === 0) return;
     }
-    console.warn(`[Mihomo] remembered node "${node}" is not in group "${group}"; leaving the core default`);
+    for (const entry of pending) {
+      console.warn(`[Mihomo] remembered node "${entry.node}" is not in group "${entry.group}"; leaving the core default`);
+    }
   })();
 }
 
@@ -871,6 +911,22 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   // runtime snapshot now, before the first egress dial or ingress tunnel lands.
   initProxyConfig(proxy);
   await cleanupRetiredClashProxy(deps);
+  // GEOIP / GEOSITE rules or CN DNS split directives require the downloaded geo
+  // databases before mihomo parses the config, and RULE-SET rows require their
+  // offline-managed local files. Refuse BEFORE writing config.yaml so a failed
+  // pre-flight never leaves an un-loadable file on disk that later makes
+  // `written.changed` report false and skip reload once assets arrive.
+  const dnsError = mihomoDnsSplitValidationError(proxy.mihomo?.dns);
+  if (dnsError) {
+    return startFail('dns-country-required', dnsError);
+  }
+  if (mihomoConfigNeedsGeo(proxy.mihomo) && !geoAssetsPresent(dir)) {
+    return startFail('geo-missing', 'GEOIP/GEOSITE rules or geo-based DNS split need the geo databases — download them in the proxy core panel first');
+  }
+  const missingSets = missingRuleSets(dir, proxy.mihomo?.ruleProviders, proxy.mihomo?.rules);
+  if (missingSets.length > 0) {
+    return startFail('ruleset-missing', `RULE-SET rules need local rule-set files (${missingSets.join(', ')}) — download them in the proxy core panel first`);
+  }
   let written: { yamlPath: string; summary: string; changed: boolean };
   try {
     written = writeGeneratedConfig(dir, proxy, secret, tunState);
@@ -880,13 +936,6 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     return startFail('spawn-failed', `could not write the proxy core config (${message})`);
   }
   const fetchImpl = deps.fetchImpl ?? loopbackFetch;
-  // GEOIP / GEOSITE rows make the core download its geo databases while parsing
-  // the config, and a failed download is fatal ("can't download MMDB"). The
-  // files are an explicit console action, so a missing pair stops the start /
-  // reload here with a code the console can explain, instead of a dead core.
-  if (rulesNeedGeo(proxy.mihomo?.rules) && !geoAssetsPresent(dir)) {
-    return startFail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first');
-  }
   const health = await probe(fetchImpl, controller, secret);
   if (health.ok) {
     const liveSupervised = supervisedCoreStatus(dir);
@@ -898,7 +947,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     }
     const client = clientFor(controller, secret, fetchImpl);
     let reloaded = false;
-    if (written.changed) {
+    if (written.changed || deps.forceReload) {
       try {
         await client.reloadConfig(written.yamlPath);
         reloaded = true;
@@ -1384,7 +1433,7 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
     adopted: owner === 'adopted' && (health.ok || alive),
     supervised: supervisedLive,
     pid: alive ? recorded : null,
-    mode: proxy.mode === 'mihomo' ? 'mihomo' : 'manual',
+    mode: proxy.mode === 'mihomo' ? 'mihomo' : 'url',
     /** The outbound master switch — what `proxy.enabled` means, unchanged. */
     enabled: proxy.enabled === true,
     /** Whether the core is SUPPOSED to be running (same rule as `shouldRun`).

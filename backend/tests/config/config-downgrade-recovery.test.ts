@@ -145,7 +145,66 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 
-  it('projects model_credential and provider_credential trip scopes back to pair and credential for the previous-version layout', () => {
+  it('keeps the actual v27 snapshot when model rules cannot be represented there', () => {
+    const previous = `schemaVersion: ${SCHEMA_VERSION - 1}\nclient:\n  port: 4411\nupstream:\n  proxy:\n    includes: [vendor/*]\n`;
+    writeSnapshot(SCHEMA_VERSION - 1, previous);
+    const current = `schemaVersion: ${SCHEMA_VERSION}\nclient:\n  port: 4455\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n        endpoint: B\n`;
+    writeConfig(current);
+    expect(projectDiskToPreviousVersion(parse(current))).toBeNull();
+    expect(saveRawConfig(current).success).toBe(true);
+    expect(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION - 1), 'utf8')).toBe(previous);
+  });
+
+  it('does not fabricate a previous-version snapshot for a new install with model rules', () => {
+    const current = `schemaVersion: ${SCHEMA_VERSION}\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n`;
+    writeConfig(current);
+    expect(saveRawConfig(current).success).toBe(true);
+    expect(fs.existsSync(configSnapshotPath(SCHEMA_VERSION - 1))).toBe(false);
+  });
+
+  it('does not project named endpoints or conflicting older fields into v27', () => {
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
+      url: 'http://old.example:8080', modelRules: [],
+      endpoints: [{ id: 'main', name: 'main', url: 'http://new.example:8080', primary: true }],
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
+      modelRules: [], includes: ['vendor/*'],
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
+      mode: 'url', mihomo: { enabled: true },
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
+      mode: 'url', mihomo: { enabled: false },
+    } } })).not.toBeNull();
+  });
+
+  it('does not project v28-only mihomo features into v27', () => {
+    const project = (mihomo: Record<string, unknown>) => projectDiskToPreviousVersion({
+      schemaVersion: SCHEMA_VERSION,
+      upstream: { proxy: { mode: 'mihomo', mihomo } },
+    });
+    // A plain select config with standard targets is expressible at v27.
+    expect(project({
+      groupType: 'select',
+      matchTarget: 'PROXY',
+      rules: [{ type: 'DOMAIN-SUFFIX', payload: 'example.com', target: 'DIRECT' }],
+      dns: { splitMode: 'off', directCountry: '' },
+    })).not.toBeNull();
+    // Fields v27 drops or rewrites must not be labeled v27.
+    expect(project({ groups: [{ name: 'Gaming', type: 'select', proxies: ['DIRECT'] }] })).toBeNull();
+    expect(project({ mainGroupGroups: ['Gaming'] })).toBeNull();
+    expect(project({
+      ruleProviders: [{ id: 'p', name: 'P', behavior: 'domain', format: 'yaml', url: 'https://example.com/p.yaml' }],
+    })).toBeNull();
+    expect(project({ groupType: 'load-balance' })).toBeNull();
+    expect(project({ matchTarget: 'DIRECT' })).toBeNull();
+    expect(project({ rules: [{ type: 'RULE-SET', payload: 'p', target: 'DIRECT' }] })).toBeNull();
+    expect(project({ rules: [{ type: 'DOMAIN-SUFFIX', payload: 'example.com', target: 'Gaming' }] })).toBeNull();
+    expect(project({ dns: { splitMode: 'rules', directCountry: '' } })).toBeNull();
+    expect(project({ dns: { splitMode: 'off', directCountry: 'CN' } })).toBeNull();
+  });
+
+  it('keeps model_credential and provider_credential trip scopes in the previous-version layout (renamed at v27)', () => {
     const projected = projectDiskToPreviousVersion({
       schemaVersion: SCHEMA_VERSION,
       resilience: {
@@ -161,11 +220,11 @@ describe('config downgrade recovery (ADR-0016)', () => {
     });
 
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
-    expect(breakerScopeOf(projected?.disk, 'quota')).toBe('pair');
-    expect(breakerScopeOf(projected?.disk, 'rateLimit')).toBe('credential');
+    expect(breakerScopeOf(projected?.disk, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(projected?.disk, 'rateLimit')).toBe('provider_credential');
   });
 
-  it('writes model_credential and provider_credential trip scopes as pair and credential in the shadow and round-trips back through the migration', () => {
+  it('writes model_credential and provider_credential trip scopes into the shadow and round-trips back through the migration', () => {
     writeConfig(
       `schemaVersion: ${SCHEMA_VERSION}\nresilience:\n  circuitBreaker:\n    rules:\n      trip:\n        quota:\n          enabled: true\n          scope: model_credential\n        auth:\n          enabled: true\n          scope: provider_credential\n`
     );
@@ -174,8 +233,8 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(saved.success).toBe(true);
     const shadow = parse(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION - 1), 'utf8'));
     expect(shadow.schemaVersion).toBe(SCHEMA_VERSION - 1);
-    expect(breakerScopeOf(shadow, 'quota')).toBe('pair');
-    expect(breakerScopeOf(shadow, 'auth')).toBe('credential');
+    expect(breakerScopeOf(shadow, 'quota')).toBe('model_credential');
+    expect(breakerScopeOf(shadow, 'auth')).toBe('provider_credential');
     const live = parse(fs.readFileSync(cfgPath, 'utf8'));
     expect(breakerScopeOf(live, 'quota')).toBe('model_credential');
     expect(breakerScopeOf(live, 'auth')).toBe('provider_credential');

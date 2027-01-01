@@ -6,6 +6,7 @@ export class FallbackContextBuilder {
     failedOutput: string,
     validationError: string,
     targetModel: string,
+    opts?: { preserveGeneration?: boolean },
   ): CanonicalRequest {
     const input: InputItem[] = [
       ...originalRequest.input,
@@ -21,7 +22,9 @@ export class FallbackContextBuilder {
       ...originalRequest,
       model: targetModel,
       input,
-      generation: { ...originalRequest.generation, temperature: 0.1 },
+      generation: opts?.preserveGeneration
+        ? originalRequest.generation
+        : { ...originalRequest.generation, temperature: 0.1 },
     };
   }
 }

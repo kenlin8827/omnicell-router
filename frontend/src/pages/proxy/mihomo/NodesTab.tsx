@@ -18,7 +18,7 @@ import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const NodesTab: React.FC = () => {
   const {
-    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, editNode, group, groups, groupType, mihomo,
+    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, deletingNodeId, editNode, group, groups, groupType, mihomo,
     nodeBusy, nodeCatalog, nodeDialog, nodeFieldError, nodeSubmittable, nodeTest, nodes, openEndpointTest, openIpPurity, patchNodeDraft,
     probeNodeDraft, query, rawNodeForm, readingOf, refreshNodes, removeNode, saveNode, selectNode,
     setDelaySort, setGroup, setNodeDialog, setQuery, setSourceFilter, setTypeFilter, sortedNodes, sourceFilter,
@@ -151,7 +151,13 @@ export const NodesTab: React.FC = () => {
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
                     </div>
                   </td>
-                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>{node.name === 'DIRECT' ? t('proxy.direct') : node.type}</td>
+                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>
+                    {node.name === 'DIRECT'
+                      ? t('proxy.direct')
+                      : node.source.kind === 'group' && node.now
+                        ? `${node.type} · ${node.now}`
+                        : node.type}
+                  </td>
                   <td style={{ padding: '8px 10px', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sourceLabel(node.source)}</td>
                   <td style={{ padding: '8px 10px' }}>
                     <span style={{
@@ -187,11 +193,15 @@ export const NodesTab: React.FC = () => {
                           <button
                             className="btn btn-sm"
                             disabled={nodeBusy}
+                            aria-busy={deletingNodeId === node.manualId}
                             onClick={() => {
                               const manual = (mihomo.manualNodes ?? []).find(item => item.id === node.manualId);
                               if (manual) void removeNode(manual);
                             }}
-                          >{t('common.delete')}</button>
+                          >
+                            {deletingNodeId === node.manualId && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
+                            <span>{t('common.delete')}</span>
+                          </button>
                         </>
                       )}
                     </div>

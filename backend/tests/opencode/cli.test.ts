@@ -488,6 +488,22 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(lowerEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('128000');
   });
 
+  it('Claude adapter defaults main to plus and writes auto verbatim', async () => {
+    const configPath = path.join(tmpDir, 'claude-main-default.json');
+    fs.writeFileSync(configPath, JSON.stringify({ env: {} }, null, 2));
+    const adapter = new ClaudeClientAdapter();
+    adapter.getConfigPath = () => configPath;
+
+    const status = await adapter.getStatus();
+    expect(status.modelSlots.find((s) => s.key === 'main')?.default).toBe('plus');
+
+    await adapter.setup({ port: 4000, models: { main: 'plus' } });
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).env.ANTHROPIC_MODEL).toBe('plus');
+
+    await adapter.setup({ port: 4000, models: { main: 'auto' } });
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).env.ANTHROPIC_MODEL).toBe('auto');
+  });
+
   it('Codex adapter writes the native BYOK provider, leaves auth.json and sibling providers alone, and reverts', async () => {
     const configPath = path.join(tmpDir, 'config.toml');
     const authPath = path.join(tmpDir, 'auth.json');

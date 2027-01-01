@@ -128,6 +128,35 @@ describe('membershipMode defaults and v22 migration', () => {
     expect(next.plus?.members).toEqual([{ pattern: 'acme/plus' }]);
   });
 
+  it('keeps on-file price labels unless explicitly reset to null; omitted rung labels stay', () => {
+    const disk = {
+      priceLabels: [{ id: 'economy', maxInput: 1, maxOutput: 4 }, { id: 'flagship' }],
+      lite: { membershipMode: 'auto' as const, autoPriceLabels: ['economy'] },
+      plus: { membershipMode: 'auto' as const, autoPriceLabels: ['economy', 'free'] },
+      pro: { membershipMode: 'auto' as const },
+      ultra: { membershipMode: 'auto' as const },
+    };
+    const kept = completeTiersForWrite({ lite: { selection: 'priority' } } as any, disk);
+    expect(kept.priceLabels).toEqual(disk.priceLabels);
+    expect(kept.lite?.autoPriceLabels).toEqual(['economy']);
+    expect(kept.plus?.autoPriceLabels).toEqual(['economy', 'free']);
+
+    const reset = completeTiersForWrite(
+      { priceLabels: null, lite: { autoPriceLabels: null } } as any,
+      disk,
+    );
+    expect(reset.priceLabels).toBeUndefined();
+    expect(reset.lite?.autoPriceLabels).toBeUndefined();
+    expect(reset.plus?.autoPriceLabels).toEqual(['economy', 'free']);
+  });
+
+  it('keeps on-file overrides unless the write names them; null clears them', () => {
+    const disk = { lite: { membershipMode: 'auto' as const }, overrides: { 'acme/one': ['lite' as const] } };
+    expect(completeTiersForWrite({ lite: { selection: 'priority' } }, disk).overrides).toEqual(disk.overrides);
+    expect(completeTiersForWrite({ overrides: { 'acme/two': ['pro'] } }, disk).overrides).toEqual({ 'acme/two': ['pro'] });
+    expect(completeTiersForWrite({ overrides: null } as any, disk).overrides).toBeUndefined();
+  });
+
   it('treats an unknown membershipMode as manual', () => {
     const broken = writeConfig(
       'bad-mode.yaml',

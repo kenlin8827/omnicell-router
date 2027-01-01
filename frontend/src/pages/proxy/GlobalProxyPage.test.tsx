@@ -464,7 +464,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
         rcode: 0,
         answers: [{ name: 'api.example.com', type: 'A', ttl: 60, data: '93.184.216.34' }],
       },
-      egress: { via: 'proxy', proxy: '127.0.0.1:7890', proxyMode: 'manual' },
+      egress: { via: 'proxy', proxy: '127.0.0.1:7890', proxyMode: 'url' },
     });
     renderPage();
 

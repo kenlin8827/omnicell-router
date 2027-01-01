@@ -81,7 +81,7 @@ export const SessionsPage: React.FC = () => {
     hideOneShot,
     hideSubagents,
     hasChildren,
-    collectClientFamilies,
+    setClientOptions,
   } = filters;
 
   const query = useSessionsQuery({
@@ -97,7 +97,7 @@ export const SessionsPage: React.FC = () => {
     hideSubagents,
     hasChildren,
     autoRefresh,
-    onLoaded: collectClientFamilies,
+    onLoaded: setClientOptions,
   });
   const { sessions, total, loading, refresh } = query;
 
@@ -207,13 +207,55 @@ export const SessionsPage: React.FC = () => {
     else refreshAll();
   }, [page, setPage, refreshAll]);
 
-  const { clearAll, deleteOne } = useSessionMutations({
+  const { clearAll, deleteOne, deleteSelected } = useSessionMutations({
     onChanged: refreshAll,
     onCleared: clearAllSessions,
   });
 
   // Fold the loaded page into a conversation forest (see buildSessionForest).
   const rows = useMemo(() => buildSessionForest(sessions, expandedBranches), [sessions, expandedBranches]);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingSelected, setDeletingSelected] = useState(false);
+  const selectionBusy = useRef(false);
+  const selectionAnchor = useRef<string | null>(null);
+  const exitSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    selectionAnchor.current = null;
+  }, []);
+  // A different result set must not leave hidden sessions selected for deletion.
+  useEffect(() => {
+    exitSelection();
+  }, [filter, apiKeyFilter, clientFilter, tierFilter, daysFilter, hideInternal, hideOneShot, hideSubagents, hasChildren, exitSelection]);
+  const toggleSelection = useCallback((id: string, shift: boolean, order: string[]) => {
+    const start = selectionAnchor.current ? order.indexOf(selectionAnchor.current) : -1;
+    const end = order.indexOf(id);
+    const range = shift && start >= 0 && end >= 0 ? order.slice(Math.min(start, end), Math.max(start, end) + 1) : [id];
+    setSelectedIds(previous => {
+      const next = new Set(previous);
+      if (shift) for (const item of range) next.add(item);
+      else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    selectionAnchor.current = id;
+  }, []);
+  const removeSelected = useCallback(async () => {
+    if (selectionBusy.current || selectedIds.size === 0) return;
+    selectionBusy.current = true;
+    setDeletingSelected(true);
+    try {
+      const removed = await deleteSelected([...selectedIds]);
+      if (removed.length) setSelectedIds(previous => {
+        const next = new Set(previous);
+        for (const id of removed) next.delete(id);
+        return next;
+      });
+    } finally {
+      selectionBusy.current = false;
+      setDeletingSelected(false);
+    }
+  }, [deleteSelected, selectedIds]);
 
   // id → parentSessionId over the summary set and the loaded page, for
   // unfolding a selected row's ancestor chain out of collapsed branches so the
@@ -274,6 +316,8 @@ export const SessionsPage: React.FC = () => {
     (sessionId: string) => {
       const index = summaries.findIndex((s) => s.id === sessionId);
       if (index < 0) return;
+      setSelectedIds(new Set());
+      selectionAnchor.current = sessionId;
       setPage(pageForIndex(index, pageSize));
       setHighlightSessionId(sessionId);
       selectSession(sessionId);
@@ -421,7 +465,7 @@ export const SessionsPage: React.FC = () => {
 
   return (
     <div
-      className="card"
+      className="card sessions-page"
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0 }}
     >
       {/* Top band: the filter bar spans the full card width. The body below
@@ -451,6 +495,11 @@ export const SessionsPage: React.FC = () => {
               menuTargetId={railMenu?.id ?? null}
               selectionSeq={selectionSeq}
               onLocate={onLocate}
+              selectedIds={selectedIds}
+              selectionBusy={deletingSelected}
+              onSelect={toggleSelection}
+              onClearSelection={exitSelection}
+              onDeleteSelected={removeSelected}
               onSessionMenu={openRailMenu}
               width={railSize.width}
             />
@@ -491,6 +540,11 @@ export const SessionsPage: React.FC = () => {
                     onLocate(id);
                     closeRailDrawer();
                   }}
+                  selectedIds={selectedIds}
+                  selectionBusy={deletingSelected}
+                  onSelect={toggleSelection}
+                  onClearSelection={exitSelection}
+                  onDeleteSelected={removeSelected}
                   onSessionMenu={openRailMenu}
                   onCollapse={closeRailDrawer}
                 />
@@ -504,7 +558,7 @@ export const SessionsPage: React.FC = () => {
             and filter bar stay put while the rows scroll. */}
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
           {filters.viewMode === 'list' ? <SessionsTable {...listProps} /> : <SessionCardList {...listProps} />}
-          <div style={{ padding: '0 14px' }}>
+          <div className="sessions-footer sessions-pagination-footer">
             <Pagination
               page={page}
               pageSize={pageSize}
@@ -514,6 +568,7 @@ export const SessionsPage: React.FC = () => {
               showSummary
               pageSizeOptions={PAGE_SIZES}
               onPageSizeChange={changePageSize}
+              style={{ marginTop: 0, width: '100%' }}
             />
           </div>
         </div>

@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { parse as parseYaml } from 'yaml';
 import { getAllClientStatuses, setupClient, teardownClient, checkClientUpdatesNow } from '../cli/clients/index.js';
 import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
@@ -26,7 +27,8 @@ import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '..
 import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
 import { PipelineOrchestrator } from '../pipeline/orchestrator.js';
-import { getRawConfig, loadConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
+import { getRawConfig, loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
+import { migrateConfig, toRuntimeConfig } from '../config/schema.js';
 import { YAML_FILE_HEADER_ZH, YAML_FIELD_COMMENTS_ZH, type CommentLang } from '../config/comments-zh.js';
 import { YAML_FILE_HEADER_EN, YAML_FIELD_COMMENTS_EN } from '../config/comments-en.js';
 
@@ -47,7 +49,10 @@ import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
 import { registerIntegrationRoutes } from './integrations.js';
-import { reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
+import { mihomoWorkDir, reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
+import { geoAssetsPresent, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from '../egress-proxy/mihomo-geo.js';
+import { MIHOMO_GROUP_NAME_RE, sanitizeGroupType, validateMihomoGroupsBeforeSave } from '../egress-proxy/mihomo-groups.js';
+import { missingRuleSets } from '../egress-proxy/mihomo-rulesets.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
 import { APP_VERSION } from '../version.js';
@@ -3127,10 +3132,137 @@ export function registerConsoleRoutes(
     return { status: 'ok', config: cfg };
   });
 
+  const validateMihomoProxyBeforeSave = (proxy: RouterConfig['proxy'] | undefined) => {
+    const dnsError = mihomoDnsSplitValidationError(proxy?.mihomo?.dns);
+    if (dnsError) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'dns-country-required',
+          message: dnsError,
+        },
+      };
+    }
+    const dir = mihomoWorkDir();
+    if (mihomoConfigNeedsGeo(proxy?.mihomo) && !geoAssetsPresent(dir)) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'geo-missing',
+          message: 'GEOIP/GEOSITE rules or geo-based DNS split need the geo databases — download them in the proxy core panel first',
+        },
+      };
+    }
+    const missingSets = missingRuleSets(dir, proxy?.mihomo?.ruleProviders, proxy?.mihomo?.rules);
+    if (missingSets.length > 0) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'ruleset-missing',
+          missing: missingSets,
+          message: `RULE-SET rules need local rule-set files (${missingSets.join(', ')}) — download them in the proxy core panel first`,
+        },
+      };
+    }
+    return null;
+  };
+
+  // Route targets share the same name rule across URL and mihomo modes.
+  // Previously saved names stay readable even when they cannot name a group.
+  const endpointNameValidationError = (
+    currentEndpoints: Array<{ name: string }> | undefined,
+    mergedEndpoints: Array<{ name: string }> | undefined,
+  ) => {
+    if (!mergedEndpoints?.length) return null;
+    const legacy = new Set((currentEndpoints ?? []).map((e) => e.name.toLowerCase()));
+    const bad = mergedEndpoints.find(
+      (e) => !MIHOMO_GROUP_NAME_RE.test(e.name) && !legacy.has(e.name.toLowerCase()),
+    );
+    if (!bad) return null;
+    return {
+      status: 400 as const,
+      payload: {
+        success: false,
+        status: 'error',
+        code: 'endpoint-name-invalid',
+        message: `Endpoint name "${bad.name}" must be 1-64 characters without commas or control characters, like mihomo group names`,
+      },
+    };
+  };
+
   const handleSaveConfig = async (req: any, reply: any) => {
     const body = req.body as Partial<RouterConfig>;
     if (!body || typeof body !== 'object') {
       return reply.status(400).send({ success: false, message: 'Invalid config payload' });
+    }
+    if (body.proxy && typeof body.proxy === 'object') {
+      const currentProxy = loadConfig().proxy;
+      const incomingMihomo = body.proxy.mihomo;
+      const mergedProxy = mergeProxyConfig(currentProxy, body.proxy);
+      if (incomingMihomo && typeof incomingMihomo === 'object') {
+        const groupFieldTouched = (
+          Object.prototype.hasOwnProperty.call(incomingMihomo, 'groups')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'mainGroupGroups')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'groupType')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'selectedGroup')
+        );
+        if (groupFieldTouched) {
+          const rawGroups = Object.prototype.hasOwnProperty.call(incomingMihomo, 'groups')
+            ? incomingMihomo.groups
+            : (currentProxy?.mihomo?.groups ?? []);
+          const rawMainGroupGroups = Object.prototype.hasOwnProperty.call(incomingMihomo, 'mainGroupGroups')
+            ? incomingMihomo.mainGroupGroups
+            : (currentProxy?.mihomo?.mainGroupGroups ?? []);
+          const groupError = validateMihomoGroupsBeforeSave({
+            mainGroup: mergedProxy.mihomo?.selectedGroup ?? 'PROXY',
+            mainGroupType: sanitizeGroupType(incomingMihomo.groupType ?? mergedProxy.mihomo?.groupType),
+            rawMainGroupGroups,
+            rawGroups,
+            subscriptions: mergedProxy.mihomo?.subscriptions ?? [],
+            manualNodes: mergedProxy.mihomo?.manualNodes ?? [],
+          });
+          if (groupError) {
+            return reply.status(400).send({
+              success: false,
+              status: 'error',
+              code: groupError.code,
+              message: groupError.message,
+              ...(groupError.detail ? { detail: groupError.detail } : {}),
+            });
+          }
+        }
+      }
+      const validationError = mergedProxy.mode === 'mihomo'
+        ? validateMihomoProxyBeforeSave(mergedProxy)
+        : (incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'dns')
+            ? (() => {
+                const dnsError = mihomoDnsSplitValidationError(mergedProxy.mihomo?.dns);
+                return dnsError
+                  ? {
+                      status: 400 as const,
+                      payload: {
+                        success: false,
+                        status: 'error',
+                        code: 'dns-country-required',
+                        message: dnsError,
+                      },
+                    }
+                  : null;
+              })()
+            : null);
+      if (validationError) {
+        return reply.status(validationError.status).send(validationError.payload);
+      }
+      const nameError = endpointNameValidationError(currentProxy?.endpoints, mergedProxy.endpoints);
+      if (nameError) {
+        return reply.status(nameError.status).send(nameError.payload);
+      }
     }
     const result = saveConfig(body);
     if (!result.success) return reply.status(400).send(result);
@@ -3162,6 +3294,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
+    orchestrator.getSessionManager().applyConfig(loadConfig().session);
     applyResponsesChainConfig(loadConfig().responsesChain);
     orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain);
     applyDecisionCaptureConfig(loadConfig().judge); // judge dataset sampling: single-key gate judge.collectEnabled, hot too
@@ -3183,7 +3316,7 @@ export function registerConsoleRoutes(
       .getRegistry()
       .getCircuitBreakerManager()
       .applyConfig(loadConfig().circuitBreaker, loadConfig().retry); // breaker rules hot-apply (next-decision-point semantics)
-    return result;
+    return body.proxy ? { ...result, proxy: loadConfig().proxy } : result;
   };
   app.post('/api/admin/config', handleSaveConfig);
 
@@ -3194,6 +3327,66 @@ export function registerConsoleRoutes(
     const body = req.body as { yaml?: string };
     if (!body?.yaml || typeof body.yaml !== 'string') {
       return reply.status(400).send({ success: false, message: 'YAML content is required' });
+    }
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(body.yaml);
+    } catch {
+      // Let saveRawConfig surface the YAML parse error in its standard format.
+      parsed = undefined;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const { disk, tooNew } = migrateConfig(parsed);
+      if (!tooNew) {
+        const runtime = toRuntimeConfig(disk) as Partial<RouterConfig>;
+        const rawMihomo = runtime.proxy?.mihomo;
+        const sanitizedProxy = sanitizeProxyConfig(runtime.proxy);
+        if (rawMihomo && typeof rawMihomo === 'object' && (
+          Object.prototype.hasOwnProperty.call(rawMihomo, 'groups')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'mainGroupGroups')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'groupType')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'selectedGroup')
+        )) {
+          const groupError = validateMihomoGroupsBeforeSave({
+            mainGroup: sanitizedProxy.mihomo?.selectedGroup ?? 'PROXY',
+            mainGroupType: sanitizeGroupType(rawMihomo.groupType ?? sanitizedProxy.mihomo?.groupType),
+            rawMainGroupGroups: rawMihomo.mainGroupGroups ?? [],
+            rawGroups: rawMihomo.groups ?? [],
+            subscriptions: sanitizedProxy.mihomo?.subscriptions ?? [],
+            manualNodes: sanitizedProxy.mihomo?.manualNodes ?? [],
+          });
+          if (groupError) {
+            return reply.status(400).send({
+              success: false,
+              status: 'error',
+              code: groupError.code,
+              message: groupError.message,
+              ...(groupError.detail ? { detail: groupError.detail } : {}),
+            });
+          }
+        }
+        // Same contract as the JSON save: a written DNS block is validated in
+        // every mode, so an invalid split cannot hide until the mode switches.
+        const dnsError = mihomoDnsSplitValidationError(sanitizedProxy.mihomo?.dns);
+        if (dnsError) {
+          return reply.status(400).send({
+            success: false,
+            status: 'error',
+            code: 'dns-country-required',
+            message: dnsError,
+          });
+        }
+        if (sanitizedProxy.mode === 'mihomo') {
+          const validationError = validateMihomoProxyBeforeSave(sanitizedProxy);
+          if (validationError) {
+            return reply.status(validationError.status).send(validationError.payload);
+          }
+        }
+        const nameError = endpointNameValidationError(loadConfig().proxy?.endpoints, sanitizedProxy.endpoints);
+        if (nameError) {
+          return reply.status(nameError.status).send(nameError.payload);
+        }
+      }
     }
     const result = saveRawConfig(body.yaml);
     if (!result.success) return reply.status(400).send(result);
@@ -3208,6 +3401,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
+    orchestrator.getSessionManager().applyConfig(loadConfig().session); // hot-apply session TTL/strategy/cap too
     applyResponsesChainConfig(loadConfig().responsesChain); // hot-apply Responses chain budgets too
     orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain); // hot-apply native-chain budgets too
     applyDecisionCaptureConfig(loadConfig().judge); // hot-apply the judge dataset-sampling gate too (judge.collectEnabled)
@@ -3319,10 +3513,10 @@ export function registerConsoleRoutes(
   // without a restart.
   const autoReasonById = (policies: any) => {
     const decision = registry.previewAutoDecision(policies);
-    const map = new Map<string, { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] }>();
+    const map = new Map<string, { admitted: boolean; excludeReason?: string; priceLabel: string; notes: string[]; tiers: string[] }>();
     if (!decision) return map;
     for (const row of decision.verdicts) {
-      map.set(row.id, { admitted: row.admitted, excludeReason: row.excludeReason, notes: row.notes, tiers: row.tiers });
+      map.set(row.id, { admitted: row.admitted, excludeReason: row.excludeReason, priceLabel: row.priceLabel, notes: row.notes, tiers: row.tiers });
     }
     return map;
   };
@@ -3524,10 +3718,10 @@ export function registerConsoleRoutes(
   };
   app.post('/api/admin/tiers/check', handleTiersCheck);
 
-  // Switch ONE rung's membership mode. auto → manual freezes THAT rung's
-  // CURRENT live pool snapshot into exact-id members; manual → auto leaves
-  // disk members dormant. Other rungs keep their own mode. Neither path
-  // invents combo refs.
+  // Switch ONE rung's membership mode. The switch NEVER writes members: a
+  // dormant list on disk becomes that rung's manual list verbatim, a rung
+  // without one is empty until the membership table ticks models into it;
+  // manual → auto leaves disk members dormant. Other rungs keep their own mode.
   app.post('/api/admin/tiers/membership-mode', async (req: any, reply: any) => {
     const body = req.body as { tier?: unknown; mode?: unknown };
     const tier = body?.tier;
@@ -3539,18 +3733,7 @@ export function registerConsoleRoutes(
       return reply.status(400).send({ success: false, message: 'mode must be auto or manual' });
     }
     const current = materializeTiersForMutation(loadConfig().tiers);
-    const next = { ...current };
-    const policy = { ...(current[tier] ?? {}) };
-    if (mode === 'manual') {
-      const { pool } = registry.resolveTierPool(tier);
-      next[tier] = {
-        ...policy,
-        membershipMode: 'manual',
-        members: pool.map(({ model, weight }) => ({ pattern: model.id, weight })),
-      };
-    } else {
-      next[tier] = { ...policy, membershipMode: 'auto' };
-    }
+    const next = { ...current, [tier]: { ...(current[tier] ?? {}), membershipMode: mode } };
     const result = saveConfig({ tiers: next });
     if (!result.success) return reply.status(400).send(result);
     registry.applyCombos(loadConfig().combos);
@@ -4294,6 +4477,10 @@ export function registerConsoleRoutes(
         return models && typeof models === 'object' ? models : {};
       };
       const unified = await catalogRepository.list();
+      // Price labels come from the saved tiers config so the /models page shows
+      // the same dynamic classification the auto tier policy uses.
+      const { priceLabelOf, resolvePriceLabels } = await import('../providers/price-labels.js');
+      const priceLabels = resolvePriceLabels(loadConfig().tiers);
       // The AGGREGATE is the base: it is the only source that carries the whole
       // fact set per model (`type`, `modalities`, cost, overrides), and it is
       // keyed by the BARE def id. Registrations cannot be the base — their id is
@@ -4320,11 +4507,12 @@ export function registerConsoleRoutes(
               // (aggregate truth), but the badge says it cannot route.
               providerDisabled: takedowns.isDisabled(p.id),
               maintained: Object.prototype.hasOwnProperty.call(defs, m.id),
+              priceLabel: priceLabelOf({ pricing: m.cost }, priceLabels),
             }))
             .filter((m) => !maintainedOnly || m.maintained)
             .filter((m) => !typeFilter || (m.type ?? 'chat') === typeFilter);
         });
-      return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models };
+      return { status: 'ok', source: catalogRepository.lastSyncOrigin, total: models.length, models, priceLabels };
     },
 
     create: async (req: any, reply: any) => {
