@@ -166,6 +166,22 @@ export class FinOpsTracker {
     }
   }
 
+  /**
+   * Accumulate token spend from an intermediate attempt (e.g. a failed-assertion
+   * lite lead in the schema cascade) without bumping request/tier counts.
+   */
+  public recordTokenSpend(params: {
+    inputTokens: number;
+    cachedTokens: number;
+    outputTokens: number;
+    reasoningTokens?: number;
+  }): void {
+    this.inputTokens += params.inputTokens;
+    this.cachedTokens += params.cachedTokens;
+    this.outputTokens += params.outputTokens;
+    this.reasoningTokens += params.reasoningTokens || 0;
+  }
+
   public getStats(): FinOpsStats {
     const total = this.totalRequests || 1;
     const liteCount = this.tierCounts.lite;

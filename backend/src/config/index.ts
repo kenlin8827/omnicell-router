@@ -1426,11 +1426,6 @@ function sanitizeGroupInterval(value: unknown): number | undefined {
   return Math.min(MIHOMO_GROUP_INTERVAL_MAX_SEC, Math.max(MIHOMO_GROUP_INTERVAL_MIN_SEC, Math.round(n)));
 }
 
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean);
-}
-
 /**
  * Endpoint ids use stable ASCII slugs. Names share the group-name rule and
  * previously saved names are retained; new names are validated at the route.
@@ -2597,6 +2592,17 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     live.clientIdentity = fresh.clientIdentity;
     live.responsesChain = fresh.responsesChain;
     live.nativeChain = fresh.nativeChain;
+    live.retry = fresh.retry;
+    live.circuitBreaker = fresh.circuitBreaker;
+    live.fallback = fresh.fallback;
+    live.compression = fresh.compression;
+    live.session = fresh.session;
+    live.routeEntries = fresh.routeEntries;
+    live.directives = fresh.directives;
+    live.requestCapture = fresh.requestCapture;
+    live.sessionSnapshots = fresh.sessionSnapshots;
+    live.tiers = fresh.tiers;
+    live.combos = fresh.combos;
   }
   // Anonymous GitHub mirrors are read per call through the module snapshot, so
   // a save (visual or raw) must refresh it with the other hot knobs.

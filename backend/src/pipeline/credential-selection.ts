@@ -63,6 +63,12 @@ export interface CredentialSelectionCtx {
   sessionId: string;
   /** Affinity window; default `DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS`. */
   affinityWindowMs?: number;
+  /**
+   * Pre-turn activity timestamp captured before `applyRatchet` refreshes
+   * `session.lastActiveAt`. Without this override, the TTL check reads ~0 ms
+   * idle time on every returning session.
+   */
+  lastActiveAt?: number;
   /** Clock seam for tests. */
   now?: () => number;
   /**
@@ -166,7 +172,8 @@ export function selectCredential(
   const windowMs = ctx.affinityWindowMs ?? DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS;
   // Lazy TTL expiry: idle past the cache window the prefix is re-billed anyway,
   // so the binding is treated as ABSENT and the session re-spreads like new.
-  const boundLive = bound !== undefined && now - (session?.lastActiveAt ?? 0) <= windowMs;
+  const activeAt = ctx.lastActiveAt ?? session?.lastActiveAt ?? 0;
+  const boundLive = bound !== undefined && now - activeAt <= windowMs;
 
   if (bound !== undefined && boundLive) {
     const kept = healthy.find((c) => c.keyHashPrefix === bound);

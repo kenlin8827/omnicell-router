@@ -353,8 +353,8 @@ export class SessionManager {
    * cold-starting a split.
    */
   private sessionAliases = new Map<string, string>();
-  private readonly ttlMs: number;
-  private readonly maxSessions: number;
+  private ttlMs: number;
+  private maxSessions: number;
   private readonly persistPath?: string;
   private dirty = false;
   private saveTimer?: ReturnType<typeof setTimeout>;
@@ -370,6 +370,26 @@ export class SessionManager {
     this.maxSessions = this.config.maxSessions || 10000;
     this.persistPath = persistPath;
     if (persistPath) this.loadPersisted();
+  }
+
+  /**
+   * Hot-apply updated session settings without discarding live anchors or
+   * turn counters.
+   */
+  public applyConfig(config?: Partial<SessionConfig>): void {
+    this.config = {
+      enabled: config?.enabled ?? this.config.enabled,
+      strategy: config?.strategy ?? this.config.strategy,
+      ttlSeconds: config?.ttlSeconds ?? this.config.ttlSeconds,
+      maxSessions: config?.maxSessions ?? this.config.maxSessions,
+    };
+    this.ttlMs = (this.config.ttlSeconds || 3600) * 1000;
+    this.maxSessions = this.config.maxSessions || 10000;
+    this.cleanupExpiredSessions();
+  }
+
+  private isSessionExpired(session: ConversationSession, now = Date.now()): boolean {
+    return !session.placeholder && this.ttlMs > 0 && now - session.lastActiveAt > this.ttlMs;
   }
 
   /**
@@ -1134,7 +1154,13 @@ export class SessionManager {
 
   private findSession(sessionId: string, keyId?: string): ConversationSession | undefined {
     const scoped = SessionManager.scopedSessionKey(keyId, sessionId);
-    return this.sessions.get(scoped);
+    const session = this.sessions.get(scoped);
+    if (session && this.isSessionExpired(session)) {
+      this.sessions.delete(scoped);
+      this.markDirty();
+      return undefined;
+    }
+    return session;
   }
 
   /** Console lookups have no principal. Never pick an arbitrary same-name session. */
@@ -1516,7 +1542,13 @@ export class SessionManager {
   ): boolean {
     if (!this.config.enabled || this.config.strategy !== 'monotonic') return false;
     if (epochItems.length === 0) return false;
-    const session = this.sessions.get(SessionManager.scopedSessionKey(keyId, sessionId));
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
+    const session = this.sessions.get(scopedKey);
+    if (session && this.isSessionExpired(session)) {
+      this.sessions.delete(scopedKey);
+      this.markDirty();
+      return false;
+    }
     if (!session || session.placeholder || !session.recentPrefixes?.length) return false;
 
     const known = new Set(session.recentPrefixes);
@@ -1552,6 +1584,7 @@ export class SessionManager {
       allowIntercept?: boolean;
       resetRatchet?: boolean;
       deferResetCommit?: boolean;
+      deferEscalationCommit?: boolean;
       epochRequestDigest?: string | null;
       keyId?: string;
       parentSessionId?: string;
@@ -1566,7 +1599,11 @@ export class SessionManager {
     session: ConversationSession;
     ratchetApplied: boolean;
     ratchetReset?: boolean;
+    bornThisTurn?: boolean;
+    wasPlaceholderSnapshot?: ConversationSession;
     deferredReset?: { tier: TierLevel; modelId: string; provider: string };
+    deferredEscalation?: { tier: TierLevel; modelId: string; provider: string };
+    deferredHistoryTier?: TierLevel;
   } {
     this.cleanupExpiredSessions();
     const scope = opts?.keyId;
@@ -1611,6 +1648,7 @@ export class SessionManager {
     // child arrived before its parent). A placeholder carried no routing
     // state, so this is the FIRST turn, not a ratchet decision.
     if (!session || session.placeholder) {
+      const wasPlaceholderSnapshot = session?.placeholder ? { ...session } : undefined;
       const initialModel = resolveModelForTier(proposedDecision.targetTier);
       const createdAt = session?.createdAt ?? now;
       const initialCaps = SessionManager.normalizeCapList(opts?.requiredCapabilities);
@@ -1634,6 +1672,8 @@ export class SessionManager {
         finalDecision: proposedDecision,
         session,
         ratchetApplied: false,
+        bornThisTurn: true,
+        ...(wasPlaceholderSnapshot ? { wasPlaceholderSnapshot } : {}),
       };
     }
 
@@ -1648,12 +1688,20 @@ export class SessionManager {
     const intercept = opts?.allowIntercept !== false;
 
     if (this.config.strategy === 'sticky') {
+      const deferHistory = opts?.deferEscalationCommit === true;
       session.requestCount++;
       session.lastActiveAt = now;
-      session.historyTiers.push(session.maxTier);
+      if (!deferHistory) {
+        session.historyTiers.push(session.maxTier);
+      }
 
       if (!intercept) {
-        return { finalDecision: proposedDecision, session, ratchetApplied: false };
+        return {
+          finalDecision: proposedDecision,
+          session,
+          ratchetApplied: false,
+          ...(deferHistory ? { deferredHistoryTier: session.maxTier } : {}),
+        };
       }
 
       return {
@@ -1669,6 +1717,7 @@ export class SessionManager {
         },
         session,
         ratchetApplied: proposedDecision.targetTier !== session.maxTier,
+        ...(deferHistory ? { deferredHistoryTier: session.maxTier } : {}),
       };
     }
 
@@ -1751,32 +1800,47 @@ export class SessionManager {
       // 3A. Escalation triggered (e.g. lite -> plus or plus -> pro)
       const oldTier = session.maxTier;
       const upgradedModel = resolveModelForTier(proposedDecision.targetTier);
-      session.maxTier = proposedDecision.targetTier;
-      session.pinnedModel = upgradedModel.id;
-      session.pinnedProvider = upgradedModel.provider;
+      const deferEscalation = opts?.deferEscalationCommit === true;
+      const deferredEscalation = deferEscalation
+        ? { tier: proposedDecision.targetTier, modelId: upgradedModel.id, provider: upgradedModel.provider }
+        : undefined;
+      if (!deferEscalation) {
+        session.maxTier = proposedDecision.targetTier;
+        session.pinnedModel = upgradedModel.id;
+        session.pinnedProvider = upgradedModel.provider;
+        session.historyTiers.push(session.maxTier);
+      }
       session.requestCount++;
       session.lastActiveAt = now;
-      session.historyTiers.push(session.maxTier);
 
       return {
         finalDecision: {
           ...proposedDecision,
-          reason: `[Session Escalated: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
+          reason: `[Session Escalated: ${oldTier} -> ${proposedDecision.targetTier}] ${proposedDecision.reason}`,
           reasonCode: 'session.escalated',
-          reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: session.maxTier },
+          reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: proposedDecision.targetTier },
         },
         session,
         ratchetApplied: true,
+        ...(deferredEscalation ? { deferredEscalation } : {}),
       };
     } else {
       // 3B. Downgrade intercepted
       const isDowngradeAttempt = proposedRank < currentMaxRank;
+      const deferHistory = opts?.deferEscalationCommit === true;
       session.requestCount++;
       session.lastActiveAt = now;
-      session.historyTiers.push(session.maxTier);
+      if (!deferHistory) {
+        session.historyTiers.push(session.maxTier);
+      }
 
       if (!intercept) {
-        return { finalDecision: proposedDecision, session, ratchetApplied: false };
+        return {
+          finalDecision: proposedDecision,
+          session,
+          ratchetApplied: false,
+          ...(deferHistory ? { deferredHistoryTier: session.maxTier } : {}),
+        };
       }
 
       const ratchetReason = isDowngradeAttempt
@@ -1795,6 +1859,7 @@ export class SessionManager {
         },
         session,
         ratchetApplied: isDowngradeAttempt,
+        ...(deferHistory ? { deferredHistoryTier: session.maxTier } : {}),
       };
     }
   }
@@ -2007,6 +2072,15 @@ export class SessionManager {
   }
 
   public getAllSessions(): ConversationSession[] {
+    const now = Date.now();
+    let evicted = false;
+    for (const [scopedKey, session] of this.sessions.entries()) {
+      if (this.isSessionExpired(session, now)) {
+        this.sessions.delete(scopedKey);
+        evicted = true;
+      }
+    }
+    if (evicted) this.markDirty();
     return Array.from(this.sessions.values());
   }
 
@@ -2140,6 +2214,89 @@ export class SessionManager {
     this.markDirty();
   }
 
+  /**
+   * Align a newly born session's pin (and ceiling when raised) to the model
+   * that actually served Turn 1 and built the KV cache.
+   */
+  public finalizeSessionBirth(
+    sessionId: string,
+    tier: TierLevel,
+    modelId: string,
+    provider: string,
+    keyId?: string,
+  ): void {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return;
+    session.pinnedModel = modelId;
+    session.pinnedProvider = provider;
+    if ((TIER_RANK[tier] ?? 0) > (TIER_RANK[session.maxTier] ?? 0)) {
+      session.maxTier = tier;
+      session.historyTiers = [tier];
+    }
+    this.markDirty();
+  }
+
+  /**
+   * Roll back an unserved Turn-1 session entity so a failed initial turn never
+   * leaves a poisoned maxTier/pinnedModel in memory.
+   */
+  public discardUnservedBirth(
+    sessionId: string,
+    keyId?: string,
+    restorePlaceholder?: ConversationSession,
+  ): void {
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
+    if (restorePlaceholder) {
+      this.sessions.set(scopedKey, restorePlaceholder);
+    } else {
+      this.sessions.delete(scopedKey);
+    }
+    this.markDirty();
+  }
+
+  /** Commit a deferred monotonic escalation after the turn actually succeeded. */
+  public commitRatchetEscalation(
+    sessionId: string,
+    tier: TierLevel,
+    modelId: string,
+    provider: string,
+    keyId?: string,
+  ): void {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return;
+    session.maxTier = tier;
+    session.pinnedModel = modelId;
+    session.pinnedProvider = provider;
+    session.lastActiveAt = Date.now();
+    session.historyTiers.push(tier);
+    this.markDirty();
+  }
+
+  /** Record history tier for a non-escalating turn after execution succeeded. */
+  public commitTurnHistory(sessionId: string, tier: TierLevel, keyId?: string): void {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return;
+    session.historyTiers.push(tier);
+    this.markDirty();
+  }
+
+  /** Revert pre-execution turn counter bump when Step 5 failed on an existing session. */
+  public rollbackUnservedTurn(
+    sessionId: string,
+    priorLastActiveAt: number | undefined,
+    touchedAt: number | undefined,
+    keyId?: string,
+  ): void {
+    const scopedKey = SessionManager.scopedSessionKey(keyId, sessionId);
+    const session = this.sessions.get(scopedKey);
+    if (!session || session.placeholder) return;
+    session.requestCount = Math.max(1, session.requestCount - 1);
+    if (priorLastActiveAt !== undefined && touchedAt !== undefined && session.lastActiveAt === touchedAt) {
+      session.lastActiveAt = priorLastActiveAt;
+    }
+    this.markDirty();
+  }
+
   public capabilityEpochRevision(sessionId: string, keyId?: string): number {
     return this.getSession(sessionId, keyId)?.capabilityEpochRevision ?? 0;
   }
@@ -2231,25 +2388,27 @@ export class SessionManager {
 
   private cleanupExpiredSessions(): void {
     const now = Date.now();
-    if (this.sessions.size < this.maxSessions) return;
-
-    // 1. Evict expired sessions
+    // 1. Always expire idle live routing state even below maxSessions, while
+    //    keeping persisted identity anchors and turn counters intact (matching
+    //    gateway-restart semantics when a conversation resumes later).
+    let evicted = false;
     for (const [scopedKey, session] of this.sessions.entries()) {
-      if (now - session.lastActiveAt > this.ttlMs) {
-        this.deleteScopedSession(scopedKey);
+      if (this.isSessionExpired(session, now)) {
+        this.sessions.delete(scopedKey);
+        evicted = true;
       }
     }
+    if (evicted) this.markDirty();
+    if (this.sessions.size < this.maxSessions) return;
 
     // 2. If still at or exceeding capacity, evict oldest by lastActiveAt (LRU)
-    if (this.sessions.size >= this.maxSessions) {
-      const sorted = Array.from(this.sessions.entries()).sort(
-        (a, b) => a[1].lastActiveAt - b[1].lastActiveAt
-      );
-      const overflowCount = this.sessions.size - this.maxSessions + 1;
-      const toRemove = sorted.slice(0, Math.max(1, overflowCount));
-      for (const [scopedKey] of toRemove) {
-        this.deleteScopedSession(scopedKey);
-      }
+    const sorted = Array.from(this.sessions.entries()).sort(
+      (a, b) => a[1].lastActiveAt - b[1].lastActiveAt
+    );
+    const overflowCount = this.sessions.size - this.maxSessions + 1;
+    const toRemove = sorted.slice(0, Math.max(1, overflowCount));
+    for (const [scopedKey] of toRemove) {
+      this.deleteScopedSession(scopedKey);
     }
   }
 

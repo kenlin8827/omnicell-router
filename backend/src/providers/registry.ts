@@ -34,6 +34,7 @@ import {
   type RequestCapabilities,
 } from '../router/capability-match.js';
 import { isModelAllowedInTiers } from '../auth/model-access.js';
+import { credentialModelSubject, credentialSubject, getRateLimiter } from '../ratelimit/rate-limiter.js';
 import type { ModelAccessConfig } from '../config/types.js';
 import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
@@ -556,11 +557,14 @@ export class ProviderRegistry {
     // Unpriced models sort last: an unknown price cannot claim to be the
     // cheapest, and `Infinity` keeps that ordering without inventing a number.
     const host = normalizeHostHeader(upstreamHost);
+    const compareAvailablePriceId = (a: ModelRegistration, b: ModelRegistration): number =>
+      (this.modelAvailable(b).available ? 1 : 0) - (this.modelAvailable(a).available ? 1 : 0) ||
+      comparePriceThenId(a, b);
     if (host) {
       const scoped = hits.filter((m) => this.providerHosts.get(m.provider) === host);
-      if (scoped.length > 0) return scoped.sort(comparePriceThenId);
+      if (scoped.length > 0) return scoped.sort(compareAvailablePriceId);
     }
-    return hits.sort(comparePriceThenId);
+    return hits.sort(compareAvailablePriceId);
   }
 
   /** Raw provider config (any type) — used for provider baseUrl/apiKey
@@ -597,6 +601,11 @@ export class ProviderRegistry {
     const exclude = policies?.exclude;
     if (exclude?.length && globMatchAny(exclude, m.id)) return 'exclude';
     return '';
+  }
+
+  /** True when the global pool denylist (`tiers.exclude`) vetoes `m`. */
+  public isExcludedByTierPolicy(m: ModelRegistration): boolean {
+    return Boolean(this.policyRejectionReason(this.tierPolicies, m));
   }
 
   /** Weight of a model inside a tier: from THIS tier's claiming member rule
@@ -1073,7 +1082,23 @@ export class ProviderRegistry {
     maxTier?: TierLevel,
     sameTierOnly = false,
     capabilities?: RequestCapabilities,
-  ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
+    opts?: {
+      allowedTiers?: readonly TierLevel[];
+      modelAccess?: ModelAccessConfig;
+      admits?: (model: ModelRegistration) => boolean;
+    },
+  ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean; tier: TierLevel } | null {
+    const allowedSet = opts?.allowedTiers && opts.allowedTiers.length > 0 ? new Set<TierLevel>(opts.allowedTiers) : undefined;
+    const filterAllowed = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
+      let out = entries;
+      if (opts?.modelAccess) {
+        out = out.filter((e) => isModelAllowedInTiers(e.model.id, opts.modelAccess, this.tiersOf(e.model)));
+      }
+      if (opts?.admits) {
+        out = out.filter((e) => opts.admits!(e.model));
+      }
+      return out;
+    };
     const filterEntries = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
       if (!capabilities?.hasHardRequirements) return { confirmed: entries, unknown: [] as typeof entries };
       const confirmed: typeof entries = [];
@@ -1085,22 +1110,27 @@ export class ProviderRegistry {
       }
       return { confirmed, unknown };
     };
-    const matchEntries = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
-      if (!capabilities?.hasHardRequirements) return this.bestEffortMatch(entries, requested);
-      const { confirmed, unknown } = filterEntries(entries);
+    const matchEntries = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>, targetTier: TierLevel) => {
+      const allowedEntries = filterAllowed(entries);
+      if (!capabilities?.hasHardRequirements) {
+        const match = this.bestEffortMatch(allowedEntries, requested);
+        return match ? { ...match, tier: targetTier } : null;
+      }
+      const { confirmed, unknown } = filterEntries(allowedEntries);
       // Prefer confirmed-capable models over unknown ones when matching effort.
-      return this.bestEffortMatch(confirmed, requested) ?? this.bestEffortMatch(unknown, requested);
+      const match = this.bestEffortMatch(confirmed, requested) ?? this.bestEffortMatch(unknown, requested);
+      return match ? { ...match, tier: targetTier } : null;
     };
 
     if (requested === 'none') {
       // No thinking requested. Legacy pass-through (any model) UNLESS a
       // member rule maps `none` to a real level (e.g. none→high):
       // then the mapped candidates compete and the mapped level is served.
-      const entries = this.tierPoolEntries(tier, healthyOnly, { costOrder });
+      const entries = filterAllowed(this.tierPoolEntries(tier, healthyOnly, { costOrder }));
       const { confirmed, unknown } = filterEntries(entries);
       const eligible = capabilities?.hasHardRequirements ? [...confirmed, ...unknown] : entries;
       if (eligible.some((e) => applyEffortMap(e.effortMap, 'none') !== 'none')) {
-        const mapped = matchEntries(entries);
+        const mapped = matchEntries(entries, tier);
         if (mapped) return mapped;
       }
       // Pass-through head is NOT a selection: the caller's per-request chain
@@ -1108,21 +1138,29 @@ export class ProviderRegistry {
       // advance it twice per request and serve every second draw. The pool
       // head (all health levels, never drawn) is the same model the chain
       // would lead with.
+      const fallbackEntries = filterAllowed(this.tierPoolEntries(tier, false, { costOrder }));
+      const fallbackEligible = capabilities?.hasHardRequirements
+        ? (() => {
+            const f = filterEntries(fallbackEntries);
+            return [...f.confirmed, ...f.unknown];
+          })()
+        : fallbackEntries;
       const head =
         (confirmed[0] ?? unknown[0] ?? eligible[0])?.model ??
-        this.getCandidateModelsForTier(tier, false, { costOrder, capabilities })[0];
-      if (head) return { model: head, actualEffort: 'none', degraded: false };
+        fallbackEligible[0]?.model;
+      if (head) return { model: head, actualEffort: 'none', degraded: false, tier };
       // Pool empty at every health level: keep the getter's cross-tier /
-      // throw contract. No rotation draw can happen here — a pool with no
-      // candidate has nothing for pickPrimary to advance.
+      // throw contract. When caller opts restrict access/tiers/admits, return
+      // null so the caller's own pool logic handles denial/escalation.
+      if (opts?.modelAccess || opts?.admits || allowedSet) return null;
       const m = this.getModelForTier(tier, healthyOnly, costOrder, capabilities);
-      if (m) return { model: m, actualEffort: 'none', degraded: false };
+      if (m) return { model: m, actualEffort: 'none', degraded: false, tier };
       return null;
     }
 
     // Pass 1: pick from the requested tier (each candidate is first translated
     // by ITS pool's effortMap, then capability-clamped — see bestEffortMatch).
-    const tierPick = matchEntries(this.tierPoolEntries(tier, healthyOnly, { costOrder }));
+    const tierPick = matchEntries(this.tierPoolEntries(tier, healthyOnly, { costOrder }), tier);
     if (tierPick) return tierPick;
 
     // Pass 2: cross-tier fallback — search all tiers in tier-rank order
@@ -1137,7 +1175,8 @@ export class ProviderRegistry {
     for (const t of tierOrder) {
       if (t === tier) continue;
       if (maxTier !== undefined && TIER_RANK[t] > TIER_RANK[maxTier]) continue;
-      const pick = matchEntries(this.tierPoolEntries(t, healthyOnly, { costOrder }));
+      if (allowedSet && !allowedSet.has(t)) continue;
+      const pick = matchEntries(this.tierPoolEntries(t, healthyOnly, { costOrder }), t);
       if (pick) return pick;
     }
     return null;
@@ -1602,6 +1641,9 @@ export class ProviderRegistry {
     if (!chain || chain.length === 0) return undefined;
     const selection = selectCredential(undefined, model, chain, this.circuitBreakerManager, {
       sessionId: sessionSeed,
+      spreadCapped: (prefix) =>
+        !getRateLimiter().peek(credentialSubject(model.provider, prefix)).allowed ||
+        !getRateLimiter().peek(credentialModelSubject(model.provider, prefix, model.id)).allowed,
     });
     if (selection.credential) return selection.credential;
     if (selection.reason === 'all-disabled') {

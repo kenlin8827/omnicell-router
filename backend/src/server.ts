@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { registerConsoleRoutes, validateApiKey } from './routes/console.js';
 import { isWebAuthActive, isAdminAuthEndpoint, parseSessionCookie, verifySessionToken } from './auth/web-auth.js';
-import { getModelAccessPolicy, isModelAllowed, isAutoEntryUsable } from './auth/model-access.js';
+import { getModelAccessPolicy, isModelAllowed, isModelAllowedInTiers, isAutoEntryUsable } from './auth/model-access.js';
 import {
   registerRuntimeConfigRef,
   loadConfig,
@@ -1616,11 +1616,24 @@ export function createServer(
       // Same verdicts as before, applied per model entry; providers whose
       // entire model map filters out are dropped (a provider key with an
       // empty models map would be a dead catalog entry).
-      const tierAllowed = (t: string) => allModels.some((m) => m.tier === t && isModelAllowed(m.id, policy, m.tier));
+      const allowedModel = (m: any): boolean => {
+        const tiers = registry.tiersOf(m);
+        return tiers.length > 0
+          ? isModelAllowedInTiers(m.id, policy, tiers)
+          : isModelAllowed(m.id, policy, m.tier);
+      };
+      const tierAllowed = (t: string) =>
+        allModels.some((m) => {
+          const tiers = registry.tiersOf(m);
+          return (tiers.length > 0 ? tiers.includes(t as any) : m.tier === t) && allowedModel(m);
+        });
       const verdict = (id: string, ocr: any): boolean => {
-        if (ocr?.parent) return isModelAllowed(ocr.parent, policy, ocr?.tier);
+        if (ocr?.parent) {
+          const parentModel = registry.getModel(ocr.parent);
+          return parentModel ? allowedModel(parentModel) : isModelAllowed(ocr.parent, policy, ocr?.tier);
+        }
         if (ocr?.kind === 'combo') {
-          return registry.resolveCombo(id).every((mem: any) => isModelAllowed(mem.id, policy, mem.tier));
+          return registry.resolveCombo(id).every((mem: any) => allowedModel(mem));
         }
         if (ocr?.kind === 'auto' || ocr?.kind === 'tier') {
           // Virtual auto* entries honor runtime viability: bare `auto` needs an
@@ -1629,7 +1642,9 @@ export function createServer(
         }
         // Concrete entry — the model key is the upstream name; the policy
         // vocabulary is the full registered id (ocr.model).
-        return isModelAllowed(ocr?.model ?? id, policy, ocr?.tier);
+        const concreteId = ocr?.model ?? id;
+        const concreteModel = registry.getModel(concreteId);
+        return concreteModel ? allowedModel(concreteModel) : isModelAllowed(concreteId, policy, ocr?.tier);
       };
       for (const pid of Object.keys(providers)) {
         const models = providers[pid].models as Record<string, any>;
@@ -1681,14 +1696,26 @@ export function createServer(
     // their base model's verdict; combos pass only when EVERY member does;
     // virtual auto* ids honor the same runtime viability as the listing.
     if (policy) {
-      const tierAllowed = (t: string) => all.some((m) => m.tier === t && isModelAllowed(m.id, policy, m.tier));
+      const allowedModel = (m: any): boolean => {
+        const tiers = registry.tiersOf(m);
+        return tiers.length > 0
+          ? isModelAllowedInTiers(m.id, policy, tiers)
+          : isModelAllowed(m.id, policy, m.tier);
+      };
+      const tierAllowed = (t: string) =>
+        all.some((m) => {
+          const tiers = registry.tiersOf(m);
+          return (tiers.length > 0 ? tiers.includes(t as any) : m.tier === t) && allowedModel(m);
+        });
       const allowed = liveCombo
-        ? registry.resolveCombo(model).every((mem) => isModelAllowed(mem.id, policy, mem.tier))
+        ? registry.resolveCombo(model).every((mem) => allowedModel(mem))
         : variantRef
-          ? isModelAllowed(variantRef.base.id, policy, variantRef.base.tier)
+          ? allowedModel(variantRef.base)
           : isVirtual
             ? isAutoEntryUsable(model, policy, tierAllowed)
-            : isModelAllowed(model, policy, specific?.tier);
+            : specific
+              ? allowedModel(specific)
+              : isModelAllowed(model, policy);
       if (!allowed) {
         return reply.status(404).send({
           error: { message: `Model '${model}' not found`, type: 'invalid_request_error' },

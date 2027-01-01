@@ -21,7 +21,7 @@ corrected matrix as a contract.
 | Entry mode | Tier may move by gateway judgment? | Effort may be inferred? | Session interaction |
 | :--- | :--- | :--- | :--- |
 | `auto` (bare alias) / unregistered names (resolve to `auto`, §1 step 7 of ADR-0003) | **YES** — full autonomy | YES (routing judge, entry table, `@ocr-*` directives) | `'ratchet'` — upgrade, downgrade interception, pin read/follow |
-| Forced tier: tier alias (`lite`/`plus`/`pro`/`ultra`), `routing.mode` lever, `router_options.force_tier` | **NO** — the forced tier is a contract | NO inference (client value / variant pin / model spec only) | `'explicit'` — recorded, proposal NEVER rewritten downward; a forced tier ABOVE the peak is a sanctioned ceiling rise (re-pins the session, as any upgrade); at/below the peak the pin in another tier is neither followed nor rewritten (untouched for later auto turns); zombie ids repair to the forced tier's healthy head; the empty-tier degraded landing still follows |
+| Forced tier: tier alias (`lite`/`plus`/`pro`/`ultra`), `routing.mode` lever, `router_options.force_tier` | **NO** — the forced tier is a contract | NO inference (client value / variant pin / model spec only) | `'explicit'` — recorded, proposal NEVER rewritten downward; a forced tier ABOVE the peak is a sanctioned ceiling rise (re-pins the session, as any upgrade); at/below the peak the pin is followed only when it belongs to the forced tier's live `tierPool` (and its cheapest price bucket when `costOrder` is active), never by home-tier `m.tier` equality; a pin outside the pool is neither followed nor rewritten (untouched for later auto turns); policy-excluded (`tiers.exclude`) and zombie ids repair to the forced tier's healthy head; the empty-tier degraded landing still follows |
 | Explicit model (full id / `#variant` / bare name) | **NO** — the named model serves or errors; NEVER substituted (no cross-model failover; in-place same-model retry and credential re-spread stay). A client may opt in per request via `router_options.failover: true` | NO inference (same as forced tier) | `'explicit'` — plus pin write-back when the named model served |
 | Combo | **NO** — the composition is authoritative | NO | `'bypass'` — no session entity, no pin, no ceiling |
 
@@ -88,8 +88,10 @@ corrected matrix as a contract.
   `retry.test.ts` rewritten to encode the contract (auto entry-hit lite keeps the tail;
   forced lite fails loud).
 - 2026-10-21: pin-follow refinement — a forced turn follows the session pin only within the
-  forced tier (KV affinity), repairs zombie ids to the forced tier's healthy head, and keeps
-  the empty-tier degrade landing; a pin living in another tier is neither followed nor
+  forced tier's live `tierPool` (and cheapest price bucket when `costOrder` is active, never
+  home-tier `m.tier` equality — KV affinity without dragging cost mode onto flagship pins),
+  repairs policy-excluded (`tiers.exclude`) and zombie ids to the forced tier's healthy head,
+  and keeps the empty-tier degrade landing; a pin outside that pool is neither followed nor
   rewritten (`pin-eviction.test.ts` cross-tier-move assertion updated accordingly).
 - 2026-11-28: a cascade-eligible turn now SKIPS the pre-execution auto draw — previously the
   placeholder pick advanced the rotation cursor for a model the cascade then discarded, so a

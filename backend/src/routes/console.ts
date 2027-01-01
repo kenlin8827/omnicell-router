@@ -3294,6 +3294,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
+    orchestrator.getSessionManager().applyConfig(loadConfig().session);
     applyResponsesChainConfig(loadConfig().responsesChain);
     orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain);
     applyDecisionCaptureConfig(loadConfig().judge); // judge dataset sampling: single-key gate judge.collectEnabled, hot too
@@ -3389,6 +3390,7 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
+    orchestrator.getSessionManager().applyConfig(loadConfig().session); // hot-apply session TTL/strategy/cap too
     applyResponsesChainConfig(loadConfig().responsesChain); // hot-apply Responses chain budgets too
     orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain); // hot-apply native-chain budgets too
     applyDecisionCaptureConfig(loadConfig().judge); // hot-apply the judge dataset-sampling gate too (judge.collectEnabled)

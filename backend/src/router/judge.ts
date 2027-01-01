@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CanonicalRequest, Usage } from '../ir/types.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, ReasonParams, type CriteriaProfile } from '../types/router.js';
 import { JudgeConfig, ModelRegistration } from '../config/types.js';
@@ -427,7 +428,7 @@ export class RoutingJudge {
       registry,
       this.buildRequest(state, model.id, askEffort, criteriaProfile),
       model,
-      { signal, upstreamEventContext }
+      { signal, upstreamEventContext, seed: randomUUID() }
     )
       .then((decision) => {
         const answer = (decision.response as any)?.answers?.tier;
