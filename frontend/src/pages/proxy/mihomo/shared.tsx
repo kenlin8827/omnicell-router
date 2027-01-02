@@ -1,6 +1,6 @@
 /** Shared types, constants and small presentational helpers for the proxy core panel. */
 import React from 'react';
-import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { CheckCircle2, Globe, XCircle, Loader2 } from 'lucide-react';
 import { BrandIcon } from '../../../components/BrandIcons';
 import { InfoTip } from '../../../components/InfoTip';
 import { ProviderLogo } from '../../../components/ProviderLogo';
@@ -163,14 +163,20 @@ export const RULES_CARD_HEADER: React.CSSProperties = {
 export const MANUAL_RULE_SOURCE = '__manual__';
 export const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
-/** Candidate endpoints for the endpoint connectivity dialog. Presets only — the field
- *  stays free text, because the right endpoint is whatever is reachable from
- *  BOTH this machine and the selected nodes. Google's two presets carry the
- *  official multicolor G (`google.color.svg`); Gemini keeps the provider glyph,
- *  which IS the Gemini sparkle. */
-export type EndpointMark = { kind: 'provider'; id: string } | { kind: 'brand'; name: string };
-export type TestUrlPreset = { id: string; label: string; url: string; logo: EndpointMark };
-export const TEST_URL_PRESETS: TestUrlPreset[] = [
+/** Candidate endpoints for the endpoint connectivity dialog. The built-in
+ *  presets are a catalogue; operator-added sites live beside them in this
+ *  browser only. The field stays free text either way, because the right
+ *  endpoint is whatever is reachable from BOTH this machine and the selected
+ *  nodes. Google's two presets carry the official multicolor G
+ *  (`google.color.svg`); Gemini keeps the provider glyph, which IS the Gemini
+ *  sparkle. A custom site has no brand glyph, so it gets a neutral globe on
+ *  the same plate. */
+export type EndpointMark = { kind: 'provider'; id: string } | { kind: 'brand'; name: string } | { kind: 'globe' };
+export type TestSite = { id: string; label: string; url: string; logo: EndpointMark };
+/** An operator-defined test site. The label is optional on input and falls
+ *  back to the host, so every stored site has both. */
+export type CustomTestSite = { id: string; label: string; url: string };
+export const TEST_URL_PRESETS: TestSite[] = [
   { id: 'google204', label: 'Google 204', url: DEFAULT_MIHOMO_TEST_URL, logo: { kind: 'brand', name: 'google' } },
   { id: 'google', label: 'Google', url: 'https://www.google.com', logo: { kind: 'brand', name: 'google' } },
   { id: 'youtube', label: 'YouTube', url: 'https://www.youtube.com/generate_204', logo: { kind: 'brand', name: 'youtube' } },
@@ -189,20 +195,88 @@ export const TEST_URL_PRESETS: TestUrlPreset[] = [
 /** A short default roster — the full catalogue stays one tick away in the
  *  manage dialog instead of turning the tab into a wall of cards. */
 export const DEFAULT_TEST_PRESET_IDS = ['google204', 'cloudflare204', 'github', 'openai', 'anthropic', 'gemini'];
-export const TEST_PRESETS_STORAGE_KEY = 'ocr_proxy_test_presets';
+/** Browser-local site preferences. The selection key predates custom sites and
+ *  keeps its name so an existing selection survives the upgrade. */
+export const TEST_SITES_STORAGE_KEY = 'ocr_proxy_test_presets';
+export const CUSTOM_TEST_SITES_STORAGE_KEY = 'ocr_proxy_test_custom_sites';
+const CUSTOM_SITE_LOGO: EndpointMark = { kind: 'globe' };
+/** Custom site ids carry a prefix no preset uses, so the two rosters can
+ *  never collide and a stored selection stays unambiguous. */
+export const CUSTOM_SITE_ID = 'custom:';
+export const newCustomTestSiteId = (): string =>
+  `${CUSTOM_SITE_ID}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+/** The full site roster in display order: built-in presets first, then the
+ *  operator's own sites in the order they were added. */
+export const allTestSites = (customSites: readonly CustomTestSite[]): TestSite[] => [
+  ...TEST_URL_PRESETS,
+  ...customSites.map(site => ({ ...site, logo: CUSTOM_SITE_LOGO })),
+];
 
 /** Browser-local visibility preference. Absent or malformed = defaults; an
- *  explicit `[]` stays empty (the operator unticked everything on purpose). */
-export const loadVisibleTestPresetIds = (): string[] => {
+ *  explicit `[]` stays empty (the operator unticked everything on purpose).
+ *  Ids are not validated here because custom ids are only known to the caller;
+ *  unknown ids are dropped when the roster is assembled. */
+export const loadVisibleTestSiteIds = (): string[] => {
   try {
-    const raw = localStorage.getItem(TEST_PRESETS_STORAGE_KEY);
+    const raw = localStorage.getItem(TEST_SITES_STORAGE_KEY);
     if (raw === null) return [...DEFAULT_TEST_PRESET_IDS];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [...DEFAULT_TEST_PRESET_IDS];
-    const known = new Set(TEST_URL_PRESETS.map(p => p.id));
-    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && known.has(v))));
+    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && v !== '')));
   } catch {
     return [...DEFAULT_TEST_PRESET_IDS];
+  }
+};
+
+/** Browser-local custom sites. Malformed entries are dropped one by one, so a
+ *  single damaged row never wipes the operator's list. */
+export const loadCustomTestSites = (): CustomTestSite[] => {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TEST_SITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const sites: CustomTestSite[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const { id, label, url } = item as Record<string, unknown>;
+      if (typeof id !== 'string' || typeof label !== 'string' || typeof url !== 'string') continue;
+      const normalized = normalizeTestSiteUrl(url);
+      if (!id.startsWith(CUSTOM_SITE_ID) || !normalized) continue;
+      if (sites.some(site => site.id === id || site.url === normalized)) continue;
+      sites.push({ id, label: label.trim() || endpointHost(normalized), url: normalized });
+    }
+    return sites;
+  } catch {
+    return [];
+  }
+};
+
+export const persistTestSites = (visibleIds: string[], customSites: CustomTestSite[]): void => {
+  try {
+    localStorage.setItem(TEST_SITES_STORAGE_KEY, JSON.stringify(visibleIds));
+    localStorage.setItem(CUSTOM_TEST_SITES_STORAGE_KEY, JSON.stringify(customSites));
+  } catch { /* best-effort */ }
+};
+
+/** Parse an operator-typed address into a probe URL. Only http(s) targets with
+ *  a host and no embedded credentials are accepted (the backend's
+ *  `parseRequestTestUrl` refuses the same shapes); a bare host gets `https://`
+ *  prepended. Returns the canonical href (`new URL` normalisation) or null
+ *  when invalid. */
+export const normalizeTestSiteUrl = (input: string): string | null => {
+  const raw = input.trim();
+  if (!raw) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
   }
 };
 
@@ -217,9 +291,17 @@ export const endpointHost = (url: string): string => {
 
 /** Endpoint mark at one weight for both sources: ProviderLogo draws its own
  *  plate, so a colored brand icon gets the identical plate (a bare `img` would
- *  read as a different size in the same grid). */
+ *  read as a different size in the same grid). `globe` is the neutral mark of
+ *  an operator-defined site, which has no brand glyph. */
 export const EndpointLogo: React.FC<{ mark: EndpointMark; size?: number }> = ({ mark, size = ENDPOINT_LOGO_PX }) => {
   if (mark.kind === 'provider') return <ProviderLogo providerId={mark.id} logoMap={{}} size={size} />;
+  if (mark.kind === 'globe') {
+    return (
+      <div style={logoPlateStyle(size)}>
+        <Globe size={Math.round(size * 0.56)} style={{ color: 'var(--text-dim)' }} />
+      </div>
+    );
+  }
   return (
     <div
       style={logoPlateStyle(size)}
@@ -243,6 +325,10 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
   const failKey = route === 'machine' ? 'proxy.connMachineFail' : 'proxy.connFail';
   const timedOut = probe?.error === 'timeout';
   const errorText = timedOut ? t('proxy.testUrlTimeout') : (probe?.error ?? 'error');
+  // Untested: keep the line's height so a result landing later does not shift
+  // the card, but paint nothing — a lone "—" reads as a missing value, not as
+  // "not probed yet", and it was the noisiest mark on every untested card.
+  if (!probe) return <div aria-hidden style={{ minHeight: 18 }} />;
   return (
     <div style={{ minHeight: 18, fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', gap: 6 }} title={timedOut ? undefined : probe?.error}>
       {probe?.state === 'testing' && <><Loader2 size={ICON_SIZE['xs']} style={SPIN} /><span style={{ color: 'var(--text-dim)' }}>{t('proxy.testUrlRunning')}</span></>}
@@ -269,7 +355,6 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
           )}
         </>
       )}
-      {!probe && <span style={{ color: 'var(--text-dim)' }}>—</span>}
     </div>
   );
 };
@@ -288,6 +373,7 @@ export const sectionTitle: React.CSSProperties = {
  *  English codes; the console never shows their raw message. */
 export const CORE_ERROR_KEYS: Record<string, string> = {
   'not-running': 'proxy.notRunning',
+  'ambiguous-node': 'proxy.nodeAmbiguous',
   'dns-timeout': 'proxy.dnsTestTimeout',
   'dns-disabled': 'proxy.dnsTestDisabled',
   'ip-purity-timeout': 'proxy.ipPurityTimeout',

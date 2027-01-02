@@ -22,6 +22,7 @@ import { Combobox } from './Combobox';
 import { QuotaPeek } from './QuotaPeek';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import { UpdateBanner } from './UpdateBanner';
+import { TunRestartNotice } from './TunRestartNotice';
 import { WindowControls } from './WindowControls';
 import { DownloadCenter } from './DownloadCenter';
 import { copyToClipboard } from '../lib/clipboard';
@@ -827,6 +828,7 @@ export const Layout: React.FC = () => {
             onDismiss={dismissUpdate}
           />
         )}
+        <TunRestartNotice status={status} />
         <main className="app-main">
           <div className="page-canvas" style={isPlayground ? { display: 'none' } : undefined}>
             <Outlet context={{ status, statusError, refreshStatus }} />

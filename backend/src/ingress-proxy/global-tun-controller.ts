@@ -41,8 +41,9 @@ import {
   type MihomoSidecarDeps,
 } from '../egress-proxy/mihomo-sidecar.js';
 import { MihomoClient } from '../egress-proxy/mihomo-client.js';
-import { disableGlobalProxy, hasSystemProxySnapshot } from './global-proxy.js';
+import { clearChosenGlobalProxyMode, disableGlobalProxy, hasSystemProxySnapshot, writeChosenGlobalProxyMode } from './global-proxy.js';
 import {
+  beginTunRestoreInFlight,
   checkTunAvailability,
   clearTunCaptureState,
   foreignTunCapture,
@@ -305,7 +306,10 @@ async function disarmRuntimeTun(proxy: ProxyConfig): Promise<boolean> {
       for (let attempt = 0; attempt < TUN_DISARM_VERIFY_ATTEMPTS; attempt++) {
         try {
           const enabled = await client.tunEnabled();
-          if (enabled !== true) return true;
+          if (enabled !== true) {
+            markTunCaptureActive(false);
+            return true;
+          }
         } catch {
           // Controller may be applying the change; retry the read-back.
         }
@@ -457,6 +461,7 @@ async function enableTunCaptureUnlocked(opts: EnableTunCaptureOptions): Promise<
       await takeOverSystemProxyForTun(ingressPort, opts.bypassList ?? [], async () => {});
       resetHealing();
       markTunCaptureActive(true);
+      writeChosenGlobalProxyMode('tun');
       return existing;
     }
     // Another application's TUN cannot be taken over, only refused — naming
@@ -493,29 +498,45 @@ async function enableTunCaptureUnlocked(opts: EnableTunCaptureOptions): Promise<
       upstreamPort,
       directListenerName: DEFAULT_TUN_DIRECT_LISTENER,
     };
-    // Persist the fail-closed ownership marker BEFORE the capture layer can go
-    // live: gateway egress must never dial a raw socket that TUN would capture
-    // back into the ingress proxy. Ports are reused where possible, so no
-    // marker ever points at a freshly rotated (dead) loopback endpoint during
-    // a normal enable.
-    writeTunCaptureState(state);
+    // Persist the fail-closed ownership marker right before the core loads or
+    // starts TUN — AFTER any OS elevation consent dialog has been granted
+    // (ADR-0065 §7). That way gateway egress never dials a raw socket once TUN
+    // routes can go live, and never fails closed while a consent dialog sits
+    // unanswered on screen.
+    let markerWritten = false;
+    const persistMarker = (): void => {
+      if (markerWritten) return;
+      writeTunCaptureState(state);
+      markerWritten = true;
+    };
     const sidecarDeps: MihomoSidecarDeps = {
       ...(opts.proxy ? { config: opts.proxy } : {}),
       tunState: state,
       ingressRunning: () => true,
+      onBeforeTunActivate: persistMarker,
     };
+    const needsSupervisedSwitch = currentCore.running
+      && availability.elevation === 'prompt'
+      && !supervisedCoreIsLive(sidecarDepsFor(opts.proxy));
     let result: MihomoOpResult;
     try {
-      result = await reconcileMihomoSidecar(undefined, sidecarDeps);
-      if (
-        !result.ok
-        && currentCore.running
-        && (result.code === 'reload-failed' || result.code === 'tun-failed')
-      ) {
-        // A healthy core whose live reload cannot arm TUN gets one controlled
-        // restart as recovery; an already-armed/healthy core never reaches here.
-        console.warn(`[GlobalTun] live reload failed (${result.code}); retrying with an owned core restart`);
+      if (needsSupervisedSwitch) {
+        // An unprivileged running core cannot arm TUN by reload; go straight to
+        // the supervised restart, which asks for consent BEFORE stopping the
+        // running core so a declined dialog leaves the core untouched.
         result = await restartMihomoSidecar(sidecarDeps);
+      } else {
+        result = await reconcileMihomoSidecar(undefined, sidecarDeps);
+        if (
+          !result.ok
+          && currentCore.running
+          && (result.code === 'reload-failed' || result.code === 'tun-failed')
+        ) {
+          // A healthy core whose live reload cannot arm TUN gets one controlled
+          // restart as recovery; an already-armed/healthy core never reaches here.
+          console.warn(`[GlobalTun] live reload failed (${result.code}); retrying with an owned core restart`);
+          result = await restartMihomoSidecar(sidecarDeps);
+        }
       }
     } catch (err) {
       result = {
@@ -548,7 +569,12 @@ async function enableTunCaptureUnlocked(opts: EnableTunCaptureOptions): Promise<
       // `disableTunCapture`, which needs the same proof, can no longer clear
       // it either.
       let disarmed: boolean;
-      if (result.coreStopped === true) {
+      if (!markerWritten && (result.code === 'elevation-declined' || result.code === 'elevation-unavailable')) {
+        // Consent was never granted and no TUN core was started: leave any
+        // running unprivileged core untouched and only scrub generated TUN config.
+        await scrubGeneratedTun(opts.proxy);
+        disarmed = false;
+      } else if (result.coreStopped === true) {
         clearTunCaptureState();
         disarmed = true;
       } else {
@@ -556,7 +582,7 @@ async function enableTunCaptureUnlocked(opts: EnableTunCaptureOptions): Promise<
       }
       if (disarmed) {
         await settleCoreAfterTunTeardown(opts.proxy);
-      } else {
+      } else if (markerWritten) {
         console.warn('[GlobalTun] failed TUN start could not be disarmed; keeping the ownership marker fail-closed');
       }
       // The two elevation answers are the operator's, not a core fault: the
@@ -583,6 +609,7 @@ async function enableTunCaptureUnlocked(opts: EnableTunCaptureOptions): Promise<
     });
     resetHealing();
     markTunCaptureActive(true);
+    writeChosenGlobalProxyMode('tun');
     console.log(
       `[GlobalTun] TUN capture enabled: ingress=127.0.0.1:${ingressPort} direct=127.0.0.1:${directPort}`,
     );
@@ -654,7 +681,14 @@ async function disableTunCaptureUnlocked(): Promise<DisableTunCaptureResult> {
  * gateway exit, never on this path.
  */
 export function disableTunCapture(): Promise<DisableTunCaptureResult> {
-  return enqueue(disableTunCaptureUnlocked);
+  return enqueue(async () => {
+    const result = await disableTunCaptureUnlocked();
+    // An explicit leave clears the chosen-mode record; automatic boot/heal
+    // disarms go through disarmAndClear and keep it so the console can still
+    // prompt the operator to start TUN again.
+    clearChosenGlobalProxyMode();
+    return result;
+  });
 }
 
 /**
@@ -667,6 +701,10 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
   return enqueue(async () => {
     const state = readTunCaptureState();
     if (!state) return;
+    // The marker itself may be cleared below when this boot cannot honour it;
+    // the chosen-mode record keeps the operator's TUN selection visible to the
+    // console so it can point back to the Global Proxy page.
+    writeChosenGlobalProxyMode('tun');
     const proxy = currentProxy();
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const configuredPort = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
@@ -692,6 +730,8 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
 async function resumeTunUnlocked(proxyOverride?: ProxyConfig): Promise<void> {
   let existing = readTunCaptureState();
   if (!existing) return;
+  // Record the selection before any failure path below can clear the marker.
+  writeChosenGlobalProxyMode('tun');
   const proxy = currentProxy(proxyOverride);
   const fp = getRuntimeConfigRef()?.ingressProxy;
   const livePorts = liveIngressListenPorts(fp);
@@ -806,7 +846,18 @@ async function resumeTunUnlocked(proxyOverride?: ProxyConfig): Promise<void> {
 
 /** Called once the ingress proxy is listening: restore a persisted TUN marker. */
 export function resumeTunAfterIngressReady(): Promise<void> {
-  return enqueue(() => resumeTunUnlocked());
+  return enqueue(async () => {
+    // No marker, nothing to restore — don't announce a restore in flight.
+    if (readTunCaptureState() === null) return;
+    // The whole attempt counts as in flight, including a minutes-long wait on
+    // the OS consent dialog: status readers must not call it a finished failure.
+    const endRestore = beginTunRestoreInFlight();
+    try {
+      await resumeTunUnlocked();
+    } finally {
+      endRestore();
+    }
+  });
 }
 
 /**
@@ -820,6 +871,7 @@ export function quarantineTunCaptureOnIngressFailure(reason = 'the ingress proxy
   return enqueue(async () => {
     const hadMarker = readTunCaptureState() !== null;
     if (!hadMarker && !generatedMihomoConfigHasTun()) return;
+    if (hadMarker) writeChosenGlobalProxyMode('tun');
     const disarmed = await disarmAndClear(currentProxy());
     if (disarmed) {
       await settleCoreAfterTunTeardown();
@@ -907,6 +959,26 @@ async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
     proxy,
     ownedListenerPorts,
   });
+  // Same consent rule as boot resume (ADR-0065 §7). This path is TUN-only:
+  // the watchdog returns before here when no TUN marker exists, so a system
+  // proxy — including one another application set — is never touched by heal.
+  // An unanswered elevation dialog must not keep the fail-closed marker.
+  if (availability.elevation === 'prompt' && !supervisedCoreIsLive(sidecarDepsFor(proxy))) {
+    if (!await disarmAndClear(proxy)) {
+      console.warn('[GlobalTun] TUN capture could not be disarmed before requesting elevation; keeping the marker fail-closed');
+      return;
+    }
+    try {
+      await enableTunCaptureUnlocked({
+        ingressPort: livePorts.port,
+        proxy,
+      });
+      console.log(`[GlobalTun] TUN capture restored through the privileged core supervisor: ingress=127.0.0.1:${livePorts.port}`);
+    } catch (err) {
+      console.warn(`[GlobalTun] TUN capture could not be restored (${safeLogError(err)})`);
+    }
+    return;
+  }
   const sidecarDeps: MihomoSidecarDeps = {
     tunState: state,
     ingressRunning: () => true,
@@ -990,6 +1062,7 @@ export async function runTunCaptureWatchdogTick(): Promise<void> {
         return;
       }
       if (Date.now() < nextHealAt) return;
+      const endRestore = beginTunRestoreInFlight();
       try {
         await healTunCaptureUnlocked(proxy);
       } catch (err) {
@@ -999,6 +1072,8 @@ export async function runTunCaptureWatchdogTick(): Promise<void> {
         console.warn(
           `[GlobalTun] TUN watchdog recovery threw (attempt ${healAttempts}, retrying in ${Math.round(delay / 1000)}s): ${safeLogError(err)}`,
         );
+      } finally {
+        endRestore();
       }
     });
   } catch (err) {

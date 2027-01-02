@@ -712,6 +712,19 @@ kbd {
   margin-left: auto;
 }
 .update-banner-dismiss:hover { color: var(--text-main); background: var(--surface-hover); }
+/* TUN selected but not running after a restart: the same strip, warning-tinted. */
+.tun-restart-notice {
+  background: color-mix(in srgb, var(--accent-amber) 12%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--accent-amber) 32%, transparent);
+}
+.tun-restart-notice > svg { color: var(--accent-amber); }
+/* A restore still in flight (often awaiting the OS consent dialog) is progress,
+   not a failure — keep the informational accent tint. */
+.tun-restart-notice.tun-restoring-notice {
+  background: var(--accent-bg);
+  border-bottom-color: var(--accent-border);
+}
+.tun-restart-notice.tun-restoring-notice > svg { color: var(--accent); }
 .mobile-menu, .sidebar-scrim { display: none; }
 .app-main {
   flex: 1;

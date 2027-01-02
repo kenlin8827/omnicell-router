@@ -57,8 +57,15 @@ leave its origin unexplained.
 
 ### 3. The comparison base is the last COMPLETED turn
 
-`buildMessageTree` keeps `prevReplayable` = the last `completed` turn's
-(input + output). An aborted turn's fragment never becomes that base, so:
+`buildMessageTree` keeps `base` = the last `completed` commit's root-to-leaf
+tree chain (topological parent-before-child order, never inverted by a client
+reorder) along with each item's `replayable` flag (`reasoning` and empty
+assistant messages are non-replayable, so a client dropping or locally
+reordering them on resend is not a divergence). Reorder lookahead is verified
+against the following input items (`canMatchAhead`) so a dropped replayable item
+is never grafted as a phantom ancestor, and matched prefixes advance past
+already-consumed non-replayable descendants before any fork or revert. An
+aborted turn's fragment never becomes that base and never mutates it, so:
 - a resend that drops the fragment EXTENDS the last completed history → not a
   branch;
 - a resend that keeps it still extends (the fragment is an input item on both
@@ -69,10 +76,14 @@ badge fired on ordinary retries.
 
 ### 4. A retreat is `reverted`, distinct from a fork
 
-`TreeCommit.reverted` is true when the commit's input is a strict PREFIX of the
-previous replayable history AND shorter. `branched` now counts only genuine
-divergences (`!extendsPrevious && !reverted`), so the branch badge no longer
-fires on every revert.
+`TreeCommit.reverted` is true when the commit's input aligned with a non-empty
+prefix of the previous replayable history without adding new items and stopped
+before the last replayable base item. An empty input drops the entire prior
+history and opens a new root, so it is a divergence (reset), not a revert.
+Stopping early WITH new items (even non-replayable ones) is a divergence, not an
+extension. `branched` counts only genuine divergences
+(`!extendsPrevious && !reverted`), so the branch badge no longer fires on every
+revert.
 
 ### 5. Resume and handoff anchor on completion
 
@@ -132,3 +143,10 @@ Consequences, accepted deliberately rather than papered over:
   the interruption is part of the conversation's history and must be visible.
 - **Treat a retreat as a branch.** Rejected: it mislabels reverts and inflates
   the fork count on ordinary "go back and rephrase" flows.
+
+## Amendment (2027-01-02) — an aborted fragment is not a graft point
+
+A completed answer that follows an aborted turn attaches to the last node the
+client actually resent. The tree may keep the aborted turn's reasoning, but a
+fork must not walk onto that fragment and hang the new answer off it. Only a
+node written by a completed turn can be a non-replayable tail.

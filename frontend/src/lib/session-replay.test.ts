@@ -72,6 +72,13 @@ describe('userPromptsFromTree', () => {
     expect(userPromptsFromTree(tree_)).toEqual(['Processing continues...', 'enveloped prompt']);
   });
 
+  it('does not replay earlier prompts after a reset whose input is empty', () => {
+    const first = node('a', 'user', 1, { role: 'user', content: 'A' });
+    const second = node('b', 'user', 2, { role: 'user', content: 'B' });
+    const reset = { ...commit([]), id: 'c2', turnIndex: 2 };
+    expect(userPromptsFromTree(tree([first, second], [commit(['a']), reset]))).toEqual([]);
+  });
+
   it('falls back to seq order when no commit recorded its input', () => {
     const tree_ = tree(
       [

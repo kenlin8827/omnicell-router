@@ -64,8 +64,14 @@ export interface ProbeMihomoRuleOptions {
 
 const HOSTNAME_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const LOG_READY_WAIT_MS = 300;
-const LOG_VERDICT_WAIT_MS = 250;
-const MID_DIAL_CHECK_MS = 200;
+const LOG_VERDICT_WAIT_MS = 900;
+// The core answers `200 Connection established` before the connection shows up
+// in `/connections` (measured ~150–300ms on mihomo v1.19.34 while the chain
+// dials), and its `/logs` stream is buffered by a similar amount. The probe
+// therefore keeps the tunnel open and polls `/connections` for a short window
+// instead of sampling once at header time.
+const CONNECTION_VERDICT_WAIT_MS = 800;
+const CONNECTION_POLL_MS = 50;
 const LOG_BUFFER_MAX = 128;
 
 function isValidPort(port: number): boolean {
@@ -417,7 +423,6 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
   let routingMode: 'rule' | 'global' | 'direct' | null = null;
   let proxies: Record<string, MihomoProxyNode> | undefined;
   let socket: net.Socket | undefined;
-  let midDialTimer: ReturnType<typeof setTimeout> | undefined;
   let overallTimer: ReturnType<typeof setTimeout> | undefined;
   let proxyStatus: number | undefined;
   let socketErrCode: string | undefined;
@@ -455,10 +460,6 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
       const done = (): void => {
         if (settled) return;
         settled = true;
-        if (midDialTimer) {
-          clearTimeout(midDialTimer);
-          midDialTimer = undefined;
-        }
         if (overallTimer) {
           clearTimeout(overallTimer);
           overallTimer = undefined;
@@ -505,11 +506,6 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
           proxyAuthHeader +
           `Proxy-Connection: keep-alive\r\n\r\n`;
         socket!.write(request);
-
-        midDialTimer = setTimeout(() => {
-          void captureConnections();
-        }, Math.min(MID_DIAL_CHECK_MS, Math.max(50, timeoutMs - 50)));
-        midDialTimer.unref?.();
       });
 
       let headerBuf = Buffer.alloc(0);
@@ -529,12 +525,21 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
         const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(statusLine);
         if (statusMatch) proxyStatus = Number(statusMatch[1]);
         if (proxyStatus === 200) connectedAt = Math.round(performance.now() - started);
-        // Query `/connections` while the CONNECT tunnel is still open so the
-        // core still lists this socket's rule and chains.
-        void captureConnections().finally(() => {
+        // Keep the CONNECT tunnel open and poll `/connections` until the core
+        // registers this socket (it answers 200 before the connection entry
+        // exists, so a single sample at header time frequently misses it).
+        const poll = async (): Promise<void> => {
+          const budget = Math.min(CONNECTION_VERDICT_WAIT_MS, Math.max(0, timeoutMs - (performance.now() - started)));
+          const deadline = performance.now() + budget;
+          while (!settled && !connVerdict && performance.now() < deadline) {
+            await captureConnections();
+            if (connVerdict) break;
+            await delay(CONNECTION_POLL_MS);
+          }
           socket?.destroy();
           done();
-        });
+        };
+        void poll();
       };
       socket.on('data', onData);
     });
@@ -555,7 +560,6 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
       });
     }
   } finally {
-    if (midDialTimer) clearTimeout(midDialTimer);
     if (overallTimer) clearTimeout(overallTimer);
     socket?.destroy();
     logAbort.abort();

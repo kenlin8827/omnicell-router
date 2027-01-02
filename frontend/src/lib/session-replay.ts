@@ -6,9 +6,8 @@
  * The snapshot plane stores each request's full canonical history, so the
  * conversation is read, not guessed: the LAST commit's `inputNodes` is the
  * history the client actually sent most recently, in order. Prompt order and
- * repetition are preserved verbatim — a node id is a content hash, so two
- * identical prompts share one node, and deduping by id would silently drop a
- * legitimately repeated message.
+ * repetition are preserved verbatim (iterating `inputNodes` in sequence rather
+ * than deduping by text).
  *
  * Skipped on purpose:
  *  - every non-`user` kind (assistant text, tool calls/results, reasoning);
@@ -52,10 +51,13 @@ const bySeq = (tree: SessionMessageTree, ids: string[]): string[] =>
 /** The prompt-opening user texts of one session, in sent order. */
 export function userPromptsFromTree(tree: SessionMessageTree): string[] {
   const lastCommit = tree.commits[tree.commits.length - 1];
-  const orderedIds =
-    lastCommit && lastCommit.inputNodes.length > 0
-      ? lastCommit.inputNodes
-      : bySeq(tree, Object.keys(tree.nodes));
+  // An empty input is a reset: the last commit opened a new root and carried
+  // none of the earlier prompts. Falling back to the whole tree would replay
+  // history the client had already dropped. Seq order is only for a tree that
+  // has no commit at all.
+  const orderedIds = lastCommit
+    ? lastCommit.inputNodes
+    : bySeq(tree, Object.keys(tree.nodes));
 
   const prompts: string[] = [];
   for (const id of orderedIds) {

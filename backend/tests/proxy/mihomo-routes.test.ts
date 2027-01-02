@@ -33,6 +33,7 @@ describe('mihomo admin routes', () => {
   let port = 0;
   let selected = 'node-a';
   const selectedByGroup: Record<string, string> = {};
+  let duplicateProviders = false;
   let liveMode = 'rule';
   let logLevel = 'warning';
   let dnsQueryUrl = '';
@@ -86,6 +87,9 @@ describe('mihomo admin routes', () => {
               MANUAL: { name: 'MANUAL', type: 'Selector', now: 'manual-1', all: ['manual-1'] },
               // A group whose members exist ONLY in a provider snapshot.
               PROVIDERS: { name: 'PROVIDERS', type: 'Selector', now: 'node-b', all: ['node-b'] },
+              // A custom group used to check provider attribution when two
+              // subscriptions publish the same node name.
+              Dual: { name: 'Dual', type: 'Selector', now: 'shared-node', all: ['shared-node'] },
               // An automatic group: mihomo owns the pick, the console must not.
               AUTO: { name: 'AUTO', type: 'URLTest', now: 'node-a', all: ['node-a', 'node-b'] },
               LB: { name: 'LB', type: 'LoadBalance', now: 'node-a', all: ['node-a', 'node-b'] },
@@ -211,7 +215,11 @@ describe('mihomo admin routes', () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             providers: {
-              subA: { name: 'subA', vehicleType: 'HTTP', proxies: [{ name: 'node-a' }] },
+              subA: {
+                name: 'subA',
+                vehicleType: 'HTTP',
+                proxies: [{ name: 'node-a' }, ...(duplicateProviders ? [{ name: 'shared-node' }] : [])],
+              },
               // Provider-backed nodes: /proxies never lists these, so type/delay
               // must come from here — otherwise the whole subscription renders
               // as type "Unknown" with no delay.
@@ -223,6 +231,7 @@ describe('mihomo admin routes', () => {
                   // Present ONLY here: the config-scoped delay route answers
                   // 404 for a provider member, so its test must use this scope.
                   { name: 'sub-only', type: 'Hysteria2', history: [{ delay: 77 }] },
+                  ...(duplicateProviders ? [{ name: 'shared-node', type: 'Trojan' }] : []),
                 ],
               },
             },
@@ -230,6 +239,18 @@ describe('mihomo admin routes', () => {
           return;
         }
         if (req.method === 'GET' && /^\/providers\/proxies\/[^/]+\/[^/]+\/healthcheck/.test(url)) {
+          // Two subscriptions publish `shared-node` at DIFFERENT delays, so the
+          // measured number proves which provider the probe actually used.
+          if (url.startsWith('/providers/proxies/subA/shared-node/healthcheck')) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ delay: 61 }));
+            return;
+          }
+          if (url.startsWith('/providers/proxies/subB/shared-node/healthcheck')) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ delay: 62 }));
+            return;
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ delay: 55 }));
           return;
@@ -474,6 +495,102 @@ describe('mihomo admin routes', () => {
     });
     expect(dead.statusCode).toBe(502);
     expect(dead.json()).toMatchObject({ status: 'error', code: 'timeout' });
+  });
+
+  test('a node name published by two subscriptions is probed inside its own subscription', async () => {
+    duplicateProviders = true;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            selectedGroup: 'PROXY',
+            subscriptions: [
+              { id: 'subA', name: 'Airport A', url: 'https://sub.example/a' },
+              { id: 'subB', name: 'Airport B', url: 'https://sub.example/b' },
+            ],
+            groups: [{ name: 'Dual', type: 'select', use: ['subA'] }],
+            selectedNodes: {},
+          },
+        },
+      });
+      // A row knows which subscription it came from: the probe lands on THAT
+      // provider (each publishes `shared-node` at a different measured delay).
+      for (const [provider, delay] of [['subA', 61], ['subB', 62]] as const) {
+        const scoped = await app.inject({
+          method: 'POST',
+          url: '/api/admin/proxy/mihomo/proxies/test',
+          payload: { name: 'shared-node', provider },
+        });
+        expect(scoped.statusCode).toBe(200);
+        expect(scoped.json().delay).toBe(delay);
+      }
+      // Without a provider the name is ambiguous: two planes would answer, so
+      // it is refused instead of silently measuring whichever wrote it last.
+      const ambiguous = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/proxies/test',
+        payload: { name: 'shared-node' },
+      });
+      expect(ambiguous.statusCode).toBe(502);
+      expect(ambiguous.json().code).toBe('ambiguous-node');
+
+      // test-url resolves the leaf through the group's own providers. With
+      // both subscriptions configured, the main group owns both → refused.
+      await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/proxies/select',
+        payload: { group: 'PROXY', name: 'shared-node' },
+      });
+      const bothOwned = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/test-url',
+        payload: { url: 'https://probe.example/ping' },
+      });
+      expect(bothOwned.statusCode).toBe(409);
+      expect(bothOwned.json().code).toBe('ambiguous-node');
+
+      // A custom group drawing from subA only resolves uniquely to subA.
+      const custom = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/test-url',
+        payload: { url: 'https://probe.example/ping', group: 'Dual' },
+      });
+      expect(custom.statusCode).toBe(200);
+      expect(custom.json()).toMatchObject({ status: 'ok', reachable: true, node: 'shared-node', ms: 61 });
+
+      // The main group owns ONLY the configured subscriptions: with just subB
+      // configured, the same name resolves to subB and measures its 62 ms.
+      saveConfig({ proxy: { mihomo: { subscriptions: [{ id: 'subB', name: 'Airport B', url: 'https://sub.example/b' }] } } });
+      await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/proxies/select',
+        payload: { group: 'PROXY', name: 'shared-node' },
+      });
+      const mainScoped = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/test-url',
+        payload: { url: 'https://probe.example/ping' },
+      });
+      expect(mainScoped.statusCode).toBe(200);
+      expect(mainScoped.json()).toMatchObject({ status: 'ok', reachable: true, node: 'shared-node', ms: 62 });
+    } finally {
+      duplicateProviders = false;
+      saveConfig({
+        proxy: {
+          mihomo: {
+            selectedGroup: 'PROXY',
+            subscriptions: [{ id: 'subB', name: 'Airport B', url: 'https://sub.example/b' }],
+            groups: [],
+            selectedNodes: {},
+          },
+        },
+      });
+      await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/proxies/select',
+        payload: { group: 'PROXY', name: 'node-a' },
+      });
+    }
   });
 
   test('the captured core log ring is readable and clearable', async () => {

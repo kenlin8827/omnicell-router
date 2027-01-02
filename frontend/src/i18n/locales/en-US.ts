@@ -3974,6 +3974,8 @@ export const enUS: TranslationDict = {
     errPidUnknown: 'The core is listening but its process could not be identified — stop it manually',
     errUnauthorized: 'The controller rejected the secret — restart the core to regenerate it',
     nodeNotFound: 'The core does not know this node — refresh the node list',
+
+    nodeAmbiguous: 'This node name belongs to more than one subscription — test from its subscription column',
     errInstall: 'Proxy core download failed — check the network or set GITHUB_TOKEN',
     errUnsupported: 'No proxy core build for this platform',
     errUnpack: 'The proxy core archive could not be unpacked',
@@ -4330,7 +4332,7 @@ export const enUS: TranslationDict = {
     nodePluginTls: 'Plugin TLS',
     nodePorts: 'Port hopping',
     nodeFieldInvalid: 'Invalid value for "{field}"',
-    nodeUnmodeled: 'Also in the YAML tab: {keys}',
+    nodeUnmodeled: 'Also in the Raw YAML tab: {keys}',
     group: 'Proxy group',
     nodeSearch: 'Filter nodes',
     nodeEmpty: 'No nodes. Add a subscription and refresh it, add a node manually, or start the core.',
@@ -4399,9 +4401,11 @@ export const enUS: TranslationDict = {
     nodeSkipCertVerify: 'Skip certificate verification',
     nodeUsername: 'Username',
     nodeModeForm: 'Form',
-    nodeModeYaml: 'YAML',
-    nodeYamlHint: 'One Clash proxy mapping or a list (a profile\'s proxies: block works). Unmodeled keys are kept as written.',
-    nodeRawFormHint: 'This node uses a protocol the form does not model. Edit it in the YAML tab.',
+    nodeModePaste: 'Paste import',
+    nodeModeRaw: 'Raw YAML',
+    nodePasteHint: 'Paste one or more proxy definitions (a profile\'s proxies: block works). Use the form for a single node. Unmodeled keys are kept as written. Saved nodes can be delay-tested in the node table.',
+    nodeRawHint: 'Saving from raw YAML replaces the whole node definition; a form save overwrites only the form fields and keeps the other keys as written.',
+    nodeRawFormHint: 'This node uses a protocol the form does not model. Edit it in the Raw YAML tab.',
     /** AXIS 1 — ACTION: fetch one endpoint THROUGH the proxy (ADR-0022
      *  "connectivity"). The answer is a verdict about the proxy, not a node
      *  ranking, so its result string never shares a word with AXIS 2. */
@@ -4437,6 +4441,7 @@ export const enUS: TranslationDict = {
     /** Shown while the machine route is active AND the OS system proxy is held by
      *  proxy core: the route follows that proxy, so it shares the node path. */
     testCurrentNode: 'Current node',
+    testProbeGroup: 'Probe group',
     testInUse: 'In use',
     testCustomLabel: 'Custom endpoint',
     testCustomHint: 'A probe runs on the selected route (via the proxy core node or the machine\'s own network) and never writes the config; change the probe URL in General.',
@@ -4455,11 +4460,27 @@ export const enUS: TranslationDict = {
     /** Opens the preset picker as its own dialog layer over the endpoint dialog. */
     testManagePresets: 'Manage sites',
     testManageTitle: 'Test sites',
-    /** Selection persists in this browser only; it never edits config. */
-    testManageHint: 'Tick the sites shown under Endpoint probe; the selection is stored in this browser only and can be changed anytime.',
+    /** Selection and custom sites persist in this browser only; they never edit config. */
+    testManageHint: 'Tick the sites shown under Endpoint probe. Custom sites and the selection stay in this browser only and can be changed anytime.',
     testManageReset: 'Restore defaults',
-    /** Empty grid state when every preset is unticked. */
-    testPresetsEmpty: 'No sites selected — click "Manage sites" to pick the presets to show.',
+    /** Section heading over the built-in preset checklist in the manager. */
+    testSitePresetTitle: 'Built-in sites',
+    /** Section heading over the operator-added sites in the manager. */
+    testSiteCustomTitle: 'Custom sites',
+    /** Empty state of the custom-site list. */
+    testSiteEmpty: 'No custom sites yet — enter an address below to add one.',
+    /** Name field of a custom site (optional; an empty name falls back to the host). */
+    testSiteNamePlaceholder: 'Name (optional)',
+    /** Address field of a custom site; also its validation message caption. */
+    testSiteUrlPlaceholder: 'Address, e.g. https://example.com',
+    /** Submits the new custom site row. */
+    testSiteAdd: 'Add site',
+    /** Rejected address that is not an http(s) URL. */
+    testSiteUrlInvalid: 'Invalid address — enter an http(s) URL, e.g. https://example.com.',
+    /** Rejected address already present among the built-in or custom sites. */
+    testSiteDuplicate: 'This address is already in the list.',
+    /** Empty grid state when every site is unticked. */
+    testPresetsEmpty: 'No sites selected — click "Manage sites" to tick the sites to show.',
     coreHint: 'Listens on 127.0.0.1 only; the controller port is never sent through the proxy.',
     notRunning: 'Proxy core is not running',
     direct: 'DIRECT',
@@ -4854,6 +4875,14 @@ export const enUS: TranslationDict = {
     gpModeTunGuideUnix: '1. Stop the current gateway.\n2. Restart it with elevated privileges, e.g. sudo ocr start or sudo bun run start:bun.\n3. Return here to enable TUN; on Linux make sure /dev/net/tun exists.',
     gpModeTunStaleBadge: 'TUN not active',
     gpModeTunStaleHint: 'A TUN ownership marker exists, but capture is not active. Re-enable TUN mode, or clear to exit capture.',
+    /** TUN was the chosen mode but did not start after a gateway restart. */
+    gpModeTunNotStartedBadge: 'TUN not started',
+    gpModeTunRestartHint: 'The selected TUN mode is not running. Click "Enable TUN mode" to start it, or clear the proxy to exit capture.',
+    gpModeTunRestartNotice: 'The selected TUN mode is not running. Open Global Proxy and click "Enable TUN mode" to start it.',
+    gpModeTunRestartNoticeAction: 'Open Global Proxy',
+    gpModeTunRestoringBadge: 'Restoring…',
+    gpModeTunRestoringHint: 'Restoring the TUN capture that was selected before the restart. If the system asks for administrator authorization, allow it — capture starts as soon as authorization is given.',
+    gpModeTunRestoringNotice: 'Restoring TUN mode — allow administrator authorization in the system dialog if it appears.',
     gpModeTunErrClear: 'Could not clear the system proxy settings for TUN.',
     /** Another application's TUN is capturing the machine; the device name rides as detail. */
     gpModeTunErrConflict: 'Another application is already capturing this machine with TUN. Turn it off there first — OCR cannot take over a TUN device it does not own',
@@ -4962,7 +4991,9 @@ export const enUS: TranslationDict = {
     gpProbeEgressBlockedUpstream: 'Blocked — the outbound proxy cannot be reached while TUN capture is active.',
     /** Global Proxy page: unified exit action (optional deep cleanup). */
     gpExitTitle: 'Exit Global Proxy?',
-    gpExitDesc: 'Stops the active capture mode and clears the OS proxy settings OCR wrote. The pre-OCR snapshot stays on disk for reference and is never replayed.',
+    gpExitDesc: 'Clears the system proxy, including one another application set. That application is not changed and may set it again. The pre-OCR snapshot stays on disk for reference and is never replayed.',
+    gpExitTunDesc: 'Stops TUN capture and clears the system proxy, including one another application set. That application is not changed and may set it again. The pre-OCR snapshot stays on disk for reference and is never replayed.',
+    gpExitTunIdleDesc: 'TUN mode is selected but not running. Clearing drops that selection and clears any system proxy setting. The pre-OCR snapshot stays on disk for reference and is never replayed.',
     gpExitDeepOption: 'Also reset all proxy settings on this machine',
     gpExitDone: 'Exited Global Proxy',
     gpExitFailed: 'Could not clear the OS proxy settings',

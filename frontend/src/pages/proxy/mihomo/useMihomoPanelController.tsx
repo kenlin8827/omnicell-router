@@ -14,7 +14,7 @@ import { pruneReadings, delayRank, UNTESTED_DELAY, type DelayReading } from '../
 import { useI18n } from '../../../i18n/I18nContext';
 import { useToast } from '../../../components/ToastProvider';
 import { useConfirm } from '../../../components/ConfirmProvider';
-import { CORE_ERROR_KEYS, MANUAL_RULE_SOURCE, SPIN, TEST_PRESETS_STORAGE_KEY, TEST_URL_PRESETS, mihomoTabPath, parseEgressRoute, loadVisibleTestPresetIds, nodeSourceKey, type ProbeRoute, type ProxyMode, type ProxyShape, type Tab, type UrlProbe } from './shared';
+import { CORE_ERROR_KEYS, MANUAL_RULE_SOURCE, SPIN, allTestSites, loadCustomTestSites, loadVisibleTestSiteIds, mihomoTabPath, parseEgressRoute, persistTestSites, nodeSourceKey, type CustomTestSite, type ProbeRoute, type ProxyMode, type ProxyShape, type Tab, type UrlProbe } from './shared';
 import { emptyNodeDraft, nodeDraftValid, nodeIdentityValid, nodePayload, nodeToDraft, type NodeDraft } from './node-draft';
 import { ICON_SIZE } from '../../../lib/icon-size';
 
@@ -153,6 +153,17 @@ function toRuleProviderConfigs(items: readonly MihomoRuleProviderFileInfo[]): Mi
   }));
 }
 
+/** Key for one endpoint-probe answer: always the route, plus the proxy group
+ *  on the tunnel route. Every group has its own current node, so keying the
+ *  answer by group keeps each group's results apart when the dialog's group
+ *  picker switches (a batch on group A can never paint group B's cards). The
+ *  machine route is the machine's own egress — the group does not apply. */
+export function urlProbeKey(route: ProbeRoute, url: string, groupName: string, nodeName = ''): string {
+  // The tunnel answer belongs to the node that was selected when it was taken.
+  // Keying only by group would keep showing that answer after the node changes.
+  return route === 'tunnel' ? `${route}|${groupName}|${nodeName}|${url}` : `${route}|${url}`;
+}
+
 export function useMihomoPanelController(modeProp?: ProxyMode) {
   const { t, lang } = useI18n();
   const toast = useToast();
@@ -212,9 +223,10 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   /** Last unsaved-node probe result; cleared on every field edit so a stale
    *  "reachable" never describes a different server. */
   const [nodeTest, setNodeTest] = useState<{ state: 'idle' | 'running' | 'ok' | 'fail'; ms?: number; error?: string }>({ state: 'idle' });
-  /** Connectivity-check results keyed by `<route>|<url>`: each route keeps its own
-   *  answer, so switching between the tunnel and direct baselines never
-   *  overwrites the other side of the comparison. */
+  /** Connectivity-check results keyed by `<route>|<group>|<url>` on the tunnel
+   *  route (`<route>|<url>` on the machine route): each route AND each proxy
+   *  group keeps its own answer, so switching routes or groups never overwrites
+   *  the other side of the comparison. */
   const [urlProbes, setUrlProbes] = useState<Record<string, UrlProbe>>({});
   /** Which route the probes take. Default `tunnel` keeps the historical
    *  behavior; `direct` is the comparison baseline (no core required). */
@@ -230,11 +242,12 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     if (retiredTestLink) setEndpointTestOpen(true);
   }, [retiredTestLink]);
   const [customTestUrl, setCustomTestUrl] = useState('');
-  /** Preset cards the operator wants in the endpoint dialog; persisted in this
-   *  browser only — it is a console preference, not gateway config. */
-  const [visiblePresetIds, setVisiblePresetIds] = useState<string[]>(() => loadVisibleTestPresetIds());
+  /** Test sites (built-in presets and operator-added ones) the endpoint dialog
+   *  shows; the selection and the custom sites live in this browser only — a
+   *  console preference, not gateway config. */
+  const [visibleSiteIds, setVisibleSiteIds] = useState<string[]>(() => loadVisibleTestSiteIds());
+  const [customSites, setCustomSites] = useState<CustomTestSite[]>(() => loadCustomTestSites());
   const [presetManagerOpen, setPresetManagerOpen] = useState(false);
-  const [presetDraftIds, setPresetDraftIds] = useState<string[]>([]);
   /** True while a routing-mode write is in flight: the selector already shows
    *  the requested mode (optimistic), so the mismatch banner — which compares
    *  that baseline against the LAST live snapshot — would flash "LIVE: <old>"
@@ -266,12 +279,17 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   }, []);
 
 
+  const nodesSeqRef = useRef(0);
   const refreshNodes = useCallback(async (forGroup?: string) => {
     // Always asked with the group on screen: the server resolves each member's
     // type/delay from the live controller snapshot, so a group the console
     // merely switched to must be requested, not re-mapped from another group's
     // node list (that remap is what produced rows typed "Unknown").
+    const seq = ++nodesSeqRef.current;
     const body = await api.getMihomoProxies(forGroup);
+    // A slower earlier request must not overwrite the group the operator
+    // switched to while it was in flight.
+    if (seq !== nodesSeqRef.current) return;
     setGroups(body.groups || []);
     setNodes(body.nodes || []);
     // Console readings age out like Clash Verge's delay cache: after 30 minutes
@@ -464,9 +482,13 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
 
   useEffect(() => {
     if (tab === 'nodes' || group === mainGroup) return;
+    // A group's own probe button opens the endpoint dialog scoped to that
+    // group on the Groups tab; hold the viewed group there until the dialog
+    // closes instead of snapping it back to the main group mid-probe.
+    if (endpointTestOpen) return;
     setGroup(mainGroup);
     void refreshNodes(mainGroup).catch(() => {});
-  }, [tab, group, mainGroup, refreshNodes]);
+  }, [tab, group, mainGroup, refreshNodes, endpointTestOpen]);
 
   useEffect(() => {
     if (tab === 'subscriptions') void refreshSubs().catch(console.error);
@@ -581,9 +603,11 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     setIpPurityRunning(false);
   }, [tab, ipPurityOpen]);
 
-  // The endpoint-test dialog belongs to the nodes section and closes on leave.
+  // The endpoint-test dialog is opened from the nodes header and from each
+  // proxy group's probe button in the Groups tab; leaving both sections (or
+  // opening it from General, which jumps to nodes) closes it.
   useEffect(() => {
-    if (tab === 'nodes' || !endpointTestOpen) return;
+    if (tab === 'nodes' || tab === 'groups' || !endpointTestOpen) return;
     setPresetManagerOpen(false);
     setEndpointTestOpen(false);
   }, [tab, endpointTestOpen]);
@@ -616,8 +640,8 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   // opened. An offline core has nothing to report and is not polled.
   useEffect(() => {
     if (!coreReady || nodes.length > 0) return;
-    void refreshNodes().catch(() => {});
-  }, [coreReady, nodes.length, refreshNodes]);
+    void refreshNodes(group || undefined).catch(() => {});
+  }, [coreReady, nodes.length, refreshNodes, group]);
 
   /** Land on the core card: the Mihomo scope's basic-settings tab. */
   const showCoreCard = () => {
@@ -766,7 +790,16 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     setIpPurityRunning(false);
   };
 
-  const openEndpointTest = () => {
+  /** Open the shared endpoint dialog. A group's own probe button passes that
+   *  group so the dialog is scoped to it — the viewed group moves with it
+   *  (and its nodes are fetched, so the current-node readout and tunnel probe
+   *  describe that group); the nodes header passes nothing and probes whatever
+   *  group is on screen. */
+  const openEndpointTest = (targetGroup?: string) => {
+    if (targetGroup) {
+      if (targetGroup !== group) setGroup(targetGroup);
+      void refreshNodes(targetGroup).catch(toastFailure);
+    }
     setEndpointTestOpen(true);
   };
 
@@ -2284,17 +2317,21 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     }
   };
 
-  /** Probe one endpoint on the CURRENT route. Results stay keyed by `<route>|<url>`
-   *  so a batch over several candidates does not overwrite the previous answer
-   *  and switching routes keeps both sides of the comparison;
-   *  failures stay on the row (no toast per URL) — a batch would otherwise
-   *  stack one popup per dead endpoint. */
+  /** Probe one endpoint on the CURRENT route through the CURRENT group (tunnel
+   *  route) — the dialog's group picker (whatever group the entry point
+   *  preselects) is what lets every proxy group run its own endpoint probe.
+   *  Results stay keyed by `<route>|<group>|<url>` so a batch over several
+   *  candidates does not overwrite the previous answer, and switching routes
+   *  or groups keeps each side of the comparison; failures stay on the row (no
+   *  toast per URL) — a batch would otherwise stack one popup per dead
+   *  endpoint. */
   const probeUrl = async (url: string) => {
     const route = probeRoute;
-    const key = `${route}|${url}`;
+    const tunnelGroup = group;
+    const key = urlProbeKey(route, url, tunnelGroup, currentNode?.name ?? '');
     setUrlProbes(prev => ({ ...prev, [key]: { state: 'testing' } }));
     try {
-      const result = await api.testMihomoUrl(url, route === 'tunnel' ? group || undefined : undefined, route);
+      const result = await api.testMihomoUrl(url, route === 'tunnel' ? tunnelGroup || undefined : undefined, route);
       setUrlProbes(prev => ({
         ...prev,
         [key]: result.reachable
@@ -2316,20 +2353,21 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     }
   };
 
-  /** Current-route answer for one URL (the other route's answer stays in state). */
-  const probeOf = (url: string): UrlProbe | undefined => urlProbes[`${probeRoute}|${url}`];
+  /** Current-route, current-group answer for one URL (other routes' and other
+   *  groups' answers stay in state). */
+  const probeOf = (url: string): UrlProbe | undefined => urlProbes[urlProbeKey(probeRoute, url, group, currentNode?.name ?? '')];
 
   /** "Is this test URL usable here?" is a question about several candidate
    *  endpoints, not one: the presets are real service hosts, and one may be
    *  blocked by the node while another answers. Probes take the current route
-   *  and never write the config — choosing a winner stays an
-   *  explicit field edit (the card sets it), so a probe cannot silently change
-   *  what the core health-checks. */
+   *  and the dialog's group and never write the config — choosing a winner
+   *  stays an explicit field edit (the card sets it), so a probe cannot
+   *  silently change what the core health-checks. */
   const probeEveryUrl = async () => {
     // Only the tunnel route needs the core; the machine route answers with a
     // stopped core — that is exactly when the comparison matters.
     if (probeRoute === 'tunnel' && !requireCore()) return;
-    const targets = Array.from(new Set([...visiblePresets.map(preset => preset.url), activeTestUrl]));
+    const targets = Array.from(new Set([...visibleSites.map(site => site.url), activeTestUrl]));
     setUrlBatch({ running: true, done: 0, total: targets.length });
     let done = 0;
     await Promise.all(targets.map(async url => {
@@ -2684,23 +2722,16 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   /** The URL actually used by the next test: the field wins over the persisted
    *  value, so an unsaved edit is exercised without a save + core restart. */
   const activeTestUrl = (mihomo.testUrl ?? '').trim() || DEFAULT_MIHOMO_TEST_URL;
-  const visiblePresets = TEST_URL_PRESETS.filter(preset => visiblePresetIds.includes(preset.id));
+  /** Ticked sites in roster order (presets, then custom sites as added) so the
+   *  card grid never reshuffles by click order. */
+  const visibleSites = allTestSites(customSites).filter(site => visibleSiteIds.includes(site.id));
 
-  const openPresetManager = () => {
-    setPresetDraftIds(visiblePresetIds);
-    setPresetManagerOpen(true);
-  };
-
-  const savePresetSelection = () => {
-    // Store in catalogue order so the grid never reshuffles by click order.
-    const ids = TEST_URL_PRESETS.map(p => p.id).filter(id => presetDraftIds.includes(id));
-    setVisiblePresetIds(ids);
-    try { localStorage.setItem(TEST_PRESETS_STORAGE_KEY, JSON.stringify(ids)); } catch { /* best-effort */ }
+  const saveTestSites = (ids: string[], nextCustomSites: CustomTestSite[]) => {
+    const orderedIds = allTestSites(nextCustomSites).map(site => site.id).filter(id => ids.includes(id));
+    setVisibleSiteIds(orderedIds);
+    setCustomSites(nextCustomSites);
+    persistTestSites(orderedIds, nextCustomSites);
     setPresetManagerOpen(false);
-  };
-
-  const togglePresetDraft = (id: string, checked: boolean) => {
-    setPresetDraftIds(prev => checked ? [...prev, id] : prev.filter(v => v !== id));
   };
 
   const nodeSubmittable = nodeDialog
@@ -2725,14 +2756,14 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       : UNTESTED_DELAY;
   }, [delayReadings]);
 
-  const testNode = async (name: string) => {
+  const testNode = async (name: string, provider?: string) => {
     if (!requireCore()) return;
     setBusy(`test:${name}`);
     // In flight is a state of its own: the row must not keep showing the
     // previous number while a new measurement is pending.
     markReading(name, { state: 'testing', at: Date.now() });
     try {
-      const result = await api.testMihomoDelay(name, false, activeTestUrl);
+      const result = await api.testMihomoDelay(name, false, activeTestUrl, provider);
       const ms = typeof result.delay === 'number' && result.delay > 0 ? result.delay : undefined;
       markReading(name, ms === undefined
         ? { state: 'timeout', at: Date.now() }
@@ -3049,7 +3080,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   return {
     t, proxy, loading, saving, tab, setTab, status, busy, setBusy, subs, setSubs, subscriptionNodes, providers, groups, nodes, setNodes, rules, delayReadings, group, setGroup, query, setQuery, delaySort, setDelaySort, sourceFilter, setSourceFilter, typeFilter, setTypeFilter, groupType, setGroupType,
     newSub, setNewSub, editSub, setEditSub, nodeDialog, setNodeDialog, nodeCatalog, nodeFieldError, setNodeFieldError, nodeBusy, setNodeBusy, deletingNodeId, nodeTest, setNodeTest,
-    probeRoute, setProbeRoute, urlBatch, customTestUrl, setCustomTestUrl, visiblePresetIds, presetManagerOpen, setPresetManagerOpen, presetDraftIds, setPresetDraftIds, routingPending,
+    probeRoute, setProbeRoute, urlBatch, customTestUrl, setCustomTestUrl, visibleSiteIds, customSites, presetManagerOpen, setPresetManagerOpen, routingPending,
     refreshStatus, refreshSubs, refreshNodes, rulesError, refreshRules, refreshGeo, coreLogs, dnsLogs, transfers, mihomoRun, coreRun, mihomoTransferActions,
     logScrollRef, logFollowRef, logCursorRef, dnsLogCursorRef, refreshLogs, refreshDnsLogs, mihomo, mode, coreReady, showCoreCard, requireCore, toast, toastFailure, toastResultFailure, clearCoreLogs, clearDnsLogs,
     dnsTestOpen, dnsTestDomain, setDnsTestDomain, dnsTestRunning, dnsTestResult, dnsTestError, openDnsTest, closeDnsTest, runDnsTest,
@@ -3076,7 +3107,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     mainGroup, groupValidation, changeMainGroupType, clientGroupReaches,
     addProxyGroup, updateProxyGroup, removeProxyGroup, proxyGroupNameError, ruleTargetOptions,
     rawNodeForm, saveNode, removeNode, ensureNodeCatalog, openNodeDialog, addNode, editNode, patchNodeDraft, probeNodeDraft, probeUrl, probeOf, probeEveryUrl,
-    refreshOne, refreshAll, selectNode, activeTestUrl, visiblePresets, openPresetManager, savePresetSelection, togglePresetDraft, nodeSubmittable, markReading, readingOf, testNode, testAll,
+    refreshOne, refreshAll, selectNode, activeTestUrl, visibleSites, saveTestSites, nodeSubmittable, markReading, readingOf, testNode, testAll,
     providerById, currentNode, currentReading, currentRowRef, scrollToCurrent, setScrollToCurrent, jumpToCurrentNode, typeOptions, activeType, visibleNodes, subscriptionNameById, subProxyOptions, sourceOptions, sourceLabel, sortedNodes, saveBar,
   };
 }

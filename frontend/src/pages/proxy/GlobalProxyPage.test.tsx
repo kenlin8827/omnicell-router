@@ -333,6 +333,40 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
+  it('keeps TUN selected after a restart that could not restore it and offers enable', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      mode: 'system-proxy',
+      state: 'off',
+      currentServer: undefined,
+      availableModes: ['system-proxy', 'tun'],
+      tun: { available: true, active: false, configured: false, selected: true, elevation: 'prompt' },
+    }));
+    renderPage();
+
+    expect(await screen.findByText(/selected TUN mode is not running/i)).toBeTruthy();
+    expect(screen.getAllByText('TUN not started').length).toBeGreaterThan(0);
+    expect(screen.getByRole('radio', { name: 'TUN mode' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('button', { name: /enable tun mode/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /clear proxy/i })).toBeTruthy();
+  });
+
+  it('reports a restore still awaiting the consent dialog as restoring, not as stale or a failed start', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      mode: 'tun',
+      state: 'stale',
+      currentServer: undefined,
+      availableModes: ['system-proxy', 'tun'],
+      tun: { available: true, active: false, configured: true, selected: true, elevation: 'prompt', restoring: true, ingressPort: 4555, directPort: 4666 },
+    }));
+    renderPage();
+
+    expect(await screen.findByText(/Restoring the TUN capture/i)).toBeTruthy();
+    expect(screen.getAllByText('Restoring…').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/A TUN ownership marker exists/i)).toBeNull();
+    expect(screen.queryByText('TUN not started')).toBeNull();
+    expect((screen.getByRole('button', { name: /enable tun mode/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('localizes a concrete TUN activation failure code', async () => {
     getGlobalProxy.mockResolvedValue(status({
       state: 'off',
@@ -741,6 +775,32 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     clickConfirm(/reset proxy settings/i);
     await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(true));
     expect(await screen.findByText('Reset 1; 1 could not be reset (administrator rights may be required)')).toBeTruthy();
+  });
+
+  it('describes a system proxy clear separately from TUN when TUN is only selected', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      platform: 'linux',
+      state: 'external',
+      currentServer: '127.0.0.1:7890',
+      availableModes: ['system-proxy', 'tun'],
+      tun: { available: true, active: false, configured: false, selected: true },
+    }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /clear proxy/i }));
+    expect(await screen.findByText('Clear the system proxy?')).toBeTruthy();
+    expect(screen.queryByText(/Stops TUN capture/i)).toBeNull();
+  });
+
+  it('says TUN capture will stop when TUN is the mode being cleared', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      mode: 'tun',
+      state: 'on',
+      availableModes: ['system-proxy', 'tun'],
+      tun: { available: true, active: true, configured: true, selected: true },
+    }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /clear proxy/i }));
+    expect(await screen.findByText(/Stops TUN capture/i)).toBeTruthy();
   });
 
   it('clears a system proxy another application set, and says so', async () => {

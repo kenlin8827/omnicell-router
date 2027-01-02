@@ -206,7 +206,9 @@ describe('mihomo rule probe execution and log lease coordination', () => {
     opts: {
       connectResponse: '200' | '502' | 'close';
       includeConnection: boolean;
+      connectionDelayMs?: number;
       logLinesForPort?: (port: number) => string[];
+      logDelayMs?: number;
       chainsOrder?: 'leaf-first' | 'group-first';
       routingMode?: 'rule' | 'global' | 'direct';
       rules?: Array<{ type: string; payload: string; proxy: string }>;
@@ -221,6 +223,7 @@ describe('mihomo rule probe execution and log lease coordination', () => {
     const logLevels: string[] = [];
     const receivedAuth: string[] = [];
     let lastClientPort = 0;
+    let lastConnectAt = 0;
     const logStreams = new Set<http.ServerResponse>();
 
     const proxyServer = net.createServer((socket) => {
@@ -233,12 +236,21 @@ describe('mihomo rule probe execution and log lease coordination', () => {
         const authMatch = /^Proxy-Authorization:\s*(.+)$/im.exec(head);
         if (authMatch) receivedAuth.push(authMatch[1].trim());
         lastClientPort = socket.remotePort ?? 0;
-        if (opts.logLinesForPort && lastClientPort > 0) {
-          for (const line of opts.logLinesForPort(lastClientPort)) {
-            for (const stream of logStreams) {
-              stream.write(`${JSON.stringify({ type: 'info', payload: line })}\n`);
+        lastConnectAt = Date.now();
+        const writeLogs = (): void => {
+          if (opts.logLinesForPort && lastClientPort > 0) {
+            for (const line of opts.logLinesForPort(lastClientPort)) {
+              for (const stream of logStreams) {
+                stream.write(`${JSON.stringify({ type: 'info', payload: line })}\n`);
+              }
             }
           }
+        };
+        if (opts.logDelayMs && opts.logDelayMs > 0) {
+          const timer = setTimeout(writeLogs, opts.logDelayMs);
+          timer.unref?.();
+        } else {
+          writeLogs();
         }
         if (opts.connectResponse === '200') {
           socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -298,11 +310,13 @@ describe('mihomo rule probe execution and log lease coordination', () => {
         }
         if (url === '/connections' && req.method === 'GET') {
           const chains = opts.chainsOrder === 'leaf-first' ? ['HK-01', 'PROXY'] : ['PROXY', 'HK-01'];
+          const registered = lastClientPort > 0
+            && (!opts.connectionDelayMs || Date.now() - lastConnectAt >= opts.connectionDelayMs);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             downloadTotal: 0,
             uploadTotal: 0,
-            connections: opts.includeConnection && lastClientPort > 0
+            connections: opts.includeConnection && registered
               ? [{
                 id: 'c-1',
                 metadata: {
@@ -380,6 +394,45 @@ describe('mihomo rule probe execution and log lease coordination', () => {
           system: false,
         });
         expect(logLevels).toEqual(['info', 'warning']);
+      },
+    );
+  });
+
+  test('waits for late /connections registration after CONNECT 200 (real core registers after answering)', async () => {
+    await withMockServers(
+      {
+        connectResponse: '200',
+        includeConnection: true,
+        connectionDelayMs: 350,
+        chainsOrder: 'leaf-first',
+      },
+      async ({ client, mixedPort }) => {
+        const target = parseRuleProbeTarget('api.openai.com')!;
+        const result = await probeMihomoRule({ target, client, mixedPort, secret: SECRET, timeoutMs: 2000 });
+        expect(result.outcome).toBe('connected');
+        expect(result.verdictSource).toBe('connections');
+        expect(result.rule).toBe('DomainSuffix');
+        expect(result.rulePayload).toBe('openai.com');
+        expect(result.chains).toEqual(['PROXY', 'HK-01']);
+      },
+    );
+  });
+
+  test('captures a delayed /logs verdict line instead of giving up at 250ms', async () => {
+    await withMockServers(
+      {
+        connectResponse: '502',
+        includeConnection: false,
+        logDelayMs: 400,
+        logLinesForPort: (p) => [`[TCP] 127.0.0.1:${p} --> ads.example:443 match RuleSet(ads) using REJECT`],
+      },
+      async ({ client, mixedPort }) => {
+        const target = parseRuleProbeTarget('ads.example')!;
+        const result = await probeMihomoRule({ target, client, mixedPort, secret: SECRET, timeoutMs: 2500 });
+        expect(result.outcome).toBe('rejected');
+        expect(result.verdictSource).toBe('logs');
+        expect(result.rulePayload).toBe('ads');
+        expect(result.chains).toEqual(['REJECT']);
       },
     );
   });

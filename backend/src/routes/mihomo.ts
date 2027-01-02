@@ -1946,7 +1946,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   });
 
   app.post('/api/admin/proxy/mihomo/proxies/test', async (req, reply) => {
-    const body = (req.body ?? {}) as { name?: unknown; group?: unknown; timeoutMs?: unknown; url?: unknown };
+    const body = (req.body ?? {}) as { name?: unknown; group?: unknown; timeoutMs?: unknown; url?: unknown; provider?: unknown };
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!name) return reply.status(400).send({ status: 'error', message: 'name is required' });
     const proxy = currentProxy();
@@ -1959,12 +1959,16 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const requested = parseRequestTestUrl(body.url);
     if (requested === null) return reply.status(400).send({ status: 'error', message: 'invalid test URL' });
     const testUrl = requested || proxy.mihomo?.testUrl || DEFAULT_MIHOMO_TEST_URL;
+    // A row knows the subscription it came from: two subscriptions may publish
+    // the same node name, and the row must probe ITS OWN provider rather than
+    // an ambiguous name that the core would refuse (or measure the wrong node).
+    const provider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : undefined;
     try {
       if (body.group === true) {
         const delays = await client.groupDelay(name, timeoutMs, testUrl);
         return { status: 'ok', group: name, delays };
       }
-      const delay = await client.delay(name, timeoutMs, testUrl);
+      const delay = await client.delay(name, timeoutMs, testUrl, provider);
       return { status: 'ok', name, delay };
     } catch (err) {
       return reply.status(502).send(controllerFailure(err));
@@ -2026,7 +2030,26 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       node = next;
     }
     try {
-      const ms = await client.delay(node, requestedDelayTimeout(body.timeoutMs), url);
+      // A leaf that lives in a subscription is probed inside that subscription.
+      // When the same name is published twice, the group's own providers decide;
+      // a name this group does not own is refused rather than measured elsewhere.
+      let provider: string | undefined;
+      if (!snapshot.proxies[node]) {
+        const owners = await client.providersOwning(node);
+        const scoped = providersUsedByGroup(proxy, groupName);
+        const candidates = scoped ? owners.filter((owner) => scoped.has(owner)) : owners;
+        if (candidates.length !== 1) {
+          return reply.status(409).send({
+            status: 'error',
+            code: candidates.length > 1 ? 'ambiguous-node' : 'node-not-found',
+            message: candidates.length > 1
+              ? 'node name belongs to more than one subscription in this group'
+              : 'no proxy node is selected',
+          });
+        }
+        provider = candidates[0];
+      }
+      const ms = await client.delay(node, requestedDelayTimeout(body.timeoutMs), url, provider);
       return { status: 'ok', mode, reachable: true, url, node, ms };
     } catch (err) {
       // Give the console something actionable: a timeout stays a stable code
@@ -2178,6 +2201,24 @@ function splitProxyEndpoint(server: string): { host: string; port: number; auth?
     return { host: rest.slice(0, colon), port: Number(rest.slice(colon + 1)), auth };
   }
   return { host: rest, port: 80, auth };
+}
+
+/** Providers a group draws subscription nodes from. The main group uses every
+ *  configured subscription; a custom group names its own. */
+function providersUsedByGroup(proxy: ProxyConfig, groupName: string): Set<string> | null {
+  const mihomo = proxy.mihomo;
+  const main = mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
+  if (groupName === main) {
+    const ids = (mihomo?.subscriptions ?? []).map((sub) => sub.id);
+    // No configured subscription list: the live core is the only source, so do
+    // not pretend the group owns none of the providers it is actually using.
+    return ids.length ? new Set(ids) : null;
+  }
+  const group = (mihomo?.groups ?? []).find((item) => item.name === groupName);
+  if (!group) return null;
+  const ids = new Set(group.use ?? []);
+  for (const id of Object.keys(group.subscriptionNodes ?? {})) ids.add(id);
+  return ids;
 }
 
 function controllerFailure(err: unknown): { status: 'error'; code: string; message: string } {

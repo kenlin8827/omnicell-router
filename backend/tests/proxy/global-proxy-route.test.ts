@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { loadConfig, saveConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
 import { setIngressProxyStatus } from '../../src/ingress-proxy/status.js';
-import { clearTunCaptureState, readTunCaptureState, resetTunCaptureStateCacheForTests, setTunAdapterProbeForTests, setTunAvailabilityForTests } from '../../src/ingress-proxy/global-tun.js';
+import { beginTunRestoreInFlight, clearTunCaptureState, readTunCaptureState, resetTunCaptureStateCacheForTests, setTunAdapterProbeForTests, setTunAvailabilityForTests } from '../../src/ingress-proxy/global-tun.js';
 import { ingressProxyDataPath } from '../../src/ingress-proxy/data-dir.js';
 import { setTunAdapterRemovalDepsForTests, type TunAdapterRemovalDeps } from '../../src/ingress-proxy/tun-adapter-removal.js';
 import type { AddressableTunAdapter } from '../../src/ingress-proxy/global-tun.js';
-import { winProxyPsArgs, parseWinProxyRead, setWinProxyKeyPathForTests, setMacExecForTests, setGnomeExecForTests, setMachineCleanupDepsForTests, type OsCommandExec } from '../../src/ingress-proxy/global-proxy.js';
+import { winProxyPsArgs, parseWinProxyRead, setWinProxyKeyPathForTests, setMacExecForTests, setGnomeExecForTests, setMachineCleanupDepsForTests, type OsCommandExec, clearChosenGlobalProxyMode, writeChosenGlobalProxyMode } from '../../src/ingress-proxy/global-proxy.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -50,6 +50,8 @@ describe('/api/admin/proxy/global single ingress target', () => {
     assert.equal(typeof body.tun, 'object');
     assert.equal(body.tun.configured, false);
     assert.equal(body.tun.active, false);
+    assert.equal(body.tun.selected, false);
+    assert.equal(body.tun.restoring, false);
     assert.equal(body.ingress.port, cfg.ingressProxy?.port ?? 4555);
     assert.equal(body.ingress.enabled, false);
     assert.equal(body.ingress.running, false);
@@ -58,6 +60,71 @@ describe('/api/admin/proxy/global single ingress target', () => {
     assert.deepEqual(body.forward, { tcp: 'rules', udp: 'reject' });
     assert.equal('clash' in body, false);
     await app.close();
+  });
+
+  it('reports a persisted TUN selection even when capture is not active after a restart', async () => {
+    writeChosenGlobalProxyMode('tun');
+    try {
+      const cfg = loadConfig();
+      cfg.host = '127.0.0.1';
+      cfg.webAuth = { enabled: false };
+      const { app } = createServer(cfg);
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      assert.equal(res.statusCode, 200);
+      const body = res.json() as Record<string, any>;
+      assert.equal(body.mode, 'system-proxy');
+      assert.equal(body.state, 'off');
+      assert.equal(body.tun.configured, false);
+      assert.equal(body.tun.active, false);
+      assert.equal(body.tun.selected, true);
+      await app.close();
+    } finally {
+      clearChosenGlobalProxyMode();
+    }
+  });
+
+  it('reports a TUN restore in flight while the consent dialog is unanswered', async () => {
+    writeChosenGlobalProxyMode('tun');
+    const endRestore = beginTunRestoreInFlight();
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    const { app } = createServer(cfg);
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      assert.equal(res.statusCode, 200);
+      const body = res.json() as Record<string, any>;
+      assert.equal(body.tun.selected, true);
+      assert.equal(body.tun.restoring, true);
+
+      // The lightweight summary on /api/admin/status carries the same three
+      // booleans without running OS proxy subprocess probes.
+      const statusRes = await app.inject({ method: 'GET', url: '/api/admin/status' });
+      assert.equal(statusRes.statusCode, 200);
+      assert.deepEqual((statusRes.json() as Record<string, any>).globalProxy?.tun, {
+        selected: true,
+        active: false,
+        restoring: true,
+      });
+
+      endRestore();
+      const after = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      const afterBody = after.json() as Record<string, any>;
+      assert.equal(afterBody.tun.selected, true);
+      assert.equal(afterBody.tun.restoring, false);
+
+      const statusAfter = await app.inject({ method: 'GET', url: '/api/admin/status' });
+      assert.equal(statusAfter.statusCode, 200);
+      assert.deepEqual((statusAfter.json() as Record<string, any>).globalProxy?.tun, {
+        selected: true,
+        active: false,
+        restoring: false,
+      });
+    } finally {
+      endRestore();
+      clearChosenGlobalProxyMode();
+      await app.close();
+    }
   });
 
   it('reports a pending restart (enabled, not running) and a boot start failure separately', async () => {

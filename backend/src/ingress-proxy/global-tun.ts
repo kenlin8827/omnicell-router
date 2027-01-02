@@ -100,6 +100,34 @@ export function isTunCaptureActive(): boolean {
   return runtimeTunActive;
 }
 
+let tunRestoreInFlight = 0;
+
+/**
+ * An automatic TUN restore (boot resume or watchdog heal) is running. It can
+ * sit for minutes on the OS consent dialog (UAC / osascript / pkexec) — time
+ * during which the ownership marker is already cleared (fail-closed) and the
+ * chosen mode still says TUN. Status consumers need this flag to tell "the
+ * restore is awaiting the operator's answer" from "the restore ended without
+ * capture" (declined, unavailable, failed). Returns the release callback.
+ */
+export function beginTunRestoreInFlight(): () => void {
+  tunRestoreInFlight += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    tunRestoreInFlight = Math.max(0, tunRestoreInFlight - 1);
+  };
+}
+
+export function isTunRestoreInFlight(): boolean {
+  return tunRestoreInFlight > 0;
+}
+
+export function resetTunRestoreInFlightForTests(): void {
+  tunRestoreInFlight = 0;
+}
+
 function tunStatePath(): string {
   return ingressProxyDataPath(TUN_STATE_FILE);
 }

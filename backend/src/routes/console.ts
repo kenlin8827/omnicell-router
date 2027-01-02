@@ -75,11 +75,11 @@ import { aggregateProxyHosts, type PluginTrafficExchange, type ProxyHostKind } f
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings, globalProxyEnableError, sanitizeOsProxyDetail } from '../ingress-proxy/global-proxy.js';
+import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings, globalProxyEnableError, sanitizeOsProxyDetail, readChosenGlobalProxyMode } from '../ingress-proxy/global-proxy.js';
 import { probeProxyPath } from '../ingress-proxy/path-probe.js';
 import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
-import { listTunAdapters } from '../ingress-proxy/global-tun.js';
+import { isTunCaptureActive, isTunRestoreInFlight, listTunAdapters, readTunCaptureState } from '../ingress-proxy/global-tun.js';
 import { TunAdapterRemovalError, parseRemovalRequest, removeDisconnectedWintunAdapters } from '../ingress-proxy/tun-adapter-removal.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
@@ -1345,6 +1345,16 @@ export function registerConsoleRoutes(
         // a YAML comment.
         upstreamInsecure: config.ingressProxy?.upstreamTls?.insecure === true,
         ...getIngressProxyStatus(),
+      },
+      // Lightweight TUN capture summary: pure in-memory / cached-file reads,
+      // never spawns OS proxy probes (powershell / networksetup / gsettings).
+      // Drives the console-wide TunRestartNotice strip on the existing 3s poll.
+      globalProxy: {
+        tun: {
+          selected: readTunCaptureState() !== null || readChosenGlobalProxyMode() === 'tun',
+          active: isTunCaptureActive(),
+          restoring: isTunRestoreInFlight(),
+        },
       },
     };
   };

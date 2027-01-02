@@ -7,6 +7,7 @@ describe('MihomoClient', () => {
   const SECRET = 'unit-test-secret';
   let server: http.Server;
   let basePort = 0;
+  let duplicateNode = false;
   const seen: Array<{ method: string; url: string; auth: string | undefined; body: string }> = [];
 
   beforeAll(async () => {
@@ -94,10 +95,19 @@ describe('MihomoClient', () => {
                 updatedAt: '2026-01-01T00:00:00Z',
                 // A provider member: absent from /proxies on purpose — mihomo
                 // only registers config proxies and groups there.
-                proxies: [{ name: 'sub-node', type: 'Hysteria2', history: [{ delay: 88 }] }, {}],
+                proxies: [
+                  { name: 'sub-node', type: 'Hysteria2', history: [{ delay: 88 }] },
+                  ...(duplicateNode ? [{ name: 'shared-node' }] : []),
+                  {},
+                ],
               },
               // Never fetched: Go marshals the zero time as year 0001.
-              beta: { name: 'beta', vehicleType: 'HTTP', updatedAt: '0001-01-01T00:00:00Z', proxies: [] },
+              beta: {
+                name: 'beta',
+                vehicleType: 'HTTP',
+                updatedAt: '0001-01-01T00:00:00Z',
+                proxies: duplicateNode ? [{ name: 'shared-node' }] : [],
+              },
             },
           }));
           return;
@@ -105,6 +115,16 @@ describe('MihomoClient', () => {
         if (req.url?.startsWith('/providers/proxies/alpha/sub-node/healthcheck')) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ delay: 88 }));
+          return;
+        }
+        if (req.url?.startsWith('/providers/proxies/alpha/shared-node/healthcheck')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ delay: 61 }));
+          return;
+        }
+        if (req.url?.startsWith('/providers/proxies/beta/shared-node/healthcheck')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ delay: 62 }));
           return;
         }
         if (req.method === 'PUT' && req.url === '/providers/proxies/alpha') {
@@ -195,6 +215,26 @@ describe('MihomoClient', () => {
     // as 504, older builds as 408; both normalize to the same code.
     await expect(client.delay('node-timeout')).rejects.toMatchObject({ code: 'timeout', status: 504 });
     await expect(client.delay('node-request-timeout')).rejects.toMatchObject({ code: 'timeout', status: 408 });
+  });
+
+  test('a node name in two providers is probed in the provider the caller names', async () => {
+    duplicateNode = true;
+    try {
+      const client = new MihomoClient({ port: basePort, secret: SECRET });
+      expect(await client.providersOwning('sub-node')).toEqual(['alpha']);
+      expect(await client.providersOwning('shared-node')).toEqual(['alpha', 'beta']);
+      // Ambiguous without a provider: measuring whichever provider won the
+      // flat name lookup would report another subscription's node.
+      await expect(client.delay('shared-node')).rejects.toMatchObject({ code: 'ambiguous-node', status: 409 });
+      expect(await client.delay('shared-node', 5000, 'https://probe.example/ping', 'beta')).toBe(62);
+      expect(await client.delay('shared-node', 5000, 'https://probe.example/ping', 'alpha')).toBe(61);
+      const last = seen.filter((call) => call.url.includes('/shared-node/healthcheck')).pop();
+      expect(last?.url.startsWith('/providers/proxies/alpha/shared-node/healthcheck')).toBe(true);
+      // A provider id that does not publish the name cannot steer the probe.
+      expect(await client.delay('sub-node', 5000, undefined, 'beta')).toBe(88);
+    } finally {
+      duplicateNode = false;
+    }
   });
 
   test('reads the live connections snapshot and drops malformed rows', async () => {

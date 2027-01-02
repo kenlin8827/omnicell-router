@@ -12,9 +12,12 @@ import type { MihomoManualNodeType } from '../../../lib/api';
 import { SPIN, fieldLabel, nodeSourceKey } from './shared';
 import { optionList, type NodeDraft } from './node-draft';
 import { IpPurityDialog } from './IpPurityDialog';
-import { EndpointTestDialog } from './EndpointTestDialog';
 import { useMihomoPanel } from './context';
 import { ICON_SIZE } from '../../../lib/icon-size';
+
+/** The paste entry imports one OR MORE proxy definitions, so the example is a
+ *  YAML list item — a single node belongs in the form. */
+const NODE_PASTE_PLACEHOLDER = '- name: "node-1"\n  type: vless\n  server: example.com\n  port: 443\n  uuid: 00000000-0000-0000-0000-000000000000';
 
 export const NodesTab: React.FC = () => {
   const {
@@ -24,6 +27,16 @@ export const NodesTab: React.FC = () => {
     setDelaySort, setGroup, setNodeDialog, setQuery, setSourceFilter, setTypeFilter, sortedNodes, sourceFilter,
     sourceLabel, sourceOptions, testAll, testNode, toastFailure, typeOptions,
   } = useMihomoPanel();
+  const nodeDialogEdit = Boolean(nodeDialog?.id);
+  /** The raw-mapping mode is only offered when it has something to edit: a
+   *  pasted row carries its stored mapping, and a form-created row has none
+   *  (an empty "raw" editor that can never save is not a mode). Adding always
+   *  offers paste import — that is where a batch or a `proxies:` block enters. */
+  const yamlModeAvailable = Boolean(nodeDialog && (!nodeDialog.id || nodeDialog.yaml));
+  /** Paste import is the add-node YAML mode: multi-row by design, so the
+   *  single-node direct-TCP probe (which takes exactly one mapping) is absent
+   *  there; a saved node is tested from the node table instead. */
+  const yamlPasteMode = Boolean(nodeDialog && !nodeDialog.id && nodeDialog.mode === 'yaml');
   return (
     <>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px', flex: 1, minHeight: 0 }}>
@@ -48,7 +61,7 @@ export const NodesTab: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={openEndpointTest}
+                  onClick={() => openEndpointTest()}
                 >
                   <Activity size={ICON_SIZE['xs']} />
                   <span>{t('proxy.endpointTestBtn')}</span>
@@ -183,7 +196,7 @@ export const NodesTab: React.FC = () => {
                         title={groupType === 'select' ? undefined : t('proxy.nodePickAuto')}
                         onClick={() => void selectNode(node.name)}
                       >{t('proxy.nodeSelect')}</button>
-                      <button className="btn btn-sm" disabled={busy !== null} onClick={() => void testNode(node.name)}>
+                      <button className="btn btn-sm" disabled={busy !== null} onClick={() => void testNode(node.name, node.source.kind === 'subscription' ? node.source.id ?? undefined : undefined)}>
                         {busy === `test:${node.name}` && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                         <span>{t('proxy.nodeTest')}</span>
                       </button>
@@ -217,7 +230,7 @@ export const NodesTab: React.FC = () => {
                   onClose={() => { if (!nodeBusy) setNodeDialog(null); }}
                   closeDisabled={nodeBusy}
                   width={560}
-                  footerLeft={
+                  footerLeft={yamlPasteMode ? undefined : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <button
                         className="btn"
@@ -237,7 +250,7 @@ export const NodesTab: React.FC = () => {
                         <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>{t('proxy.tcpFail', { error: nodeTest.error ?? '' })}</span>
                       )}
                     </div>
-                  }
+                  )}
                   footerRight={
                     <>
                       <button className="btn" disabled={nodeBusy} onClick={() => setNodeDialog(null)}>{t('common.cancel')}</button>
@@ -248,17 +261,19 @@ export const NodesTab: React.FC = () => {
                   }
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <SegGroup
-                      value={nodeDialog.mode}
-                      onChange={value => patchNodeDraft({ mode: value as 'form' | 'yaml' })}
-                      options={[
-                        { value: 'form', label: t('proxy.nodeModeForm') },
-                        { value: 'yaml', label: t('proxy.nodeModeYaml') },
-                      ]}
-                    />
+                    {yamlModeAvailable && (
+                      <SegGroup
+                        value={nodeDialog.mode}
+                        onChange={value => patchNodeDraft({ mode: value as 'form' | 'yaml' })}
+                        options={[
+                          { value: 'form', label: t('proxy.nodeModeForm') },
+                          { value: 'yaml', label: t(nodeDialogEdit ? 'proxy.nodeModeRaw' : 'proxy.nodeModePaste') },
+                        ]}
+                      />
+                    )}
                     {nodeDialog.mode === 'yaml' ? (
                       <div>
-                        <label style={fieldLabel}>{t('proxy.nodeModeYaml')}</label>
+                        <label style={fieldLabel}>{t(nodeDialogEdit ? 'proxy.nodeModeRaw' : 'proxy.nodeModePaste')}</label>
                         <textarea
                           className="input"
                           value={nodeDialog.yaml}
@@ -266,9 +281,9 @@ export const NodesTab: React.FC = () => {
                           rows={12}
                           spellCheck={false}
                           style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', resize: 'vertical', lineHeight: 'var(--leading-normal)'}}
-                          placeholder={'- name: "node-1"\n  type: vless\n  server: example.com\n  port: 443\n  uuid: 00000000-0000-0000-0000-000000000000'}
+                          placeholder={NODE_PASTE_PLACEHOLDER}
                         />
-                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px', lineHeight: 'var(--leading-normal)'}}>{t('proxy.nodeYamlHint')}</div>
+                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px', lineHeight: 'var(--leading-normal)'}}>{t(nodeDialogEdit ? 'proxy.nodeRawHint' : 'proxy.nodePasteHint')}</div>
                       </div>
                     ) : (
                     <>
@@ -677,20 +692,22 @@ export const NodesTab: React.FC = () => {
                     </div>
                     </>
                     )}
-                    {/* Rendered in BOTH modes: the footer button exists in both,
+                    {/* Rendered in both single-node modes: the footer button exists in both,
                         and its verb is deliberately NOT the endpoint connectivity
                         dialog's — the socket leaves this host directly, never
                         through the proxy, so a green answer here must not be read
-                        as "this node carries traffic". */}
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
-                      {t('proxy.tcpProbeHint')}
-                    </div>
+                        as "this node carries traffic". Paste import has no such
+                        button (it accepts a batch), so its hint is absent too. */}
+                    {!yamlPasteMode && (
+                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
+                        {t('proxy.tcpProbeHint')}
+                      </div>
+                    )}
                   </div>
                 </Dialog>
               )}
           </div>
           <IpPurityDialog />
-          <EndpointTestDialog />
     </>
   );
 };

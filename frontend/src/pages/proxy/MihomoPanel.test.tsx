@@ -40,6 +40,11 @@ const getMihomoGeo = vi.fn();
 const downloadMihomoGeo = vi.fn();
 const getMihomoSubscriptionNodes = vi.fn();
 const deleteMihomoNode = vi.fn();
+const getMihomoNodeCatalog = vi.fn();
+const getMihomoNodes = vi.fn();
+const addMihomoNode = vi.fn();
+const updateMihomoNode = vi.fn();
+const testMihomoNode = vi.fn();
 const getMihomoSubscriptions = vi.fn();
 const deleteMihomoSubscription = vi.fn();
 
@@ -77,8 +82,11 @@ vi.mock('../../lib/api', () => ({
     queryMihomoDns: (...a: unknown[]) => queryMihomoDns(...a),
     queryMihomoIpPurity: (...a: unknown[]) => queryMihomoIpPurity(...a),
     getGlobalProxy: vi.fn(async () => ({ owner: null })),
-    getMihomoNodeCatalog: vi.fn(async () => ({ protocols: [], transport: [] })),
-    getMihomoNodes: vi.fn(async () => ({ nodes: [] })),
+    getMihomoNodeCatalog: (...a: unknown[]) => getMihomoNodeCatalog(...a),
+    getMihomoNodes: (...a: unknown[]) => getMihomoNodes(...a),
+    addMihomoNode: (...a: unknown[]) => addMihomoNode(...a),
+    updateMihomoNode: (...a: unknown[]) => updateMihomoNode(...a),
+    testMihomoNode: (...a: unknown[]) => testMihomoNode(...a),
     deleteMihomoNode: (...a: unknown[]) => deleteMihomoNode(...a),
   },
   OcApiError: class extends Error {
@@ -120,6 +128,25 @@ const node = (name: string) => ({
   source: { kind: 'manual', id: name },
 });
 
+/** Full catalog shape the node dialog reads (enums are dereferenced, not optional-chained). */
+const nodeCatalog = (protocols: string[] = []) => ({
+  protocols,
+  fields: {},
+  enums: {
+    ssCiphers: [],
+    vmessCiphers: [],
+    networks: ['tcp'],
+    fingerprints: ['chrome'],
+    ssPlugins: [],
+    obfsModes: [],
+    ipVersions: [],
+    obfsTypes: [],
+  },
+});
+
+/** The dialog's YAML editor (page inputs behind the modal are also textboxes). */
+const yamlEditor = () => screen.getAllByRole('textbox').find(el => el.tagName === 'TEXTAREA') as HTMLTextAreaElement;
+
 /** Row order as rendered: the name column of every body row, top to bottom. */
 const rowNames = () => Array.from(document.querySelectorAll('tbody tr'), tr => tr.querySelector('td')?.textContent ?? '');
 
@@ -152,6 +179,13 @@ const renderPage = async () => {
 describe('mihomo node table latency order', () => {
   beforeEach(() => {
     deleteMihomoNode.mockReset();
+    getMihomoNodeCatalog.mockReset();
+    getMihomoNodeCatalog.mockResolvedValue(nodeCatalog());
+    getMihomoNodes.mockReset();
+    getMihomoNodes.mockResolvedValue({ nodes: [] });
+    addMihomoNode.mockReset();
+    updateMihomoNode.mockReset();
+    testMihomoNode.mockReset();
     getMihomoSubscriptions.mockReset();
     getMihomoSubscriptions.mockResolvedValue({ subscriptions: [], providers: [] });
     deleteMihomoSubscription.mockReset();
@@ -345,6 +379,74 @@ describe('mihomo node table latency order', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Test sites' })).toBeNull());
     expect(screen.getByRole('heading', { name: 'Connectivity' })).toBeTruthy();
+  });
+
+  it('lets the operator add, edit, and delete a custom test site', async () => {
+    localStorage.removeItem('ocr_proxy_test_presets');
+    localStorage.removeItem('ocr_proxy_test_custom_sites');
+    renderPanel('/proxy/egress/mihomo/nodes');
+    await waitFor(() => expect(rowNames()).toEqual(['A', 'B', 'C']), { timeout: 3000 });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Connectivity$/ }));
+    await screen.findByRole('heading', { name: 'Connectivity' });
+    fireEvent.click(screen.getByRole('button', { name: /Manage sites/ }));
+    const manager = (await screen.findByRole('heading', { name: 'Test sites' })).closest('[data-ocr-dialog]') as HTMLElement;
+    const m = within(manager);
+
+    // Invalid scheme and duplicate addresses are refused before a row exists.
+    const urlInput = m.getByPlaceholderText('Address, e.g. https://example.com');
+    fireEvent.change(urlInput, { target: { value: 'ftp://example.com' } });
+    fireEvent.click(m.getByRole('button', { name: 'Add site' }));
+    expect(m.getByRole('alert').textContent).toContain('Invalid address');
+    fireEvent.change(urlInput, { target: { value: 'https://www.google.com' } });
+    fireEvent.click(m.getByRole('button', { name: 'Add site' }));
+    expect(m.getByRole('alert').textContent).toContain('already in the list');
+
+    // A valid site joins the custom roster ticked, and an empty name falls back to the host.
+    fireEvent.change(m.getByPlaceholderText('Name (optional)'), { target: { value: 'My probe' } });
+    fireEvent.change(urlInput, { target: { value: 'probe.example.com/204' } });
+    fireEvent.click(m.getByRole('button', { name: 'Add site' }));
+    expect(m.getByText('My probe')).toBeTruthy();
+    expect(m.queryByRole('alert')).toBeNull();
+    expect((m.getByRole('checkbox', { name: /My probe/ }) as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(m.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Test sites' })).toBeNull());
+    expect(screen.getByText('My probe')).toBeTruthy();
+    expect(screen.getByTitle('https://probe.example.com/204')).toBeTruthy();
+    const storedSites = JSON.parse(localStorage.getItem('ocr_proxy_test_custom_sites') || '[]');
+    expect(storedSites).toHaveLength(1);
+    expect(storedSites[0].url).toBe('https://probe.example.com/204');
+    const storedIds = JSON.parse(localStorage.getItem('ocr_proxy_test_presets') || '[]');
+    expect(storedIds).toContain(storedSites[0].id);
+
+    // Edit turns the row into an inline form; the card follows the new name and URL.
+    fireEvent.click(screen.getByRole('button', { name: /Manage sites/ }));
+    const editManager = (await screen.findByRole('heading', { name: 'Test sites' })).closest('[data-ocr-dialog]') as HTMLElement;
+    const em = within(editManager);
+    fireEvent.click(em.getByRole('button', { name: 'Edit My probe' }));
+    fireEvent.change(em.getByDisplayValue('My probe'), { target: { value: 'Renamed probe' } });
+    fireEvent.change(em.getByDisplayValue('https://probe.example.com/204'), { target: { value: 'https://renamed.example.com' } });
+    fireEvent.click(em.getByRole('button', { name: 'Confirm' }));
+    expect(em.getByText('Renamed probe')).toBeTruthy();
+    fireEvent.click(em.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Test sites' })).toBeNull());
+    expect(screen.getByText('Renamed probe')).toBeTruthy();
+    expect(screen.queryByText('My probe')).toBeNull();
+
+    // Delete removes the site from both the roster and the saved selection.
+    fireEvent.click(screen.getByRole('button', { name: /Manage sites/ }));
+    const deleteManager = (await screen.findByRole('heading', { name: 'Test sites' })).closest('[data-ocr-dialog]') as HTMLElement;
+    const dm = within(deleteManager);
+    fireEvent.click(dm.getByRole('button', { name: 'Delete Renamed probe' }));
+    expect(dm.getByText(/No custom sites yet/)).toBeTruthy();
+    fireEvent.click(dm.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Test sites' })).toBeNull());
+    expect(screen.queryByText('Renamed probe')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('ocr_proxy_test_custom_sites') || '[]')).toEqual([]);
+    expect(JSON.parse(localStorage.getItem('ocr_proxy_test_presets') || '[]')).not.toContain(storedSites[0].id);
+    localStorage.removeItem('ocr_proxy_test_presets');
+    localStorage.removeItem('ocr_proxy_test_custom_sites');
   });
 
   it('filters active connections by host, rule, or chain', async () => {
@@ -1850,5 +1952,55 @@ it('adds a custom proxy group and rejects invalid or reserved names before save'
     expect(await screen.findByText('+.cn')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Rule editor' }));
     await waitFor(() => expect(document.querySelector('[data-ocr-dialog]')).toBeNull());
+  });
+
+  it('positions add-node YAML as paste import: list example and no direct probe', async () => {
+    renderPanel('/proxy/egress/mihomo/nodes');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add node' }));
+    const formMode = await screen.findByRole('button', { name: 'Form' });
+    const pasteMode = screen.getByRole('button', { name: 'Paste import' });
+    expect(screen.getByRole('button', { name: 'Direct TCP check' })).toBeTruthy();
+
+    fireEvent.click(pasteMode);
+    expect(formMode.getAttribute('aria-pressed')).toBe('false');
+    expect(pasteMode.getAttribute('aria-pressed')).toBe('true');
+    const box = yamlEditor();
+    // The example is a list item: paste import carries one or more mappings.
+    expect(box.placeholder.startsWith('- name: "node-1"\n  type: vless')).toBe(true);
+    expect(screen.getByText(/Paste one or more proxy definitions/)).toBeTruthy();
+    // Paste import accepts a batch, so the single-mapping probe is not offered.
+    expect(screen.queryByRole('button', { name: 'Direct TCP check' })).toBeNull();
+    expect(screen.queryByText(/direct TCP connect to a node's server/)).toBeNull();
+  });
+
+  it('hides the raw YAML mode when editing a form-created node', async () => {
+    getMihomoNodeCatalog.mockResolvedValue(nodeCatalog(['trojan']));
+    const manual = { id: 'n1', name: 'A', type: 'trojan', server: 'a.example', port: 443, password: 'p' };
+    getConfig.mockResolvedValue({ proxy: { mode: 'mihomo', mihomo: { subscriptions: [], manualNodes: [manual] } } });
+    getMihomoProxies.mockResolvedValue({ groups: [{ name: 'GLOBAL', type: 'Selector', now: 'A', all: ['A'] }], nodes: [{ ...node('A'), manualId: 'n1' }], groupType: 'select', group: 'GLOBAL' });
+    getMihomoNodes.mockResolvedValue({ nodes: [manual] });
+
+    renderPanel('/proxy/egress/mihomo/nodes');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await screen.findByDisplayValue('A');
+    // A form-created row stores no mapping; an empty raw editor would be a dead tab.
+    expect(screen.queryByRole('button', { name: 'Raw YAML' })).toBeNull();
+  });
+
+  it('offers the raw YAML mode for a stored mapping and states its file-replace save semantics', async () => {
+    getMihomoNodeCatalog.mockResolvedValue(nodeCatalog(['trojan']));
+    const raw = 'name: Pasted\ntype: trojan\nserver: p.example\nport: 443\npassword: p';
+    const manual = { id: 'n2', name: 'Pasted', type: 'trojan', server: 'p.example', port: 443, password: 'p', yaml: raw, unmodeled: [] };
+    getConfig.mockResolvedValue({ proxy: { mode: 'mihomo', mihomo: { subscriptions: [], manualNodes: [manual] } } });
+    getMihomoProxies.mockResolvedValue({ groups: [{ name: 'GLOBAL', type: 'Selector', now: 'Pasted', all: ['Pasted'] }], nodes: [{ ...node('Pasted'), manualId: 'n2' }], groupType: 'select', group: 'GLOBAL' });
+    getMihomoNodes.mockResolvedValue({ nodes: [manual] });
+
+    renderPanel('/proxy/egress/mihomo/nodes');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Raw YAML' }));
+    expect(yamlEditor().value).toBe(raw);
+    expect(screen.getByText(/Saving from raw YAML replaces the whole node definition/)).toBeTruthy();
+    // Editing one node stays probe-able from raw YAML.
+    expect(screen.getByRole('button', { name: 'Direct TCP check' })).toBeTruthy();
   });
 });
