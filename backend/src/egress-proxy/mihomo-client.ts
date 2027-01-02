@@ -180,7 +180,7 @@ export class MihomoClient {
    * `/providers/proxies/{provider}/{name}/healthcheck`, so membership decides
    * which route a name goes down.
    */
-  async delay(name: string, timeoutMs = MIHOMO_DELAY_TIMEOUT_MS, testUrl = DEFAULT_MIHOMO_TEST_URL): Promise<number> {
+  async delay(name: string, timeoutMs = MIHOMO_DELAY_TIMEOUT_MS, testUrl = DEFAULT_MIHOMO_TEST_URL, provider?: string): Promise<number> {
     const q = new URLSearchParams({
       timeout: String(timeoutMs),
       url: testUrl,
@@ -189,12 +189,39 @@ export class MihomoClient {
     if (snapshot.proxies[name]) {
       return this.runDelay(`/proxies/${encodeURIComponent(name)}/delay?${q}`, timeoutMs);
     }
-    const owner = (await this.providerIndex())[name]?.provider;
+    const owners = await this.providersOwning(name);
+    // Two subscriptions can publish the same node name. Probing the last one
+    // written into the flat index would measure a node the caller did not pick.
+    const owner = provider && owners.includes(provider)
+      ? provider
+      : owners.length === 1
+        ? owners[0]
+        : undefined;
     if (!owner) {
+      if (owners.length > 1) {
+        throw new MihomoControllerError(`proxy "${name}" belongs to more than one subscription`, 409, 'ambiguous-node');
+      }
       throw new MihomoControllerError(`proxy "${name}" is not known to the running core`, 404, 'node-not-found');
     }
     const path = `/providers/proxies/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/healthcheck?${q}`;
     return this.runDelay(path, timeoutMs);
+  }
+
+  /** Every provider that currently publishes `name`. The flat index keeps one. */
+  async providersOwning(name: string): Promise<string[]> {
+    const body = await this.request('GET', '/providers/proxies');
+    const raw = body && typeof body === 'object' ? (body as { providers?: unknown }).providers : undefined;
+    if (!raw || typeof raw !== 'object') return [];
+    const owners: string[] = [];
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const rec = value as Record<string, unknown>;
+      const provider = typeof rec.name === 'string' && rec.name ? rec.name : key;
+      const list = Array.isArray(rec.proxies) ? rec.proxies : [];
+      const owns = list.some((item) => item === name || (item && typeof item === 'object' && (item as { name?: unknown }).name === name));
+      if (owns) owners.push(provider);
+    }
+    return owners;
   }
 
   /** Shared body of the delay endpoints: run one URL test, read its measurement. */

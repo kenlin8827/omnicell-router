@@ -700,6 +700,16 @@ export interface GatewayStatusResponse {
   credentialHashes?: { provider: string; keyHashPrefix: string }[];
   /** Inbound ingress-proxy runtime status (backend ingress-proxy/status.ts). */
   ingressProxy?: IngressProxyRuntimeStatus;
+  /** Lightweight TUN capture summary (pure in-memory/cached reads, zero OS
+   *  subprocesses) for the console-wide restart notice on the 3 s status poll.
+   *  Additive: older gateways omit it. */
+  globalProxy?: {
+    tun?: {
+      selected: boolean;
+      active: boolean;
+      restoring: boolean;
+    };
+  };
 }
 
 /** GET /api/admin/clients — roster only (backend console.ts §3'). */
@@ -877,6 +887,13 @@ export interface GlobalProxyTunInfo {
   active: boolean;
   /** True when a persisted ownership marker exists (active or stale). */
   configured: boolean;
+  /** True when the operator's chosen capture mode is TUN — also after a
+   *  restart that could not restore capture (older gateways omit it). */
+  selected?: boolean;
+  /** True while an automatic restore (boot resume / watchdog heal) is in
+   *  flight — it may be waiting on the OS consent dialog, so
+   *  `selected && !active` is not yet a finished failure. */
+  restoring?: boolean;
   ingressPort?: number;
   directPort?: number;
 }
@@ -1898,7 +1915,7 @@ export interface SessionTreeNode {
   /**
    * Monotonic creation order across the whole tree. The ONLY correct sort key for
    * a list reading: `ts` is per-turn (every item of a turn shares it) and `id` is
-   * a content hash.
+   * a Merkle hash.
    */
   seq: number;
   /** Content-addressed media keys this node references (served by the media route). */
@@ -1918,7 +1935,7 @@ export interface SessionTreeCommit {
   outputNodes: string[];
   /** False = this record did not extend its predecessor (branch/regenerate/compaction). */
   extendsPrevious: boolean;
-  /** True = the input RETREATED (a strict, shorter prefix) — a revert/edit-resend. */
+  /** True = the input RETREATED (aligned with a non-empty prefix and stopped before the last replayable base item) — a revert/edit-resend. */
   reverted: boolean;
   branchDepth: number;
 }
@@ -6586,11 +6603,12 @@ export const api = {
     return json;
   },
 
-  async testMihomoDelay(name: string, group = false, url?: string): Promise<{ status: string; delay?: number; delays?: Record<string, number>; message?: string }> {
+  async testMihomoDelay(name: string, group = false, url?: string, provider?: string): Promise<{ status: string; delay?: number; delays?: Record<string, number>; message?: string }> {
     const res = await fetch('/api/admin/proxy/mihomo/proxies/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, group, ...(url ? { url } : {}) }),
+      // The provider scopes a node name two subscriptions both publish.
+      body: JSON.stringify({ name, group, ...(url ? { url } : {}), ...(provider ? { provider } : {}) }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw mihomoError(json, res.status);

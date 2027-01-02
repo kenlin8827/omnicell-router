@@ -52,19 +52,28 @@ Verified first-hand against real installs (2026-12-02, Windows; `claude`,
 
 `buildMessageTree` walks the stored records in write order and treats each as a COMMIT:
 
-- A node is one canonical item; its id is `sha16` of
-  `SessionManager.serializeMessage(item)` — the SAME canonical form the session
-  anchors hash (tool-call argument JSON normalized, cache breakpoints and
-  volatile wrappers dropped). Two branches sharing an ancestry therefore
-  collapse onto the same node ids instead of duplicating the shared prefix.
+- A node is one canonical item; its id is a Merkle `sha16` of
+  `parentId \0 SessionManager.serializeMessage(item)` — the SAME canonical form
+  the session anchors hash (tool-call argument JSON normalized, cache
+  breakpoints and volatile wrappers dropped). Including `parentId` keeps
+  repeated prompts or answers at different positions as distinct nodes, while a
+  checkout of an abandoned branch re-derives the same ids and reuses them.
 - A commit's INPUT is the history that request carried; its OUTPUT is what it
   produced. Output nodes hang off the last input node.
-- **`extendsPrevious`**: a commit extends its predecessor only when the
-  predecessor's full node sequence is a strict PREFIX of its own. When it is
-  not, the record started from a different branch (a regenerate, a fork, a
-  client-side compaction) — it is marked `extendsPrevious: false` with a
-  `branchDepth`, and the tree grows a second root/child instead of being
-  spliced into one line.
+- **`extendsPrevious`**: derivation aligns each commit's input against the last
+  completed commit's topological root-to-leaf tree chain rather than doing a
+  byte-strict prefix test: a client legitimately drops non-replayable items
+  (`reasoning`, empty assistant messages) and may resend reasoning before the
+  answer it belongs to (within a small reorder window, tracked per turn without
+  mutating the base and verified against the following input items via
+  `canMatchAhead` so a dropped replayable item is never grafted as a phantom
+  ancestor; matched prefixes also advance past already-consumed non-replayable
+  descendants before any fork or revert, and continuing from a checked-out
+  branch extends beneath a sole dead-end non-replayable leaf tail
+  (`nonReplayableLeafTail`) rather than creating a dead-end fork). Dropping a replayable base item or
+  retreating is NOT an extension — it is marked `extendsPrevious: false` with a
+  `branchDepth`, and the tree grows a second root/child instead of being spliced
+  into one line.
 
 Nothing is inferred from prompt text, message counts or timestamps: those are
 guesses, and a wrong guess renders a wrong conversation (the same discipline as
@@ -403,6 +412,21 @@ the console, while the internal row stays out of the sessions list by default
 (ADR-0015). Failures (no enabled key → 503; upstream error, empty summary or
 a `finish_reason: length` truncation → 502) are refusals carrying the
 summarizer's own message — never a silently degraded half-summary.
+
+## Amendment (2027-01-02) — checkout and reorder keep the branch they name
+
+Checking out an abandoned branch reuses that branch even when the client
+resends its reasoning before the answer. A reorder may skip only a contiguous
+run of already matched non-replayable nodes; it must not jump over an
+unconsumed item. A replay whose last commit carried an empty input is a reset
+and does not fall back to prompts from earlier commits.
+
+Every commit also keeps its ancestry closed: an existing node is reused only as
+a child/descendant of the commit's current tail, or as a still-pending ancestor
+already on that chain (the tail never regresses). So every replayable ancestor
+of an input or output node is one of that commit's own input items, and every
+input node is an ancestor of the commit's output — the bidirectional invariant
+pinned by the 500-session randomized property test.
 
 ## Consequences
 

@@ -320,7 +320,7 @@ function childrenOf(tree: SessionMessageTree): Map<string | null, string[]> {
   }
   for (const list of byParent.values()) {
     // `seq` is the creation order — the ONLY correct sibling ordering. `ts` is
-    // per-record (ties inside a record) and `id` is a content hash, so sorting
+    // per-record (ties inside a record) and `id` is a Merkle hash, so sorting
     // on those scrambled every message with more than one item.
     list.sort((a, b) => tree.nodes[a]!.seq - tree.nodes[b]!.seq);
   }
@@ -540,7 +540,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
   const depths = useMemo(() => branchDepthsOf(tree, byParent), [tree, byParent]);
   // List order = `seq`, the tree's monotonic creation counter — NOT `ts`.
   // `ts` is the parent TURN's timestamp, identical for every item of that turn,
-  // so a `ts` sort left intra-turn order to the tie-break (the content-hash id,
+  // so a `ts` sort left intra-turn order to the tie-break (the Merkle-hash id,
   // i.e. random) and the list read as shuffled. See TreeNode.seq.
   const linear = useMemo(
     () => Object.values(tree.nodes).sort((a, b) => a.seq - b.seq),

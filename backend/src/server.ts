@@ -2419,7 +2419,7 @@ export function createServer(
     // never empty; the operator can (and usually should) change it.
     const workingDir = typeof query.workingDir === 'string' && query.workingDir.trim() ? query.workingDir.trim() : process.cwd();
     const tree = buildMessageTree(id, snap.turns);
-    const preview = { target, workingDir, incomplete: snap.incomplete ?? null, messages: tree.commits.reduce((n, c) => n + c.outputNodes.length, 0), branches: tree.commits.filter((c) => !c.extendsPrevious).length };
+    const preview = { target, workingDir, incomplete: snap.incomplete ?? null, messages: tree.commits.reduce((n, c) => n + c.outputNodes.length, 0), branches: tree.commits.filter((c, i) => i > 0 && !c.extendsPrevious && !c.reverted).length };
     return { object: 'session_handoff_preview', sessionId: id, ...preview };
   });
 

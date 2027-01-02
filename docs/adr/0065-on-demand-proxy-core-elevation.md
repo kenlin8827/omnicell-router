@@ -152,13 +152,26 @@ the console can say what enabling TUN will do before it does it.
 
 ### 7. Boot and resume
 
-`reconcileGlobalTunAtBoot` keeps a valid marker as before. At ingress-ready,
-a fresh supervised session is re-adopted and resumed by reload (no dialog).
-Otherwise, on the `prompt` path, the marker is cleared FIRST — capture
-confirmed off — and activation then runs as a fresh enable: the fail-closed
-egress boundary must not sit over a consent dialog the operator may leave
-unanswered for minutes, and a declined dialog simply leaves capture off. On
-the `granted` path the pre-existing resume is unchanged.
+`reconcileGlobalTunAtBoot` keeps a valid marker as before and records TUN as
+the chosen capture mode. At ingress-ready, a fresh supervised session is
+re-adopted and resumed by reload (no dialog). Otherwise, on the `prompt` path,
+the marker is cleared FIRST — capture confirmed off — and activation then runs
+as a fresh enable: the fail-closed egress boundary must not sit over a consent
+dialog the operator may leave unanswered for minutes, and a declined dialog
+simply leaves capture off. On the `granted` path the pre-existing resume is
+unchanged. Whenever a boot, resume or heal clears the marker without the
+operator leaving Global Proxy, the chosen-mode record survives
+(`gp.tun.selected` stays true while capture is off): the console shows a strip
+on every page except Global Proxy pointing to the page's "Enable TUN mode"
+action, whose TUN card opens selected with the enable action. An explicit
+Global Proxy exit or a switch to the system proxy clears or replaces the
+record. While the attempt is still running — typically sitting on the consent
+dialog, during which `enableTunCapture` defers persisting `tun.json` via
+`onBeforeTunActivate` until consent is granted (right before the core starts) —
+`gp.tun.restoring` (and the zero-subprocess `globalProxy.tun` summary on
+`GET /api/admin/status` that drives the console-wide strip) is true: the
+console shows the restore as in progress (a neutral strip, a "Restoring…"
+badge, no second enable) rather than a finished failure.
 
 ## Amendment (2026-12-27, later the same day) — a global exit is system-layer only
 
@@ -384,3 +397,11 @@ platform, 400 on one with no cleanup).
   modes), and the updated `proxy/global-tun.test.ts` (the failed-start marker
   against a core that falls silent when killed) /
   `proxy/mihomo-sidecar.test.ts`.
+
+## Amendment (2027-01-02) — watchdog heal asks for consent the same way resume does
+
+The watchdog restores TUN only while a TUN ownership marker exists. It does
+not inspect or clear the OS system proxy. On the `prompt` path, heal disarms
+and clears the marker before the consent dialog, then activates as a fresh
+enable — the same order as boot resume — so gateway egress is not held
+fail-closed while the dialog is unanswered.

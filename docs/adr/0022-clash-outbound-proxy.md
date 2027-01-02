@@ -598,13 +598,23 @@ set — that shape predates `mode` and still asks for the core.
   `alpn`, `udp`, `tfo`, `ip-version`, ss plugin and hysteria2 obfs/ports
   settings included), so a pasted row opens on a populated form, and names the
   mapping keys the form does not model (`unmodeled`) so the console can say
-  "these stay in YAML" instead of hiding them. A form save overlays exactly the
+  "these stay in the Raw YAML tab" instead of hiding them. A form save overlays exactly the
   form-owned keys onto the mapping — a field cleared in the form is removed,
   unmodeled keys survive — and a protocol outside the whitelist edits identity
   only. Invalid input answers `400 {code: 'invalid-node-field', field}` and the
   console puts the message on that control. `GET .../nodes/catalog` serves the
-  protocol/field/enum tables so the console never mirrors a backend whitelist,
-  and the YAML tab remains for keys the form does not model.
+  protocol/field/enum tables so the console never mirrors a backend whitelist.
+  The console positions the raw entry explicitly: the add-node dialog's second
+  tab is "Paste import" — for pasting several mappings at once, a profile's
+  `proxies:` block, or mappings carrying unmodeled keys; its example is a list
+  item. Paste import shows no direct-TCP probe (it handles batches while the
+  probe route accepts exactly one mapping; saved rows are delay-tested from the
+  node table), while a single node uses the form and its probe. Editing stays
+  form-first: the "Raw YAML" tab appears only when the row actually carries a
+  stored mapping (pasted rows; form-created rows have no `yaml`), so a
+  form-created node never opens a blank YAML editor. Saving from raw YAML
+  replaces the whole node definition; a form save overwrites only the form
+  fields and keeps unmodeled keys — the Raw YAML hint states that difference.
   Every node row also carries one `source` — `{ kind: 'subscription', id }`,
   `{ kind: 'manual', id }`, or `{ kind: 'builtin' }` when mihomo owns the
   entry (DIRECT/REJECT/PASS, and provider names that do not match a declared
@@ -1970,3 +1980,77 @@ Regression: `resilience/quota-egress.test.ts` covers all built-in DSL providers,
 operator entries, MiniMax fallback attempts, plugin adapters with and without
 origin declarations, model-only non-matches, direct precedence, named proxy
 destinations, unavailable-proxy refusal, and Request preservation.
+
+## Amendment (2027-01-02) — endpoint probe is selectable per proxy group
+
+Every proxy group has its own current node, so `EndpointTestDialog` now names
+the group a tunnel probe rides instead of implicitly using whichever group the
+Nodes page happens to show. Under the tunnel route the dialog carries a group
+picker (`testProbeGroup`) listing the live groups (main + custom) — the same
+source as the Nodes-page group selector, and selecting one moves that shared
+viewed group so the current-node readout stays truthful — with the chosen
+group passed as `group` to `POST /api/admin/proxy/mihomo/test-url`. Probe
+answers are keyed by `(route, group, url)` on the tunnel route and
+`(route, url)` on the machine route (which ignores the group), so switching
+groups neither exposes nor overwrites another group's results, and the picker
+is disabled while a batch runs so one batch cannot mix groups. No backend
+change: `group` already resolved the group's selected node through mihomo's
+delay endpoint and reported the leaf node.
+
+## Amendment (2027-01-02) — every proxy group gets its own probe entry, one shared dialog
+
+The endpoint-test dialog is ONE component mounted at the `MihomoPanel` root
+(not inside a tab), and every entry point opens it already scoped to a group:
+the nodes header probes the group on screen; each group card in the Groups tab
+(main group and every custom group) carries its own `EndpointTest` button that
+calls `openEndpointTest(groupName)`, which moves the viewed group to that group
+and fetches its nodes so the current-node readout and the tunnel probe describe
+that group. The in-dialog group picker is kept — it can still re-scope the
+dialog without closing it — and remains disabled while a batch runs. The dialog
+now closes only when leaving both the Nodes and Groups tabs. Results stay keyed
+by `(route, group, url)` as before.
+
+## Amendment (2027-01-02) — clearing distinguishes system proxy from TUN
+
+Clearing the system proxy still clears whoever set it, including another
+application. The confirmation says so. TUN is a different capture: the
+confirmation says TUN capture will stop only when TUN is active, stale, or
+restoring. A saved TUN choice that is not running is not described as TUN
+capture, and a system proxy another application set is still described as a
+system proxy.
+
+## Amendment (2027-01-02) — custom test sites live beside the built-in presets
+
+The site manager (`TestSiteManagerDialog`, opened from "Manage sites") is a
+compact two-column checklist, not a card grid: the endpoint dialog's cards
+carry a probe status and an action, while here the only control is a tick — a
+card would spend a card's worth of space on one checkbox and push half of the
+roster below the fold. The manager also owns an operator-defined roster: a
+custom site has a name (optional on input, falling back to the host) and an
+http(s) address (a bare host gets `https://`), is rejected when invalid or
+already present in the built-in or custom roster (probe answers are keyed by
+URL, so duplicates would share a result slot), can be edited inline, and can
+be deleted. Both the custom roster and the ticked selection persist in this
+browser only (`ocr_proxy_test_custom_sites` plus the existing
+`ocr_proxy_test_presets` id list, which now also holds `custom:` ids), never
+in gateway config; "Restore defaults" resets only the built-in ticks and keeps
+custom sites. Custom cards use a neutral globe mark in the endpoint dialog
+and take part in the batch probe like presets.
+
+## Amendment (2027-01-02) — a group probe names the subscription and the node
+
+A tunnel probe resolves the requested group's current leaf. If that leaf is a
+subscription node, the delay test runs inside the subscription the group
+actually uses. The same node name published by two subscriptions is refused
+when the group does not narrow it to one, rather than measured on whichever
+provider was indexed last. A node-list response that arrives after the
+operator switched groups is discarded. A probe answer is stored with the node
+that was selected when it ran, so changing the node does not keep showing the
+previous answer. Saving the site manager also commits an inline edit that is
+still open.
+
+The single-node delay test (`POST .../proxies/test`) accepts the row's
+`provider` and probes that provider's healthcheck for the name; with no
+`provider` and more than one owner the route refuses with `code:
+'ambiguous-node'` (localized by the console), and only a unique owner falls
+back to the flat name lookup.

@@ -125,6 +125,12 @@ export interface MihomoSidecarDeps {
   config?: ProxyConfig;
   /** Override the persisted TUN capture state (`null` = no TUN). Omitted reads the live marker. */
   tunState?: TunCaptureState | null;
+  /** Invoked right before the core is loaded or started with `tunState` — AFTER
+   *  any OS elevation consent dialog has been granted. Lets the controller
+   *  persist the fail-closed ownership marker before TUN routes can go live
+   *  without stranding gateway egress behind an unanswered consent dialog
+   *  (ADR-0065 §7). */
+  onBeforeTunActivate?: () => void;
   /** Whether the ingress proxy is listening. Omitted reads the status singleton. */
   ingressRunning?: () => boolean;
   readyTimeoutMs?: number;
@@ -948,6 +954,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     const client = clientFor(controller, secret, fetchImpl);
     let reloaded = false;
     if (written.changed || deps.forceReload) {
+      if (tunState) deps.onBeforeTunActivate?.();
       try {
         await client.reloadConfig(written.yamlPath);
         reloaded = true;
@@ -961,6 +968,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       if (!enabled && !reloaded) {
         // A healthy core whose runtime still has TUN off (e.g. config file
         // already matched but capture was disarmed) gets one explicit reload.
+        deps.onBeforeTunActivate?.();
         try {
           await client.reloadConfig(written.yamlPath);
           reloaded = true;
@@ -976,6 +984,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
           'the proxy core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
         );
       }
+      deps.onBeforeTunActivate?.();
     }
     // A reload re-reads `log-level: warning` from the generated config; keep an
     // active DNS capture session alive across a settings save.
@@ -1046,6 +1055,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   }
   const spawnImpl = deps.spawnImpl ?? defaultSpawn;
   const spawnState = { error: null as Error | null, exitCode: null as number | null };
+  if (tunState) deps.onBeforeTunActivate?.();
   let child: MihomoChildLike;
   try {
     child = spawnImpl(resolved.path, ['-d', dir, '-f', written.yamlPath], {
@@ -1262,7 +1272,10 @@ async function startSupervisedUnlocked(
     }
   }
 
-  // 2. Hand-over: the heartbeat tells the paused supervisor to start the core.
+  // 2. Hand-over: persist the fail-closed ownership marker now that consent is
+  //    granted and the paused supervisor verified the spec, then touch the
+  //    heartbeat so the supervisor starts the core with the marker already live.
+  deps.onBeforeTunActivate?.();
   touchSupervisorHeartbeat(dir, token);
   const running = await waitFor(() => supervisedCoreStatus(dir, token), SUPERVISOR_START_WAIT_MS, step);
   if (!running) {

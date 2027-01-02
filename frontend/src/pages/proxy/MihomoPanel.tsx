@@ -26,6 +26,7 @@ import { NodesTab } from './mihomo/NodesTab';
 import { RulesTab } from './mihomo/RulesTab';
 import { LogsTab } from './mihomo/LogsTab';
 import { DnsTab } from './mihomo/DnsTab';
+import { EndpointTestDialog } from './mihomo/EndpointTestDialog';
 import { ICON_SIZE } from '../../lib/icon-size';
 
 type ProxyModeProp = ProxyMode;
@@ -109,6 +110,10 @@ export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElem
               {tab === 'nodes' && <NodesTab />}
           </div>
         </div>
+        {/* Mounted at the panel root, not inside a tab: the same dialog is
+            opened from the nodes header AND from each proxy group's probe
+            button in the Groups tab, so it must outlive either tab. */}
+        <EndpointTestDialog />
     </div>
     </MihomoPanelContext.Provider>
   );

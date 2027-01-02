@@ -5211,3 +5211,32 @@ body.drag-sorting * {
   cursor: grabbing !important;
   user-select: none !important;
 }
+
+/* EndpointTestDialog state banner (EndpointTestDialog.tsx): a full-width note
+   under the toolbar for a state that changes what the probes below can do —
+   the tunnel route with the core down, or what the machine route measures.
+   A bare dim sentence between controls and the card grid read as stray copy. */
+.endpoint-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--well-bg);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  min-width: 0;
+}
+.endpoint-notice > svg {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+}
+.endpoint-notice--warn {
+  border-color: color-mix(in srgb, var(--accent-amber) 32%, transparent);
+  background: color-mix(in srgb, var(--accent-amber) 9%, transparent);
+}
+.endpoint-notice--warn > svg {
+  color: var(--accent-amber);
+}

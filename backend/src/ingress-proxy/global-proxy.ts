@@ -10,6 +10,7 @@ import {
   type CapturedRun,
 } from '../egress-proxy/core-elevation.js';
 import { getRuntimeConfigRef } from '../config/runtime.js';
+import { renameWithRetry } from '../utils/atomic-write.js';
 import { caCertPath } from './ca.js';
 import { ingressProxyDataPath } from './data-dir.js';
 import { liveIngressListenPorts } from './ports.js';
@@ -17,6 +18,7 @@ import { osCommandEnv } from '../utils/run-command.js';
 import {
   checkTunAvailability,
   gatewayHasTunPrivilege,
+  isTunRestoreInFlight,
   probeTunRuntime,
   readTunCaptureState,
   type TunUnavailableReason,
@@ -71,6 +73,10 @@ const exec = promisify(execFile);
 
 const SNAPSHOT_FILE = 'global-proxy.json';
 const LEGACY_SNAPSHOT_FILE = 'system-proxy.json';
+/** The operator's chosen capture mode, kept independently of the ownership
+ *  markers so a restart that cannot restore TUN can still tell the console the
+ *  operator selected TUN and has not started it. */
+const CHOSEN_MODE_FILE = 'global-proxy-mode.json';
 
 export type GlobalProxyState = 'off' | 'on' | 'external' | 'stale' | 'unsupported' | 'unreadable';
 /** Capture mechanism: OS proxy settings or the TUN capture layer. */
@@ -88,6 +94,15 @@ export interface GlobalProxyTunInfo {
   active: boolean;
   /** A TUN capture marker exists (active or awaiting restore). */
   configured: boolean;
+  /** The operator's chosen capture mode is TUN. Unlike `configured`, this
+   *  survives a restart that could not restore capture (declined consent,
+   *  unavailable TUN, failed start) until the operator clears or switches
+   *  modes, so the console can point back to the Global Proxy page. */
+  selected: boolean;
+  /** An automatic restore of the chosen TUN mode is in flight (boot resume or
+   *  watchdog heal) — it may be waiting on the OS consent dialog, so the
+   *  console must not read `selected && !active` as a finished failure. */
+  restoring: boolean;
   ingressPort?: number;
   directPort?: number;
 }
@@ -186,6 +201,41 @@ function clearSnapshot(): void {
       fs.unlinkSync(snapshotPath(file));
     } catch {}
   }
+}
+
+let cachedChosenMode: { path: string; mode: GlobalProxyMode | null } | null = null;
+
+export function readChosenGlobalProxyMode(): GlobalProxyMode | null {
+  const file = ingressProxyDataPath(CHOSEN_MODE_FILE);
+  if (cachedChosenMode?.path === file) return cachedChosenMode.mode;
+  let mode: GlobalProxyMode | null = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: unknown; mode?: unknown };
+    if (raw && raw.version === 1 && (raw.mode === 'tun' || raw.mode === 'system-proxy')) {
+      mode = raw.mode;
+    }
+  } catch {
+    mode = null;
+  }
+  cachedChosenMode = { path: file, mode };
+  return mode;
+}
+
+export function writeChosenGlobalProxyMode(mode: GlobalProxyMode): void {
+  const file = ingressProxyDataPath(CHOSEN_MODE_FILE);
+  fs.mkdirSync(ingressProxyDataPath(), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, mode }, null, 2), 'utf8');
+  renameWithRetry(tmp, file);
+  cachedChosenMode = { path: file, mode };
+}
+
+export function clearChosenGlobalProxyMode(): void {
+  const file = ingressProxyDataPath(CHOSEN_MODE_FILE);
+  try {
+    fs.unlinkSync(file);
+  } catch {}
+  cachedChosenMode = { path: file, mode: null };
 }
 
 /** Cheap check for residue of the system-proxy capture mode: an ownership
@@ -1700,6 +1750,10 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
     elevation: tunAvailability.elevation ?? 'none',
     active: tunActive,
     configured: tunState !== null,
+    // A marker from before the chosen-mode record existed still means TUN
+    // was the selected mode.
+    selected: tunState !== null || readChosenGlobalProxyMode() === 'tun',
+    restoring: isTunRestoreInFlight(),
     ...(tunState ? { ingressPort: tunState.ingressPort, directPort: tunState.directPort } : {}),
   };
   const availableModes: GlobalProxyMode[] = [];
@@ -1885,6 +1939,7 @@ export async function enableGlobalProxy(
     // with no snapshot — status would read `external` and exit would no-op.
     async () => { await rollBackOsProxy(); },
   );
+  writeChosenGlobalProxyMode('system-proxy');
   return getGlobalProxyStatus(targetPort, bypassList);
 }
 

@@ -14,10 +14,12 @@ import {
   checkTunAvailability,
   clearTunCaptureState,
   isTunCaptureActive,
+  isTunRestoreInFlight,
   markTunCaptureActive,
   readTunCaptureState,
   resetTunCaptureStateCacheForTests,
   resetTunPrivilegeCacheForTests,
+  resetTunRestoreInFlightForTests,
   setTunAdapterProbeForTests,
   setTunAvailabilityForTests,
   setTunDirectProxyUrlForTests,
@@ -43,6 +45,10 @@ import {
 import { mihomoDirectProxyEndpoint, mihomoTunUpstreamEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
 import { ingressProxyDataPath } from '../../src/ingress-proxy/data-dir.js';
+import {
+  clearChosenGlobalProxyMode,
+  readChosenGlobalProxyMode,
+} from '../../src/ingress-proxy/global-proxy.js';
 
 const SECRET = 'tun-controller-secret-do-not-log';
 const INGRESS_PORT = 4555;
@@ -420,7 +426,9 @@ describe('global TUN controller', () => {
   beforeEach(() => {
     workDir = tempDir();
     clearTunCaptureState();
+    clearChosenGlobalProxyMode();
     resetTunCaptureStateCacheForTests();
+    resetTunRestoreInFlightForTests();
     setTunAvailabilityForTests({ available: true });
     setupRuntime();
     // The machine this suite runs on is not the machine under test: a TUN
@@ -470,8 +478,115 @@ describe('global TUN controller', () => {
     setIngressProxyStatus({ running: false });
     registerRuntimeConfigRef(undefined);
     clearTunCaptureState();
+    clearChosenGlobalProxyMode();
     resetTunCaptureStateCacheForTests();
+    resetTunRestoreInFlightForTests();
     fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  test('records TUN as the chosen mode on enable and clears it only on an explicit disable', async () => {
+    expect(readChosenGlobalProxyMode()).toBeNull();
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(readChosenGlobalProxyMode()).toBe('tun');
+
+    await disableTunCapture();
+    expect(readChosenGlobalProxyMode()).toBeNull();
+  });
+
+  test('a boot check that drops an unrestorable marker keeps the chosen TUN mode', async () => {
+    writeTunCaptureState(marker());
+    setTunAvailabilityForTests({ available: false, reason: 'driver-missing' });
+
+    await reconcileGlobalTunAtBoot();
+
+    // The fail-closed ownership marker is gone, but the operator's selection
+    // survives so the console can point back to the Global Proxy page.
+    expect(readTunCaptureState()).toBeNull();
+    expect(readChosenGlobalProxyMode()).toBe('tun');
+  });
+
+  test('a resume that cannot restore capture keeps the chosen TUN mode', async () => {
+    writeTunCaptureState(marker());
+    setTunAvailabilityForTests({ available: false, reason: 'driver-missing' });
+
+    await resumeTunAfterIngressReady();
+
+    expect(readTunCaptureState()).toBeNull();
+    expect(readChosenGlobalProxyMode()).toBe('tun');
+  });
+
+  test('a boot resume waiting on the consent dialog reports restoring until the dialog is answered', async () => {
+    const binDir = tempDir();
+    const binary = path.join(binDir, 'mihomo');
+    fs.writeFileSync(binary, 'placeholder core binary');
+    writeTunCaptureState(marker());
+    setTunAvailabilityForTests({ available: true, elevation: 'prompt' });
+    let answer!: (result: { outcome: 'declined'; detail: string }) => void;
+    const dialog = new Promise<{ outcome: 'declined'; detail: string }>((resolve) => { answer = resolve; });
+    let dialogShown!: () => void;
+    const shown = new Promise<void>((resolve) => { dialogShown = resolve; });
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: core.fetchImpl,
+      spawnImpl: core.spawnImpl,
+      // An unprivileged gateway: restoring TUN asks the OS for the privileged
+      // supervisor, and the consent dialog is the operator's to answer.
+      gatewayElevated: () => false,
+      binaryResolver: () => ({ path: binary, source: 'configured' }),
+      persistSecret: () => {},
+      elevationImpl: () => {
+        dialogShown();
+        return dialog;
+      },
+      pidByPortImpl: () => 5555,
+      killTreeImpl: () => true,
+      readyTimeoutMs: 200,
+      pollIntervalMs: 10,
+    });
+    let resume: Promise<void> | null = null;
+    let answered = false;
+    const answerAndSettle = async () => {
+      if (!answered) {
+        answered = true;
+        answer({ outcome: 'declined', detail: 'the administrator prompt was dismissed' });
+      }
+      // Never strand the serialised controller/sidecar queues behind an
+      // unanswered dialog, or every later test in this file times out.
+      if (resume) await Promise.race([resume.catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
+    };
+    try {
+      expect(isTunRestoreInFlight()).toBe(false);
+      resume = resumeTunAfterIngressReady();
+      await Promise.race([
+        shown,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('the resume never asked for consent')), 10_000)),
+      ]);
+      expect(isTunRestoreInFlight()).toBe(true);
+      expect(readChosenGlobalProxyMode()).toBe('tun');
+      // Fail-closed invariant + ADR-0065 §7: the ownership marker is NOT
+      // written while the consent dialog sits unanswered (gateway egress must
+      // not block behind a minutes-long UAC prompt); it is persisted via
+      // `onBeforeTunActivate` only after consent is granted, right before the
+      // core starts.
+      expect(readTunCaptureState()).toBeNull();
+    } finally {
+      await answerAndSettle();
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+    expect(isTunRestoreInFlight()).toBe(false);
+    expect(readTunCaptureState()).toBeNull();
+    expect(readChosenGlobalProxyMode()).toBe('tun');
+  });
+
+  test('quarantine on ingress failure keeps the chosen TUN mode even without a prior boot check', async () => {
+    writeTunCaptureState(marker());
+    expect(readChosenGlobalProxyMode()).toBeNull();
+
+    await quarantineTunCaptureOnIngressFailure('test ingress stop');
+
+    expect(readTunCaptureState()).toBeNull();
+    expect(readChosenGlobalProxyMode()).toBe('tun');
   });
 
   test('enable starts an owned core with the TUN capture layer and persists the marker', async () => {

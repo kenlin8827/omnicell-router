@@ -3871,6 +3871,7 @@ export interface TranslationDict {
     errPidUnknown: string;
     errUnauthorized: string;
     nodeNotFound: string;
+    nodeAmbiguous: string;
     errInstall: string;
     errUnsupported: string;
     errUnpack: string;
@@ -4296,8 +4297,10 @@ export interface TranslationDict {
     nodeSkipCertVerify: string;
     nodeUsername: string;
     nodeModeForm: string;
-    nodeModeYaml: string;
-    nodeYamlHint: string;
+    nodeModePaste: string;
+    nodeModeRaw: string;
+    nodePasteHint: string;
+    nodeRawHint: string;
     nodeRawFormHint: string;
     /** AXIS 1 — ACTION: fetch one endpoint THROUGH the proxy (ADR-0022
      *  "connectivity"). The answer is a verdict about the proxy, not a node
@@ -4334,6 +4337,7 @@ export interface TranslationDict {
     /** Shown while the machine route is active AND the OS system proxy is held by
      *  proxy core: the route follows that proxy, so it shares the node path. */
     testCurrentNode: string;
+    testProbeGroup: string;
     testInUse: string;
     testCustomLabel: string;
     testCustomHint: string;
@@ -4352,10 +4356,26 @@ export interface TranslationDict {
     /** Opens the preset picker as its own dialog layer over the endpoint dialog. */
     testManagePresets: string;
     testManageTitle: string;
-    /** Selection persists in this browser only; it never edits config. */
+    /** Selection and custom sites persist in this browser only; they never edit config. */
     testManageHint: string;
     testManageReset: string;
-    /** Empty grid state when every preset is unticked. */
+    /** Section heading over the built-in preset checklist in the manager. */
+    testSitePresetTitle: string;
+    /** Section heading over the operator-added sites in the manager. */
+    testSiteCustomTitle: string;
+    /** Empty state of the custom-site list. */
+    testSiteEmpty: string;
+    /** Name field of a custom site (optional; an empty name falls back to the host). */
+    testSiteNamePlaceholder: string;
+    /** Address field of a custom site; also its validation message caption. */
+    testSiteUrlPlaceholder: string;
+    /** Submits the new custom site row. */
+    testSiteAdd: string;
+    /** Rejected address that is not an http(s) URL. */
+    testSiteUrlInvalid: string;
+    /** Rejected address already present among the built-in or custom sites. */
+    testSiteDuplicate: string;
+    /** Empty grid state when every site is unticked. */
     testPresetsEmpty: string;
     coreHint: string;
     notRunning: string;
@@ -4749,6 +4769,14 @@ export interface TranslationDict {
     gpModeTunGuideUnix: string;
     gpModeTunStaleBadge: string;
     gpModeTunStaleHint: string;
+    /** TUN was the chosen mode but did not start after a gateway restart. */
+    gpModeTunNotStartedBadge: string;
+    gpModeTunRestartHint: string;
+    gpModeTunRestartNotice: string;
+    gpModeTunRestartNoticeAction: string;
+    gpModeTunRestoringBadge: string;
+    gpModeTunRestoringHint: string;
+    gpModeTunRestoringNotice: string;
     gpModeTunErrClear: string;
     /** Another application's TUN is capturing the machine; the device name rides as detail. */
     gpModeTunErrConflict: string;
@@ -4858,6 +4886,8 @@ export interface TranslationDict {
     /** Global Proxy page: unified exit action (optional deep cleanup). */
     gpExitTitle: string;
     gpExitDesc: string;
+    gpExitTunDesc: string;
+    gpExitTunIdleDesc: string;
     gpExitDeepOption: string;
     gpExitDone: string;
     gpExitFailed: string;

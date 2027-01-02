@@ -15,7 +15,7 @@
  * port is never exposed as a proxy target.
  */
 import React, { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route, Terminal, ChevronDown, ChevronRight, ScanSearch } from 'lucide-react';
 import { Combobox } from '../../components/Combobox';
 import { CodePre } from '../../components/CodePre';
@@ -51,6 +51,10 @@ const STATE_KEYS: Record<GlobalProxyStatus['state'], string> = {
   unsupported: 'proxyLog.sysStateUnsupported',
   unreadable: 'proxyLog.sysStateUnreadable',
 };
+
+/** The operator's chosen capture mode is TUN: a live marker, or a persisted
+ *  selection that a restart could not restore (older gateways omit `selected`). */
+const tunChosen = (gp: GlobalProxyStatus): boolean => gp.mode === 'tun' || gp.tun?.selected === true;
 
 const MODE_CARD_DESC: React.CSSProperties = {
   fontSize: 'var(--text-xs)',
@@ -305,6 +309,7 @@ const PacScriptPreview: React.FC = () => {
 
 export const GlobalProxyPage: React.FC = () => {
   const { t } = useI18n();
+  const outlet = useOutletContext<{ refreshStatus?: () => void } | undefined>();
   const toast = useToast();
   const confirmChoice = useConfirmChoice();
   const [gp, setGp] = useState<GlobalProxyStatus | null>(null);
@@ -352,11 +357,11 @@ export const GlobalProxyPage: React.FC = () => {
   // merely replaced or dropped never re-triggers it — only an opening does.
   useEffect(() => {
     if (!gp) return;
-    const opened = selectedMode ?? (gp.mode === 'tun' ? 'tun' : 'system-proxy');
+    const opened = selectedMode ?? (tunChosen(gp) ? 'tun' : 'system-proxy');
     if (opened !== 'tun' || tunAdaptersBusy) return;
     setTunAdaptersFailed(false);
     if (!tunAdapters) void detectTunAdapters();
-  }, [selectedMode, gp?.mode]);
+  }, [selectedMode, gp?.mode, gp?.tun?.selected]);
 
   const pacUrl = gp?.pacUrl ?? '';
   const tunEntry = transfers[TUN_TRANSFER_ID];
@@ -489,6 +494,7 @@ export const GlobalProxyPage: React.FC = () => {
       // does not sit without its listing — so take a fresh one.
       setTunAdapters(null);
       if (next.mode === 'tun') void detectTunAdapters();
+      outlet?.refreshStatus?.();
     } catch (err: any) {
       const code = err?.message;
       const errorKeys: Record<string, string> = {
@@ -553,7 +559,7 @@ export const GlobalProxyPage: React.FC = () => {
   if (!gp) return <div style={{ color: 'var(--text-dim)' }}>{t('common.loading')}</div>;
 
   const activeMode: GlobalProxyMode = gp.mode === 'tun' ? 'tun' : 'system-proxy';
-  const effectiveMode: GlobalProxyMode = selectedMode ?? activeMode;
+  const effectiveMode: GlobalProxyMode = selectedMode ?? (tunChosen(gp) ? 'tun' : activeMode);
   const systemActive = activeMode === 'system-proxy' && gp.state === 'on';
   const systemStale = activeMode === 'system-proxy' && gp.state === 'stale';
   const systemExternal = activeMode === 'system-proxy' && gp.state === 'external';
@@ -579,26 +585,44 @@ export const GlobalProxyPage: React.FC = () => {
             : t('proxyLog.sysStateOff');
   const tunActive = gp.mode === 'tun' && gp.state === 'on' && gp.tun?.active !== false;
   const tunConfigured = gp.tun?.configured ?? gp.mode === 'tun';
-  const tunStale = gp.mode === 'tun' && tunConfigured && !tunActive;
+  // An automatic restore is still running — typically awaiting the OS consent
+  // dialog. Not a finished failure: it can carry a fresh marker (the enable
+  // writes one before asking for elevation), which must not read as "stale,
+  // re-enable or clear".
+  const tunRestoring = gp.tun?.restoring === true && !tunActive;
+  const tunStale = gp.mode === 'tun' && tunConfigured && !tunActive && !tunRestoring;
+  // TUN is still the chosen mode, but the ownership marker is gone: a restart
+  // could not restore capture (declined consent, unavailable TUN, failed
+  // start), or capture was disarmed after it stopped. The card stays selected
+  // with the enable action one click away.
+  const tunRestartPending = tunChosen(gp) && !tunActive && !tunStale && !tunRestoring;
   const tunAvailable = gp.tun ? gp.tun.available : gp.availableModes ? gp.availableModes.includes('tun') : tunActive;
   // Offer installation only where it can actually fix the refusal: a missing
   // binary is downloadable on every supported platform; a missing TUN driver
   // is downloadable only on Windows (Linux needs /dev/net/tun; macOS ships utun).
   const tunInstallable = gp.tun?.reason === 'binary-missing'
     || (gp.platform === 'win32' && gp.tun?.reason === 'driver-missing');
-  const tunBadgeTone: PillTone = tunActive ? 'success' : tunStale || !tunAvailable ? 'warning' : 'muted';
+  const tunBadgeTone: PillTone = tunActive ? 'success' : tunStale || tunRestoring || tunRestartPending || !tunAvailable ? 'warning' : 'muted';
   const tunBadgeLabel = tunActive
     ? t('proxyLog.sysActiveBtn')
-    : tunStale
-      ? t('proxyLog.gpModeTunStaleBadge')
-      : !tunAvailable
-        ? t('proxyLog.gpModeUnavailableBadge')
-        : t('proxyLog.sysStateOff');
-  const ownsTun = gp.mode === 'tun' && (tunActive || tunStale);
+    : tunRestoring
+      ? t('proxyLog.gpModeTunRestoringBadge')
+      : tunStale
+        ? t('proxyLog.gpModeTunStaleBadge')
+        : tunRestartPending
+          ? t('proxyLog.gpModeTunNotStartedBadge')
+          : !tunAvailable
+            ? t('proxyLog.gpModeUnavailableBadge')
+            : t('proxyLog.sysStateOff');
+  // TUN capture is the marker or the live runtime, not the saved mode choice.
+  // A restart that left TUN selected but not running is not a TUN capture, so
+  // a system proxy another application set is still described as system proxy.
+  const tunCaptureHeld = tunActive || tunStale || tunRestoring;
+  const ownsTun = tunCaptureHeld || tunRestartPending;
   const ownsCapture = canClearSystem || ownsTun;
   // Only another application's proxy is set: there is nothing of ours to stop,
   // and the clear must say so rather than speak of exiting a capture mode.
-  const externalOnly = systemExternal && !ownsSystemSnapshot && !ownsTun;
+  const externalOnly = systemExternal && !ownsSystemSnapshot && !tunCaptureHeld;
   /** What the adapter listing means for TUN capture here. Only an adapter the
    *  OS routes Internet traffic through is capturing; one merely existing is not. */
   const foreignCapturing = tunAdapters?.adapters.some((adapter) => adapter.defaultRoute && !adapter.own) ?? false;
@@ -626,6 +650,7 @@ export const GlobalProxyPage: React.FC = () => {
       // The capture just changed hands; an adapter listing on screen describes
       // the moment before that and would read as a verdict about now.
       setTunAdapters(null);
+      outlet?.refreshStatus?.();
       if (next.cleanup) {
         const { cleared, skipped, failed, elevation, manual } = next.cleanup;
         setCleanupManual(manual ?? []);
@@ -678,7 +703,11 @@ export const GlobalProxyPage: React.FC = () => {
       }
       const { confirmed, checked } = await confirmChoice({
         title: t('proxyLog.gpExitTitle'),
-        description: t('proxyLog.gpExitDesc'),
+        description: tunCaptureHeld
+          ? t('proxyLog.gpExitTunDesc')
+          : tunRestartPending && !canClearSystem
+            ? t('proxyLog.gpExitTunIdleDesc')
+            : t('proxyLog.gpExitDesc'),
         danger: true,
         confirmLabel: t('proxyLog.sysClearBtn'),
         ...(canResetProxy ? { checkbox: { label: t('proxyLog.gpExitDeepOption') } } : {}),
@@ -697,11 +726,16 @@ export const GlobalProxyPage: React.FC = () => {
     if (!confirmed) return;
     await runTeardown(true, true);
   };
-  const headerStateLabel = gp.mode === 'tun' && gp.state === 'stale'
-    ? t('proxyLog.gpModeTunStaleBadge')
-    : t(STATE_KEYS[gp.state]);
-  const headerTone: PillTone = gp.state === 'on' ? 'success'
-    : gp.state === 'stale' || gp.state === 'external' || gp.state === 'unreadable' ? 'warning' : 'muted';
+  const headerStateLabel = tunRestoring
+    ? t('proxyLog.gpModeTunRestoringBadge')
+    : tunRestartPending
+      ? t('proxyLog.gpModeTunNotStartedBadge')
+      : gp.mode === 'tun' && gp.state === 'stale'
+        ? t('proxyLog.gpModeTunStaleBadge')
+        : t(STATE_KEYS[gp.state]);
+  const headerTone: PillTone = tunRestartPending || tunRestoring ? 'warning'
+    : gp.state === 'on' ? 'success'
+      : gp.state === 'stale' || gp.state === 'external' || gp.state === 'unreadable' ? 'warning' : 'muted';
   const tunReasonKeys: Record<string, string> = {
     'platform-unsupported': 'proxyLog.gpModeTunReasonPlatform',
     'binary-missing': 'proxyLog.gpModeTunReasonBinary',
@@ -1014,9 +1048,13 @@ export const GlobalProxyPage: React.FC = () => {
                 <span style={modeTitleStyle}>{t('proxyLog.gpModeTunTitle')}</span>
                 {tunActive
                   ? <StatusPill tone="success" label={t('proxyLog.sysActiveBtn')} />
-                  : tunStale
-                    ? <StatusPill tone="warning" label={t('proxyLog.gpModeTunStaleBadge')} />
-                    : !tunAvailable && <StatusPill tone="warning" label={t('proxyLog.gpModeUnavailableBadge')} />}
+                  : tunRestoring
+                    ? <StatusPill tone="warning" label={t('proxyLog.gpModeTunRestoringBadge')} />
+                    : tunStale
+                      ? <StatusPill tone="warning" label={t('proxyLog.gpModeTunStaleBadge')} />
+                      : tunRestartPending
+                        ? <StatusPill tone="warning" label={t('proxyLog.gpModeTunNotStartedBadge')} />
+                        : !tunAvailable && <StatusPill tone="warning" label={t('proxyLog.gpModeUnavailableBadge')} />}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                 <button
@@ -1033,7 +1071,7 @@ export const GlobalProxyPage: React.FC = () => {
                 </Link>
                 <button
                   className="btn btn-sm btn-primary"
-                  disabled={busy !== null || tunActive}
+                  disabled={busy !== null || tunActive || tunRestoring}
                   onClick={() => {
                     if (!tunAvailable) {
                       toast.error(tunReason);
@@ -1060,8 +1098,14 @@ export const GlobalProxyPage: React.FC = () => {
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {forwardSummary}
             </div>
+            {tunRestoring && (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.gpModeTunRestoringHint')}</div>
+            )}
             {tunStale && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.gpModeTunStaleHint')}</div>
+            )}
+            {tunRestartPending && (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.gpModeTunRestartHint')}</div>
             )}
             {!tunAvailable && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1129,7 +1173,7 @@ export const GlobalProxyPage: React.FC = () => {
             {tunAvailable && !gateOk && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{gateHint}</div>
             )}
-            {(tunActive || tunStale) && (
+            {(tunActive || tunStale || tunRestoring) && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <MetaRow label={t('proxyLog.gpModeTunIngressLabel')}>
                   127.0.0.1:{gp.tun?.ingressPort ?? port}

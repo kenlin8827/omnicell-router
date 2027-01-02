@@ -1088,8 +1088,26 @@ bypass list even when its egress was "via proxy".
 > its normal config and clears the marker. Availability is probed from the
 > platform, the core binary, privileges (administrator / root; Linux also
 > needs `/dev/net/tun`): `GET /api/admin/proxy/global` reports
-> `tun: { available, reason?, active, configured, ingressPort?, directPort? }`
-> and includes `'tun'` in `availableModes` only when available. `POST
+> `tun: { available, reason?, elevation, active, configured, selected, restoring, ingressPort?, directPort? }`
+> and includes `'tun'` in `availableModes` only when available. `selected` is
+> the operator's chosen capture mode: it is persisted in
+> `<ocrHome>/ingress-proxy/global-proxy-mode.json` independently of the
+> `tun.json` marker, so a boot that cannot restore TUN (declined consent,
+> unavailable TUN, failed start) clears the fail-closed marker while
+> `selected` stays true. The console then shows a warning strip on every page
+> except Global Proxy pointing back to the page, whose TUN card opens selected
+> with the enable action; an explicit Global Proxy exit or a switch to the
+> system proxy clears or replaces the record. `restoring` is true while an
+> automatic boot resume or watchdog heal is in flight — typically waiting on
+> the OS consent dialog (during which `enableTunCapture` defers writing
+> `tun.json` via `onBeforeTunActivate` until consent is granted, right before
+> the core starts) — so `selected && !active` is not read as a finished
+> failure: the console shows the restore as in progress instead of "not
+> started" qualifiers, and suppresses the enable action until the attempt
+> resolves. The same three booleans (`selected`, `active`, `restoring`) also
+> ride on `GET /api/admin/status` (`globalProxy.tun`) from pure in-memory /
+> cached reads so the console-wide strip never polls `/api/admin/proxy/global`
+> or spawns OS proxy subprocesses. `POST
 > /api/admin/proxy/global/enable` with `{ mode: 'tun' }` answers precondition
 > refusals as 409 (`ingress-not-running`, `platform-unsupported`,
 > `binary-missing`, `privilege-required`, `driver-missing`,

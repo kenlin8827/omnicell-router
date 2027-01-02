@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, Network, Plus, Trash2 } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Network, Plus, Trash2 } from 'lucide-react';
 import { Combobox, type ComboboxOption } from '../../../components/Combobox';
 import { SegGroup } from '../../../components/SegGroup';
 import { MIHOMO_GROUPS_MAX } from '../../../lib/defaults';
@@ -68,6 +68,8 @@ const ProxyGroupCard: React.FC<{
   validateName: (name: string, index: number) => 'invalid' | 'reserved' | null;
   onUpdate: (index: number, patch: Partial<MihomoProxyGroupConfig>) => void;
   onRemove: (index: number) => void;
+  /** Opens the shared endpoint-test dialog scoped to THIS group. */
+  onProbe: () => void;
 }> = ({
   group,
   index,
@@ -86,6 +88,7 @@ const ProxyGroupCard: React.FC<{
   validateName,
   onUpdate,
   onRemove,
+  onProbe,
 }) => {
   const { t } = useI18n();
   const [nameDraft, setNameDraft] = React.useState(group.name);
@@ -291,20 +294,36 @@ const ProxyGroupCard: React.FC<{
 
   return (
     <div className="mihomo-group-card">
-      <button
-        type="button"
-        id={`mihomo-group-summary-${index}`}
-        className="mihomo-group-summary"
-        aria-expanded={expanded}
-        aria-controls={`mihomo-group-content-${index}`}
-        onClick={onToggle}
-      >
-        {expanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
-        <span className="mihomo-group-number">#{index + 1}</span>
-        <strong className="mihomo-group-summary-name">{group.name}</strong>
-        <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(group.type))} · {t('proxy.proxyGroupMembers')} {selectedMembers.length}</span>
-        {!expanded && (isEmpty || hasMixedSub || isInactiveRuntime) && <span className="mihomo-group-summary-warning" style={{ color: isEmpty || hasMixedSub ? 'var(--accent-rose)' : 'var(--accent-amber)' }}>{isEmpty ? t('proxy.proxyGroupEmptyError') : hasMixedSub ? t('proxy.proxyGroupMixedSubError') : t('proxy.proxyGroupDisabledOnlyWarn')}</span>}
-      </button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <button
+          type="button"
+          id={`mihomo-group-summary-${index}`}
+          className="mihomo-group-summary"
+          style={{ flex: '1 1 auto', width: 'auto', minWidth: 0 }}
+          aria-expanded={expanded}
+          aria-controls={`mihomo-group-content-${index}`}
+          onClick={onToggle}
+        >
+          {expanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+          <span className="mihomo-group-number">#{index + 1}</span>
+          <strong className="mihomo-group-summary-name">{group.name}</strong>
+          <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(group.type))} · {t('proxy.proxyGroupMembers')} {selectedMembers.length}</span>
+          {!expanded && (isEmpty || hasMixedSub || isInactiveRuntime) && <span className="mihomo-group-summary-warning" style={{ color: isEmpty || hasMixedSub ? 'var(--accent-rose)' : 'var(--accent-amber)' }}>{isEmpty ? t('proxy.proxyGroupEmptyError') : hasMixedSub ? t('proxy.proxyGroupMixedSubError') : t('proxy.proxyGroupDisabledOnlyWarn')}</span>}
+        </button>
+        {/* One probe button per group, all opening the same endpoint dialog
+            scoped to their own group: probing is a read-only check, so it
+            stays reachable while the card is collapsed. */}
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{ flexShrink: 0 }}
+          title={t('proxy.endpointTestTitle')}
+          onClick={onProbe}
+        >
+          <Activity size={ICON_SIZE['xs']} />
+          <span>{t('proxy.endpointTestBtn')}</span>
+        </button>
+      </div>
       <div id={`mihomo-group-content-${index}`} className="mihomo-group-content" hidden={!expanded}>
       <div className="mihomo-group-card-fields">
         <div className="mihomo-group-name">
@@ -423,6 +442,7 @@ export const GroupsTab: React.FC = () => {
     t, mihomo, mainGroup, groupValidation, changeMainGroupType, clientGroupReaches,
     subscriptionNodes, patchMihomo, saveBar,
     addProxyGroup, updateProxyGroup, removeProxyGroup, proxyGroupNameError,
+    openEndpointTest,
   } = useMihomoPanel();
   const allGroups = mihomo.groups ?? [];
   const pendingGroupIndex = React.useRef<number | null>(null);
@@ -519,12 +539,24 @@ export const GroupsTab: React.FC = () => {
                 symbolic PROXY target. Its type and nested groups apply on the
                 next core start; the shared probe URL and timing live in General. */}
             <div className="sub-card mihomo-settings-card mihomo-main-group">
-              <button id="mihomo-main-group-summary" type="button" className="mihomo-group-summary" style={sectionTitle} aria-expanded={mainExpanded} aria-controls="mihomo-main-group-content" onClick={() => setMainExpanded(value => !value)}>
-                {mainExpanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
-                <Network size={ICON_SIZE['sm']} />
-                <span>{t('proxy.mainGroupTitle')}</span>
-                <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(mainGroupType))}</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <button id="mihomo-main-group-summary" type="button" className="mihomo-group-summary" style={{ ...sectionTitle, flex: '1 1 auto', width: 'auto', minWidth: 0 }} aria-expanded={mainExpanded} aria-controls="mihomo-main-group-content" onClick={() => setMainExpanded(value => !value)}>
+                  {mainExpanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+                  <Network size={ICON_SIZE['sm']} />
+                  <span>{t('proxy.mainGroupTitle')}</span>
+                  <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(mainGroupType))}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flexShrink: 0 }}
+                  title={t('proxy.endpointTestTitle')}
+                  onClick={() => openEndpointTest(mainGroup)}
+                >
+                  <Activity size={ICON_SIZE['xs']} />
+                  <span>{t('proxy.endpointTestBtn')}</span>
+                </button>
+              </div>
               <div id="mihomo-main-group-content" className="mihomo-group-content" hidden={!mainExpanded}>
               <div className="mihomo-setting-hint">{t('proxy.mainGroupHint')}</div>
               <div className="mihomo-setting-block">
@@ -631,6 +663,7 @@ export const GroupsTab: React.FC = () => {
                       });
                       removeProxyGroup(removedIndex);
                     }}
+                    onProbe={() => openEndpointTest(group.name)}
                   />
                 ))
               )}
