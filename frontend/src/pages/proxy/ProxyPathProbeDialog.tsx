@@ -321,17 +321,34 @@ export const ProxyPathProbeDialog: React.FC<{ onClose: () => void }> = ({ onClos
 
   const renderEgress = (e: PathProbeEgress): React.ReactNode => {
     let content: React.ReactNode;
+    const hostRuleNote = e.via !== 'blocked' && e.hostRule ? (
+      <div style={{ ...BODY, color: 'var(--text-muted)', marginTop: '4px' }}>
+        {e.hostRule.egress === 'direct'
+          ? t('proxyLog.gpProbeEgressHostRuleDirect', { pattern: e.hostRule.pattern })
+          : e.hostRule.target
+            ? t('proxyLog.gpProbeEgressHostRuleProxyTarget', { pattern: e.hostRule.pattern, target: e.hostRule.target })
+            : t('proxyLog.gpProbeEgressHostRuleProxyPrimary', { pattern: e.hostRule.pattern })}
+      </div>
+    ) : null;
     if (e.via === 'proxy') {
       content = (
-        <div style={BODY}>
-          {t(
-            e.proxyMode === 'mihomo' ? 'proxyLog.gpProbeEgressProxyMihomo' : 'proxyLog.gpProbeEgressProxyManual',
-            { proxy: e.proxy },
-          )}
-        </div>
+        <>
+          <div style={BODY}>
+            {t(
+              e.proxyMode === 'mihomo' ? 'proxyLog.gpProbeEgressProxyMihomo' : 'proxyLog.gpProbeEgressProxyManual',
+              { proxy: e.proxy },
+            )}
+          </div>
+          {hostRuleNote}
+        </>
       );
     } else if (e.via === 'direct') {
-      content = <div style={BODY}>{t(e.tunBypass ? 'proxyLog.gpProbeEgressDirectTunBypass' : 'proxyLog.gpProbeEgressDirect')}</div>;
+      content = (
+        <>
+          <div style={BODY}>{t(e.tunBypass ? 'proxyLog.gpProbeEgressDirectTunBypass' : 'proxyLog.gpProbeEgressDirect')}</div>
+          {hostRuleNote}
+        </>
+      );
     } else {
       const text = e.reason === 'rejected'
         ? t('proxyLog.gpProbeEgressRejected')

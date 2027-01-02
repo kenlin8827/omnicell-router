@@ -18,6 +18,19 @@ describe('host egress rules', () => {
     expect(hostOfTarget('   ')).toBe('');
   });
 
+  test('patterns without wildcards match the hostname exactly (no substring leaks)', () => {
+    const rules = [
+      { pattern: 'ai.com', egress: 'direct' as const },
+      { pattern: 'api.openai.com', egress: 'proxy' as const, endpoint: 'HK' },
+      { pattern: '*.anthropic.com', egress: 'proxy' as const, endpoint: 'US' },
+    ];
+    expect(matchHostEgressRule('ai.com', rules)).toEqual({ pattern: 'ai.com', egress: 'direct' });
+    expect(matchHostEgressRule('api.openai.com', rules)).toEqual({ pattern: 'api.openai.com', egress: 'proxy', endpoint: 'HK' });
+    expect(matchHostEgressRule('api.openai.com.evil.com', rules)).toBeUndefined();
+    expect(matchHostEgressRule('api.anthropic.com', rules)).toEqual({ pattern: '*.anthropic.com', egress: 'proxy', endpoint: 'US' });
+    expect(matchHostEgressRule('anthropic.com', rules)).toBeUndefined();
+  });
+
   test('direct host rules win regardless of position; proxy rules match in stored order', () => {
     const rules = [
       { pattern: '*.example.com', egress: 'proxy' as const, endpoint: 'First' },
@@ -124,11 +137,14 @@ describe('host egress rules', () => {
     const dial = resolveDialEgressFrom('api.openai.com', { action: 'proxy', tunnel: true, reason: 'rule' },
       [{ match: 'api.openai.com', ingress: 'passthrough', egress: 'proxy' }]);
     expect(dial.via).toBe('proxy');
-    if (dial.via === 'proxy') expect(dial.url).toContain('ocr-route-');
+    if (dial.via === 'proxy') {
+      expect(dial.url).toContain('ocr-route-');
+      expect(dial.hostRule).toEqual({ pattern: 'api.openai.com', egress: 'proxy', target: 'HK' });
+    }
 
     const autoDirect = resolveDialEgressFrom('direct.example.com', { action: 'auto', tunnel: true, reason: 'fallback' },
       [{ match: '*', ingress: 'passthrough', egress: 'auto' }]);
-    expect(autoDirect).toEqual({ via: 'direct' });
+    expect(autoDirect).toEqual({ via: 'direct', hostRule: { pattern: 'direct.example.com', egress: 'direct' } });
 
     const tcpForced = resolveConnectEgressFrom('api.openai.com', { action: 'direct', tunnel: true, reason: 'fallback' }, [], 'proxy');
     expect(tcpForced.via).toBe('proxy');

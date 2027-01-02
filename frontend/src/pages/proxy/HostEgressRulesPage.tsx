@@ -69,7 +69,7 @@ export const HostEgressRulesPage: React.FC = () => {
       addRule: t('hostEgressRules.addRule'),
       duplicateRule: t('hostEgressRules.duplicateRule'),
       saving: t('hostEgressRules.saving'),
-      footerHint: t('hostEgressRules.scopeHint'),
+      scopeBanner: policy.mode === 'mihomo' ? t('hostEgressRules.scopeHintMihomo') : t('hostEgressRules.scopeHint'),
     }} />}
   </div></div>;
 };

@@ -1019,10 +1019,16 @@ export type PathProbeDns =
   | { state: 'local'; addresses: string[] }
   | { state: 'core-error'; code: 'not-running' | 'dns-timeout' | 'dns-disabled' | 'dns-failed' };
 
+export interface MatchedHostEgressRule {
+  pattern: string;
+  egress: 'direct' | 'proxy';
+  target?: string;
+}
+
 /** Egress step: the same decision a live dial makes for this host. */
 export type PathProbeEgress =
-  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url' }
-  | { via: 'direct'; tunBypass: boolean }
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url'; hostRule?: MatchedHostEgressRule }
+  | { via: 'direct'; tunBypass: boolean; hostRule?: MatchedHostEgressRule }
   | {
       via: 'blocked';
       reason: 'rejected' | 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';

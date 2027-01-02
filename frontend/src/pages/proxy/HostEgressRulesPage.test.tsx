@@ -37,10 +37,11 @@ describe('host egress rules', () => {
     ] } }));
   });
 
-  it('offers custom proxy groups in mihomo mode', async () => {
+  it('offers custom proxy groups in mihomo mode and explains core-rule bypass', async () => {
     config.proxy.mode = 'mihomo'; config.proxy.mihomo = { groups: [{ name: 'US' }, { name: 'HK' }] };
     config.proxy.hostRules = [{ pattern: 'api.openai.com', egress: 'proxy', endpoint: 'HK' }];
     renderPage(); await ready();
+    expect(screen.getByText(/bypasses the proxy core's own rules/)).toBeTruthy();
     const select = screen.getByRole('combobox', { name: 'Destination 1' });
     expect(select.textContent).toContain('HK');
     fireEvent.click(select);

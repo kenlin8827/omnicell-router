@@ -21,7 +21,7 @@ import {
   TUN_DIRECT_UNAVAILABLE_MESSAGE as TUN_DIRECT_UNAVAILABLE_BASE,
   TUN_UPSTREAM_UNAVAILABLE_MESSAGE as TUN_UPSTREAM_UNAVAILABLE_BASE,
 } from './tun-messages.js';
-import { hostDialChoice, ingressProxyEndpoint, ingressUdpProxyEndpoint } from '../utils/proxy.js';
+import { hostDialChoice, ingressProxyEndpoint, ingressUdpProxyEndpoint, type MatchedHostEgressRule } from '../utils/proxy.js';
 import { socks5Connect } from './socks5-wire.js';
 
 /**
@@ -167,23 +167,23 @@ export function isProxyRouted(host: string): boolean {
 export type EgressBlockedReason = 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';
 
 export type DialEgress =
-  | { via: 'proxy'; url: string }
-  | { via: 'direct'; bypassUrl?: string }
+  | { via: 'proxy'; url: string; hostRule?: MatchedHostEgressRule }
+  | { via: 'direct'; bypassUrl?: string; hostRule?: MatchedHostEgressRule }
   | { via: 'blocked'; reason: EgressBlockedReason };
 
-function proxyEgress(url: string): DialEgress {
+function proxyEgress(url: string, hostRule?: MatchedHostEgressRule): DialEgress {
   const endpoint = resolveTunProxyEndpoint(url);
   return endpoint.mode === 'endpoint'
-    ? { via: 'proxy', url: endpoint.url }
+    ? { via: 'proxy', url: endpoint.url, ...(hostRule ? { hostRule } : {}) }
     : { via: 'blocked', reason: endpoint.reason };
 }
 
-function directEgress(): DialEgress {
+function directEgress(hostRule?: MatchedHostEgressRule): DialEgress {
   const bypassUrl = activeTunDirectProxyUrl();
-  if (bypassUrl) return { via: 'direct', bypassUrl };
+  if (bypassUrl) return { via: 'direct', bypassUrl, ...(hostRule ? { hostRule } : {}) };
   return tunCaptureRequiresDirectBypass()
     ? { via: 'blocked', reason: 'tun-direct-unavailable' }
-    : { via: 'direct' };
+    : { via: 'direct', ...(hostRule ? { hostRule } : {}) };
 }
 
 /**
@@ -215,9 +215,9 @@ export function resolveDialEgressFrom(host: string, decision: RuleDecision, rule
  *  direct or pick a named endpoint / proxy group for this destination. */
 function proxiedHostEgress(host: string, fallbackUrl: string): DialEgress {
   const choice = hostDialChoice(host);
-  if (choice.kind === 'direct') return directEgress();
+  if (choice.kind === 'direct') return directEgress(choice.rule);
   if (choice.kind === 'blocked') return { via: 'blocked', reason: 'no-endpoint' };
-  if (choice.kind === 'proxy') return proxyEgress(choice.url);
+  if (choice.kind === 'proxy') return proxyEgress(choice.url, choice.rule);
   return proxyEgress(fallbackUrl);
 }
 

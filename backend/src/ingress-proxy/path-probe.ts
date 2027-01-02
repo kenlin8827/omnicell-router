@@ -45,7 +45,7 @@ import { getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
 import { sanitizeMihomoDnsNameservers } from '../egress-proxy/mihomo-dns.js';
 import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
 import { isFakeIp, resolveRealTargetIps } from '../egress-proxy/real-target-dns.js';
-import { directFetch, fetchViaProxy } from '../utils/proxy.js';
+import { directFetch, fetchViaProxy, type MatchedHostEgressRule } from '../utils/proxy.js';
 
 /**
  * "What does OCR actually do with this URL right now?"
@@ -99,8 +99,8 @@ export type PathProbeDns =
   | { state: 'core-error'; code: 'not-running' | 'dns-timeout' | 'dns-disabled' | 'dns-failed' };
 
 export type PathProbeEgress =
-  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url' }
-  | { via: 'direct'; tunBypass: boolean }
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url'; hostRule?: MatchedHostEgressRule }
+  | { via: 'direct'; tunBypass: boolean; hostRule?: MatchedHostEgressRule }
   | {
       via: 'blocked';
       reason: 'rejected' | 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';
@@ -206,9 +206,16 @@ function buildEgress(
       via: 'proxy',
       proxy: sanitizeProxyAddress(dial.url),
       proxyMode: proxyMode === 'mihomo' ? 'mihomo' : 'url',
+      ...(dial.hostRule ? { hostRule: dial.hostRule } : {}),
     };
   }
-  if (dial.via === 'direct') return { via: 'direct', tunBypass: Boolean(dial.bypassUrl) };
+  if (dial.via === 'direct') {
+    return {
+      via: 'direct',
+      tunBypass: Boolean(dial.bypassUrl),
+      ...(dial.hostRule ? { hostRule: dial.hostRule } : {}),
+    };
+  }
   return { via: 'blocked', reason: dial.reason };
 }
 

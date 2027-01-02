@@ -52,7 +52,8 @@ export interface EgressRulesCopy {
   addRule: string;
   duplicateRule: string;
   saving: string;
-  footerHint: string;
+  scopeBanner?: string;
+  footerHint?: string;
   quickPick?: {
     options: { value: string; label: string; sublabel?: string }[];
     placeholder: string;
@@ -187,6 +188,7 @@ export function EgressRulesEditor({ policy, blocked, copy, onSave }: {
           <span className={`badge ${blocked ? 'badge-warning' : policy.enabled && policy.endpoint ? 'badge-info' : ''}`}>{copy.statusLabel}</span>
           {policy.endpoint && <code>{policy.endpoint}</code>}
         </div>{blocked && <p className="model-egress-rules__note model-egress-rules__warning">{copy.blockedHint}</p>}</div>
+        {copy.scopeBanner && <p className="model-egress-rules__note">{copy.scopeBanner}</p>}
         <p className="model-egress-rules__note">{copy.tablePriority}</p>
         {sections.map(egress => {
           const rows = draft.map((row, index) => ({ row, index })).filter(item => item.row.egress === egress);
@@ -290,7 +292,7 @@ export function EgressRulesEditor({ policy, blocked, copy, onSave }: {
         </button>
         {dirty && <button type="button" className="btn" disabled={saving} onClick={() => { setDraft(policy.rules); setNewDirect(''); setNewProxy(''); clearDuplicate(); setError(undefined); }}>{t('proxy.discardChanges')}</button>}
         {dirty && <span className="badge badge-warning">{t('proxy.unsaved')}</span>}
-        <InfoTip text={copy.footerHint} />
+        {copy.footerHint && <InfoTip text={copy.footerHint} />}
       </div>
       {error !== undefined && <p className="model-egress-rules__note model-egress-rules__warning" role="alert">{t('common.saveFailed')}{error}</p>}
     </div>

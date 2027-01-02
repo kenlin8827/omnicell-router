@@ -3765,6 +3765,7 @@ export interface TranslationDict {
     blockedHint: string;
     directTitle: string;
     scopeHint: string;
+    scopeHintMihomo: string;
     saving: string;
     patternHint: string;
     patternPlaceholder: string;
@@ -4914,6 +4915,9 @@ export interface TranslationDict {
     gpProbeEgressProxyMihomo: string;
     gpProbeEgressProxyManual: string;
     gpProbeEgressDirect: string;
+    gpProbeEgressHostRuleDirect: string;
+    gpProbeEgressHostRuleProxyTarget: string;
+    gpProbeEgressHostRuleProxyPrimary: string;
     gpProbeEgressDirectTunBypass: string;
     gpProbeEgressRejected: string;
     gpProbeEgressBlockedNoEndpoint: string;

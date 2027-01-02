@@ -543,18 +543,33 @@ function hostRefinedEndpoint(
   return fallbackName ? namedProxyEndpoint(fallbackName) : globalProxyEndpoint();
 }
 
+export interface MatchedHostEgressRule {
+  pattern: string;
+  egress: 'direct' | 'proxy';
+  /** Named endpoint or Mihomo proxy group when explicitly selected; absent for primary. */
+  target?: string;
+}
+
 /** Host-rule choice for an ingress dial that already decided to use the proxy. */
 export function hostDialChoice(host: string):
   | { kind: 'inherit' }
-  | { kind: 'direct' }
-  | { kind: 'proxy'; url: string }
+  | { kind: 'direct'; rule: MatchedHostEgressRule }
+  | { kind: 'proxy'; url: string; rule: MatchedHostEgressRule }
   | { kind: 'blocked' } {
   const hit = matchHostEgressRule(hostOfTarget(host), activeConfig?.hostRules);
   if (!hit) return { kind: 'inherit' };
-  if (hit.egress === 'direct') return { kind: 'direct' };
+  if (hit.egress === 'direct') {
+    return { kind: 'direct', rule: { pattern: hit.pattern, egress: 'direct' } };
+  }
   if (activeConfig?.enabled !== true) return { kind: 'blocked' };
   const endpoint = hit.endpoint ? namedProxyEndpoint(hit.endpoint) : globalProxyEndpoint();
-  return endpoint ? { kind: 'proxy', url: endpoint.url } : { kind: 'blocked' };
+  if (!endpoint) return { kind: 'blocked' };
+  const target = hit.endpoint && hit.endpoint !== PRIMARY_PROXY_TARGET ? hit.endpoint : undefined;
+  return {
+    kind: 'proxy',
+    url: endpoint.url,
+    rule: { pattern: hit.pattern, egress: 'proxy', ...(target ? { target } : {}) },
+  };
 }
 
 /**

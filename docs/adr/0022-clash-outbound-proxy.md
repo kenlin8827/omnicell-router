@@ -2058,8 +2058,10 @@ back to the flat name lookup.
 ## Amendment (2027-01-02) — host rules steer an already-proxied call
 
 `proxy.hostRules` is the host-scoped companion of `proxy.modelRules`. Each row
-is `{ pattern, egress: direct | proxy, endpoint? }`, where `pattern` is a glob
-over the bare hostname. Direct rows win; proxy rows then match in stored order.
+is `{ pattern, egress: direct | proxy, endpoint? }`, where `pattern` matches
+the bare hostname (exact case-insensitive match without wildcards; `*` and `?`
+use anchored glob matching). Direct rows win; proxy rows then match in stored
+order.
 The table never authorizes proxying by itself: a gateway model call still needs
 a matching proxy model rule (or an explicit plugin `egress: proxy`), and an
 ingress dial still needs the ingress rule table to choose the outbound proxy.

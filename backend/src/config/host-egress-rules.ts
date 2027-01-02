@@ -34,13 +34,22 @@ export function hostOfTarget(target: string): string {
   return trimmed.toLowerCase();
 }
 
+function matchHostPattern(pattern: string, host: string): boolean {
+  const p = pattern.trim().toLowerCase();
+  if (!p) return false;
+  if (!/[*?]/.test(p)) return host.toLowerCase() === p;
+  return globMatch(p, host);
+}
+
 /**
  * Direct host rows win over every proxy row; proxy rows then match in stored
- * order. No match leaves the caller's existing destination unchanged.
+ * order. Patterns without wildcards match the hostname exactly; `*` and `?`
+ * use anchored glob matching. No match leaves the caller's existing destination
+ * unchanged.
  */
 export function matchHostEgressRule(host: string, rules: readonly HostEgressRule[] | undefined): HostEgressRule | undefined {
   if (!host || !rules?.length) return undefined;
-  const direct = rules.find((rule) => rule.egress === 'direct' && globMatch(rule.pattern, host));
+  const direct = rules.find((rule) => rule.egress === 'direct' && matchHostPattern(rule.pattern, host));
   if (direct) return direct;
-  return rules.find((rule) => rule.egress === 'proxy' && globMatch(rule.pattern, host));
+  return rules.find((rule) => rule.egress === 'proxy' && matchHostPattern(rule.pattern, host));
 }
