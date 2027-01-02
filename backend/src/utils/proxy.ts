@@ -7,6 +7,7 @@ import { resolveRenderableGroups } from '../egress-proxy/mihomo-groups.js';
 import { PRIMARY_PROXY_TARGET } from '../config/defaults.js';
 import { ingressUdpProxyEndpointFrom } from './proxy-endpoint.js';
 import { modelRulesFromLists } from '../config/model-egress-rules.js';
+import { hostOfTarget, matchHostEgressRule } from '../config/host-egress-rules.js';
 import {
   activeTunDirectProxyUrl,
   resolveTunProxyEndpoint,
@@ -370,7 +371,7 @@ export function activeMihomoControllerSecret(): string | undefined {
 }
 
 /**
- * Why a target resolved DIRECT. Six values, not one `undefined`: a caller that
+ * Why a target resolved DIRECT. Eight values, not one `undefined`: a caller that
  * cannot tell "the proxy is off" from "your rule excluded me" cannot report an
  * honest egress, and the ONE spelling of absence (`undefined` = direct) is the
  * silent trap this union closes.
@@ -378,6 +379,7 @@ export function activeMihomoControllerSecret(): string | undefined {
  * - `disabled`    — `proxy.enabled` is not true; nothing is proxied at all.
  * - `loopback`    — a local target is never proxied (cycle safety).
  * - `exclude`     — a direct model rule matched this caller.
+ * - `host-exclude` — a direct host rule matched a call that would otherwise proxy.
  * - `no-target`   — the caller supplied no `{ provider, model }` to test.
  * - `unlisted`    — the includes allowlist does not cover this caller (no list
  *   configured, or no pattern matched). The caller goes direct either way and
@@ -403,6 +405,7 @@ export type EgressDirectReason =
   | 'disabled'
   | 'loopback'
   | 'exclude'
+  | 'host-exclude'
   | 'no-target'
   | 'unlisted'
   | 'no-endpoint'
@@ -471,7 +474,10 @@ export function resolveEgress(
   const cfg = activeConfig;
   if (isLoopbackUrl(targetUrl)) return { mode: 'direct', reason: 'loopback' };
   if (egress === 'proxy') {
-    const endpoint = cfg?.enabled === true ? globalProxyEndpoint() : undefined;
+    if (matchHostEgressRule(hostOfTarget(targetUrl), cfg?.hostRules)?.egress === 'direct') {
+      return { mode: 'direct', reason: 'host-exclude' };
+    }
+    const endpoint = cfg?.enabled === true ? hostRefinedEndpoint(targetUrl, undefined) : undefined;
     return endpoint
       ? { mode: 'proxy', url: endpoint.url, origin: endpoint.origin, reason: 'plugin' }
       : { mode: 'direct', reason: 'no-endpoint', wantsProxy: true };
@@ -496,6 +502,11 @@ export function resolveEgress(
     ? rules.find((rule) => rule.egress === 'proxy' && patternHits(rule.pattern, match))
     : undefined;
   const included = !!routeHit;
+  // A host direct rule is an explicit "this destination stays direct", so it
+  // outranks both the model proxy demand and a disabled master switch.
+  if (included && matchHostEgressRule(hostOfTarget(targetUrl), cfg?.hostRules)?.egress === 'direct') {
+    return { mode: 'direct', reason: 'host-exclude' };
+  }
   if (!cfg || cfg.enabled !== true) {
     return included
       ? { mode: 'direct', reason: 'no-endpoint', wantsProxy: true }
@@ -510,10 +521,40 @@ export function resolveEgress(
   // for a dangling name); a plain include uses the primary endpoint. The reason
   // stays 'include' for both — the route is an allowlist variant, and the
   // verdict's `origin` already names which endpoint the dial took.
-  const endpoint = routeHit?.endpoint ? namedProxyEndpoint(routeHit.endpoint) : globalProxyEndpoint();
+  const endpoint = hostRefinedEndpoint(targetUrl, routeHit?.endpoint);
   return endpoint
     ? { mode: 'proxy', url: endpoint.url, origin: endpoint.origin, reason: 'include' }
     : { mode: 'direct', reason: 'no-endpoint', wantsProxy: true };
+}
+
+/**
+ * Endpoint for a call that is already proxied (after direct host rules have
+ * been checked). A matching host proxy rule replaces the model/plugin
+ * destination; no match keeps `fallbackName`.
+ */
+function hostRefinedEndpoint(
+  targetUrl: string,
+  fallbackName: string | undefined,
+): { url: string; origin: string } | undefined {
+  const hit = matchHostEgressRule(hostOfTarget(targetUrl), activeConfig?.hostRules);
+  if (hit?.egress === 'proxy') {
+    return hit.endpoint ? namedProxyEndpoint(hit.endpoint) : globalProxyEndpoint();
+  }
+  return fallbackName ? namedProxyEndpoint(fallbackName) : globalProxyEndpoint();
+}
+
+/** Host-rule choice for an ingress dial that already decided to use the proxy. */
+export function hostDialChoice(host: string):
+  | { kind: 'inherit' }
+  | { kind: 'direct' }
+  | { kind: 'proxy'; url: string }
+  | { kind: 'blocked' } {
+  const hit = matchHostEgressRule(hostOfTarget(host), activeConfig?.hostRules);
+  if (!hit) return { kind: 'inherit' };
+  if (hit.egress === 'direct') return { kind: 'direct' };
+  if (activeConfig?.enabled !== true) return { kind: 'blocked' };
+  const endpoint = hit.endpoint ? namedProxyEndpoint(hit.endpoint) : globalProxyEndpoint();
+  return endpoint ? { kind: 'proxy', url: endpoint.url } : { kind: 'blocked' };
 }
 
 /**

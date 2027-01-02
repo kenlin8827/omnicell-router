@@ -424,6 +424,8 @@ export interface TranslationDict {
     proxy: string;
     /** Nav label: the Proxy Management group's model egress rules page. */
     modelEgressRules: string;
+    /** Nav label: the Proxy Management group's host egress rules page. */
+    hostEgressRules: string;
     /** Nav label: the built-in proxy core panel under Proxy Management. */
     /** Nav label: the machine-wide Global Proxy page (one slot; the target is
      *  always the inbound ingress proxy). */
@@ -3732,6 +3734,40 @@ export interface TranslationDict {
     saving: string;
     chooseProvider: string;
     patternHint: string;
+    loadFailed: string;
+  };
+  /** Host egress rules (Proxy Management group): the proxy.hostRules editor
+   *  (hostname glob → direct/proxy plus an optional endpoint/group). Applies
+   *  only after a call is already using the outbound proxy. */
+  hostEgressRules: {
+    duplicateRule: string;
+    proxyTitle: string;
+    priority: string;
+    directEmpty: string;
+    proxyEmpty: string;
+    addDirect: string;
+    addProxy: string;
+    patternColumn: string;
+    targetColumn: string;
+    actionsColumn: string;
+    targetHintMihomo: string;
+    targetHintUrl: string;
+    openProxyGroups: string;
+    tablePriority: string;
+    moveUp: string;
+    moveDown: string;
+    addRule: string;
+    title: string;
+    endpointManage: string;
+    enabled: string;
+    disabled: string;
+    noEndpoint: string;
+    blockedHint: string;
+    directTitle: string;
+    scopeHint: string;
+    saving: string;
+    patternHint: string;
+    patternPlaceholder: string;
     loadFailed: string;
   };
   /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the

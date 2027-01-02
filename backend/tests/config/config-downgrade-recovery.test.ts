@@ -171,6 +171,9 @@ describe('config downgrade recovery (ADR-0016)', () => {
       modelRules: [], includes: ['vendor/*'],
     } } })).toBeNull();
     expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
+      hostRules: [{ pattern: 'api.openai.com', egress: 'proxy', endpoint: 'HK' }],
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {
       mode: 'url', mihomo: { enabled: true },
     } } })).toBeNull();
     expect(projectDiskToPreviousVersion({ schemaVersion: SCHEMA_VERSION, upstream: { proxy: {

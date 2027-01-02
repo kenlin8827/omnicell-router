@@ -180,14 +180,14 @@ export function projectDiskToPreviousVersion(disk: Record<string, unknown>): Pre
   const version = SCHEMA_VERSION - 1;
   const moves = LAYOUT_BY_VERSION[version];
   if (!moves) return null;
-  // v27 cannot express modelRules or named endpoints. Labeling these v27
+  // v27 cannot express modelRules, hostRules or named endpoints. Labeling these v27
   // would make an old build silently pick a different egress.
   // Keep the real v27 snapshot instead of inventing an inverse migration.
   const proxy = getPath(disk, 'upstream.proxy');
   if (version === 27 && proxy && typeof proxy === 'object' && !Array.isArray(proxy)) {
     const row = proxy as Record<string, unknown>;
     const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
-    if (nonempty(row.modelRules) || nonempty(row.endpoints) || nonempty(row.routes)) return null;
+    if (nonempty(row.modelRules) || nonempty(row.hostRules) || nonempty(row.endpoints) || nonempty(row.routes)) return null;
     // A current table explicitly overrides old list fields, even if it is
     // empty. A v27 reader would instead apply those fields.
     if ('modelRules' in row && (nonempty(row.includes) || nonempty(row.excludes))) return null;

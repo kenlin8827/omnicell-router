@@ -21,7 +21,7 @@ import {
   TUN_DIRECT_UNAVAILABLE_MESSAGE as TUN_DIRECT_UNAVAILABLE_BASE,
   TUN_UPSTREAM_UNAVAILABLE_MESSAGE as TUN_UPSTREAM_UNAVAILABLE_BASE,
 } from './tun-messages.js';
-import { ingressProxyEndpoint, ingressUdpProxyEndpoint } from '../utils/proxy.js';
+import { hostDialChoice, ingressProxyEndpoint, ingressUdpProxyEndpoint } from '../utils/proxy.js';
 import { socks5Connect } from './socks5-wire.js';
 
 /**
@@ -204,11 +204,21 @@ export function resolveDialEgressFrom(host: string, decision: RuleDecision, rule
   // still fails closed under active TUN without the sealed bypass.
   if (decision.action === 'auto') {
     const url = ingressProxyEndpoint()?.url;
-    return url ? proxyEgress(url) : directEgress();
+    return url ? proxiedHostEgress(host, url) : directEgress();
   }
   if (!isProxyRoutedFrom(decision, rules)) return directEgress();
   const url = ingressProxyEndpoint()?.url;
-  return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
+  return url ? proxiedHostEgress(host, url) : { via: 'blocked', reason: 'no-endpoint' };
+}
+
+/** After the ingress table chose the outbound proxy, a host rule may force
+ *  direct or pick a named endpoint / proxy group for this destination. */
+function proxiedHostEgress(host: string, fallbackUrl: string): DialEgress {
+  const choice = hostDialChoice(host);
+  if (choice.kind === 'direct') return directEgress();
+  if (choice.kind === 'blocked') return { via: 'blocked', reason: 'no-endpoint' };
+  if (choice.kind === 'proxy') return proxyEgress(choice.url);
+  return proxyEgress(fallbackUrl);
 }
 
 export function resolveDialEgress(host: string): DialEgress {
@@ -246,7 +256,7 @@ export function resolveConnectEgressFrom(
   if (forwardTcp === 'direct') return directEgress();
   if (forwardTcp === 'proxy') {
     const url = ingressProxyEndpoint()?.url;
-    return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
+    return url ? proxiedHostEgress(host, url) : { via: 'blocked', reason: 'no-endpoint' };
   }
   return resolveDialEgressFrom(host, decision, rules);
 }

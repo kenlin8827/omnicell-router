@@ -486,6 +486,8 @@ export const enUS: TranslationDict = {
     proxy: 'Outbound Proxy',
     /** Nav label: the Proxy Management group's model egress rules page. */
     modelEgressRules: 'Model Egress Rules',
+    /** Nav label: the Proxy Management group's host egress rules page. */
+    hostEgressRules: 'Host Egress Rules',
     /** Nav label: the built-in proxy core panel under Proxy Management. */
 /** Nav label: the machine-wide Global Proxy page (one slot; the target is
      *  always the inbound ingress proxy). */
@@ -3836,6 +3838,40 @@ export const enUS: TranslationDict = {
     chooseProvider: 'Choose a connected provider',
     patternHint: 'For finer control, use provider/model or a model ID. Use * for any number of characters and ? for one; without wildcards, a partial match counts.',
     loadFailed: 'Could not load the saved routing rules.',
+  },
+  /** Host egress rules (Proxy Management group): the proxy.hostRules editor
+   *  (hostname glob → direct/proxy plus an optional endpoint/group). Applies
+   *  only after a call is already using the outbound proxy. */
+  hostEgressRules: {
+    duplicateRule: 'That host pattern already exists in this section.',
+    proxyTitle: 'Use proxy',
+    priority: 'Wins on overlap',
+    directEmpty: 'No direct host rules yet.',
+    proxyEmpty: 'No proxy host rules yet.',
+    addDirect: 'Add a direct rule',
+    addProxy: 'Add a proxy rule',
+    patternColumn: 'Host pattern',
+    targetColumn: 'Destination',
+    actionsColumn: 'Actions',
+    targetHintMihomo: 'A destination is a proxy group: Main proxy or a custom group from the proxy core. To send a host through a specific node, first create a custom group with that node in the Groups panel of the proxy core, then select the group here.',
+    targetHintUrl: 'A destination is Main proxy or a saved named endpoint. Named endpoints are configured under Manage Outbound Proxy.',
+    openProxyGroups: 'Open proxy groups',
+    tablePriority: 'Direct host rules take priority. Among proxy rules, the first match wins.',
+    moveUp: 'Move up',
+    moveDown: 'Move down',
+    addRule: 'Add rule',
+    title: 'Host Egress Rules',
+    endpointManage: 'Manage Outbound Proxy',
+    enabled: 'Outbound proxy enabled',
+    disabled: 'Outbound proxy disabled',
+    noEndpoint: 'No proxy endpoint configured',
+    blockedHint: 'Host proxy rules do not take effect while the outbound proxy is off or has no usable endpoint. Traffic that requires the proxy is refused; auto or direct traffic stays direct.',
+    directTitle: 'Force direct',
+    scopeHint: 'These rules only steer traffic that is already using the outbound proxy. Model rules still decide whether a model call is proxied. Loopback stays direct. UDP forwarding keeps the primary endpoint.',
+    saving: 'Saving…',
+    patternHint: 'Match a hostname such as api.openai.com or *.example.com. Use * for any number of characters and ? for one; without wildcards, a partial match counts.',
+    patternPlaceholder: 'Host, such as api.openai.com or *.example.com',
+    loadFailed: 'Could not load the saved host rules.',
   },
   /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
    *  setup wizard and the OS-proxy controls. Rule-table keys live under

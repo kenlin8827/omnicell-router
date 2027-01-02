@@ -2054,3 +2054,19 @@ The single-node delay test (`POST .../proxies/test`) accepts the row's
 `provider` and more than one owner the route refuses with `code:
 'ambiguous-node'` (localized by the console), and only a unique owner falls
 back to the flat name lookup.
+
+## Amendment (2027-01-02) — host rules steer an already-proxied call
+
+`proxy.hostRules` is the host-scoped companion of `proxy.modelRules`. Each row
+is `{ pattern, egress: direct | proxy, endpoint? }`, where `pattern` is a glob
+over the bare hostname. Direct rows win; proxy rows then match in stored order.
+The table never authorizes proxying by itself: a gateway model call still needs
+a matching proxy model rule (or an explicit plugin `egress: proxy`), and an
+ingress dial still needs the ingress rule table to choose the outbound proxy.
+After that choice, a matching host row can force the destination direct or send
+it to a named URL endpoint / Mihomo proxy group. No match keeps the destination
+the model rule or the primary endpoint already selected. Mihomo mode injects
+the same per-group `IN-USER` credentials for host-rule targets as for model
+rules. UDP forwarding stays on the primary endpoint, because the mixed listener
+does not preserve the authenticated user on datagrams. The console edits the
+table at `/proxy/host-egress-rules`.

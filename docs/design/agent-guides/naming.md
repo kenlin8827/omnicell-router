@@ -150,6 +150,7 @@ name** — the directory carries it:
 /proxy/ingress/log         pages/proxy/IngressLogPage.tsx        IngressLogPage
 /proxy/egress              pages/proxy/EgressPage.tsx            EgressPage
 /proxy/model-egress-rules  pages/proxy/ModelEgressRulesPage.tsx  ModelEgressRulesPage
+/proxy/host-egress-rules   pages/proxy/HostEgressRulesPage.tsx   HostEgressRulesPage
 /proxy/global              pages/proxy/GlobalProxyPage.tsx       GlobalProxyPage
 ```
 

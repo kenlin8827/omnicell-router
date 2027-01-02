@@ -170,6 +170,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'proxy.url': 'URL 模式的代理 URL（单端点；当 proxy.endpoints 非空时被其取代），支持 http://、https://、socks5://、socks5h:// [user:pass@]host:port —— HTTP(S) 代理把用户名:密码嵌在 @ 前自动转为 Proxy-Authorization（含 HTTPS CONNECT）；SOCKS5 代理用 RFC 1929 用户名/密码认证并远端解析域名（socks5h 同义）；特殊字符需 URL 编码。网关自身请求、入站原始 TCP/UDP 与出站转发共用此端点；留空 = 直连。mode 为 mihomo 时忽略此项',
   'proxy.endpoints': '命名 URL 代理端点。默认代理目标使用主端点；模型规则可按名称选择其他端点。',
   'proxy.modelRules': '模型分流规则：每行包含 pattern 和 egress（direct 或 proxy）。直连规则始终优先，代理规则按顺序匹配；endpoint 可选，用于指定代理目标。未命中时直连。',
+  'proxy.hostRules': '站点分流规则：只作用于已经走代理的流量。每行按主机名通配匹配。直连规则优先；代理规则可把该主机送到命名端点或代理分组。未命中时保持原出口。',
   'proxy.mihomo': '内置代理内核（mihomo）。出站仅在 proxy.mode 为 mihomo 时使用它，但核心本身独立运行（见 autoStart）。生成的配置、pid 与订阅缓存位于 <env>/mihomo/。控制器只监听 127.0.0.1',
   'proxy.mihomo.enabled': '加载后与 mode === mihomo 对齐。未写 mode 但此项为 true 时按 mihomo 模式读取；显式 mode: url 优先',
   'proxy.mihomo.autoStart': '核心是否应处于运行状态，与 proxy.mode 无关。true = 网关启动及配置保存后自动拉起（即使出站走直连）；false = 保持停止（控制台「启动/停止」按钮会写回此项）；缺省 = 跟随 mode === mihomo',

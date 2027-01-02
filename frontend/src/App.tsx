@@ -9,6 +9,7 @@ import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
 import { EgressPage } from './pages/proxy/EgressPage';
 import { GlobalProxyPage } from './pages/proxy/GlobalProxyPage';
 import { ModelEgressRulesPage } from './pages/proxy/ModelEgressRulesPage';
+import { HostEgressRulesPage } from './pages/proxy/HostEgressRulesPage';
 import { IngressPage, IngressRoute } from './pages/proxy/IngressPage';
 import { TokenSaverPage } from './pages/TokenSaverPage';
 import { ApiKeysPage } from './pages/ApiKeysPage';
@@ -189,6 +190,7 @@ export const App: React.FC = () => {
               spelling, canonicalised to `/mihomo/*` by EgressPage. */}
           <Route path="egress/*" element={<EgressPage />} />
           <Route path="model-egress-rules" element={<ModelEgressRulesPage />} />
+          <Route path="host-egress-rules" element={<HostEgressRulesPage />} />
           {/* Retired spelling of the same page (it said "egress" while the rows
               are model-scoped); one hop, kept forever per the naming rule. */}
           <Route path="egress-patterns" element={<Navigate to="/proxy/model-egress-rules" replace />} />

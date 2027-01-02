@@ -958,6 +958,15 @@ export interface ModelEgressRule {
   endpoint?: string;
 }
 
+/** A host-scoped egress rule. Direct rules always precede proxy rules.
+ *  `pattern` is a glob over the bare hostname (`api.openai.com`, `*.example.com`). */
+export interface HostEgressRule {
+  pattern: string;
+  egress: 'direct' | 'proxy';
+  /** Named proxy target: an endpoint name in URL mode, a proxy group in mihomo mode. */
+  endpoint?: string;
+}
+
 /**
  * Outbound proxy for upstream calls (model providers, judge, catalog sync).
  * Resolution order: loopback targets are NEVER proxied → excludes (force direct)
@@ -993,6 +1002,9 @@ export interface ProxyConfig {
   endpoints?: ProxyEndpoint[];
   /** One model routing table; direct rules take precedence over all proxy rows. */
   modelRules?: ModelEgressRule[];
+  /** Host routing table. Applies after a call is already proxied: a matching
+   *  host can force direct or pick a named endpoint / proxy group. */
+  hostRules?: HostEgressRule[];
   /** Input compatibility for pre-v28 callers; on-disk migration removes these. */
   includes?: string[];
   excludes?: string[];

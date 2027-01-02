@@ -1204,3 +1204,11 @@ bypass list even when its egress was "via proxy".
   target.
 - **Per-rule metadata** (labels, notes, hit counters). This is a routing table,
   not an inventory.
+
+## Amendment (2027-01-02) — a proxied host may be steered by `proxy.hostRules`
+
+The ingress table still decides only whether a host uses the outbound proxy.
+Once that choice is proxy (including `auto` when an endpoint exists, and a
+forced TCP `forward.tcp=proxy` dial), `proxy.hostRules` may send that hostname
+direct or to a named endpoint / proxy group (ADR-0022). UDP forwarding is
+unchanged and stays on the primary endpoint.

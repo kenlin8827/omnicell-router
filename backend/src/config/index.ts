@@ -115,6 +115,7 @@ import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
 import { DEFAULT_APPEND_REQUEST_HEADERS, DEFAULT_STRIP_REQUEST_HEADERS } from '../utils/client-identity.js';
 import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 import { modelRulesFromLists, sanitizeModelEgressRules } from './model-egress-rules.js';
+import { sanitizeHostEgressRules } from './host-egress-rules.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
 
@@ -265,6 +266,7 @@ const DEFAULT_CONFIG: RouterConfig = {
     mode: 'url', // ADR-0022: url keeps proxy.url; mihomo routes via the local core
     url: 'http://127.0.0.1:7890',
     modelRules: [],
+    hostRules: [],
     mihomo: {
       enabled: false,
       binaryPath: '',
@@ -1936,6 +1938,7 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
     modelRules: src.modelRules !== undefined
       ? sanitizeModelEgressRules(src.modelRules)
       : modelRulesFromLists(src as unknown as Record<string, unknown>),
+    hostRules: sanitizeHostEgressRules(src.hostRules),
     mihomo,
   };
 }
@@ -1943,7 +1946,7 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
 /**
  * Deep-merge a proxy patch onto the stored section so a save that only
  * names `url` / `modelRules` cannot wipe subscriptions or the controller secret.
- * An explicit `subscriptions` / `manualNodes` / `groups` / `endpoints` / `modelRules`
+ * An explicit `subscriptions` / `manualNodes` / `groups` / `endpoints` / `modelRules` / `hostRules`
  * array or `selectedNodes` object replaces that field; omitting `mihomo` keeps
  * the stored sidecar section.
  */

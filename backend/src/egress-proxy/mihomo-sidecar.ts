@@ -677,8 +677,11 @@ function writeGeneratedConfig(
     // Mihomo-mode model-split routes steer a model to a proxy group via a derived
     // IN-USER rule (ADR-0022 amendment 2026-12-28). URL-mode routes never reach
     // this file — manual endpoints stay in the gateway config domain.
-    ...(proxy.mode === 'mihomo' && proxy.modelRules?.length
-      ? { routeGroups: [...new Set(proxy.modelRules.filter(rule => rule.egress === 'proxy').map(rule => rule.endpoint).filter((endpoint): endpoint is string => !!endpoint))] }
+    ...(proxy.mode === 'mihomo'
+      ? { routeGroups: [...new Set([
+          ...(proxy.modelRules ?? []),
+          ...(proxy.hostRules ?? []),
+        ].filter(rule => rule.egress === 'proxy').map(rule => rule.endpoint).filter((endpoint): endpoint is string => !!endpoint))] }
       : {}),
     ...(tun && tunExtra ? { tun: { ...tunRenderInputFor(tun), ...tunExtra } } : {}),
   });
